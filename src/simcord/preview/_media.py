@@ -547,9 +547,10 @@ def _inspect_av(blob: bytes, media_time: float | None) -> MediaInfo:
             if remux_streams:
                 source.seek(0)
                 for packet in source.demux(*(*videos, *audios)):
-                    if packet.dts is None:
+                    input_stream = packet.stream
+                    if packet.dts is None or input_stream is None:
                         continue
-                    packet.stream = remux_streams[packet.stream.index]
+                    packet.stream = remux_streams[input_stream.index]
                     output_container.mux(packet)
                     if output_buffer is not None and output_buffer.tell() > MAX_OUTPUT_BYTES:
                         raise MediaError("media output exceeds the 10 MiB display limit")
