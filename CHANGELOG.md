@@ -4,6 +4,22 @@ This changelog is generated with [towncrier](https://towncrier.readthedocs.io/).
 
 <!-- towncrier release notes start -->
 
+## 4.1.0 (2026-12-21)
+
+### Features
+
+- Simulate guild outages and recovery, including startup, restart, and shard reconnect. Guild-owned bot requests fail loudly during outages unless the test declares an HTTP fault using `env.inject_error(..., guild=...)`. ([#50](https://github.com/SilentHacks/simcord/issues/50))
+
+### Bug fixes
+
+- Injected server errors now follow discord.py's retry policy. A single REST 500 (or a single webhook 5xx) is retried and normally succeeds. To test a failure that reaches your bot, inject `times=5` or `times=None` and use `await env.advance_time(25)` to exhaust the virtual backoff. REST 503 still fails immediately. ([#50](https://github.com/SilentHacks/simcord/issues/50))
+- Live guild creation now dispatches `on_guild_join`. Startup and restart dispatch `on_guild_available` and finish requested member chunking before `on_ready`, without advancing the clock. `env.settle()` now waits for shard reconnect handlers. Injected server failures raise `discord.DiscordServerError` when the request fails. ([#50](https://github.com/SilentHacks/simcord/issues/50))
+
+### Miscellaneous
+
+- Allow PyAV 19 in the optional Preview and screenshot extras, and refresh the locked media dependency to PyAV 19.1.0 (18.1.1 on Python 3.11). ([#49](https://github.com/SilentHacks/simcord/issues/49))
+
+
 ## 4.0.1 (2026-11-20)
 
 ### Bug fixes
