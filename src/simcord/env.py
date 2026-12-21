@@ -1087,6 +1087,7 @@ class Env:
         preferred_locale: str | None = None,
         afk_timeout: int | None = None,
         unavailable: bool = False,
+        allow_requests: bool = False,
     ) -> GuildHandle:
         """Create a guild.
 
@@ -1097,8 +1098,10 @@ class Env:
         guild owner (owners bypass every permission check); by default a fresh
         synthetic owner is created so the bot never owns the guild. To start
         with a guild already in outage, pass ``unavailable=True`` before
-        starting the Env. Use ``await guild.set_unavailable()`` once the Env
-        is running.
+        starting the Env. Also pass ``allow_requests=True`` to keep guild-owned
+        HTTP requests routed normally during that outage, subject to injected
+        faults. This is a test choice, not documented Discord behavior. Use
+        ``await guild.set_unavailable()`` once the Env is running.
 
         The remaining keywords seed settings that the bot can read back off
         ``discord.Guild`` and later change via ``Guild.edit`` (the keyword
@@ -1107,6 +1110,10 @@ class Env:
         """
         if not isinstance(unavailable, bool):
             raise SetupError("unavailable must be a boolean")
+        if not isinstance(allow_requests, bool):
+            raise SetupError("allow_requests must be a boolean")
+        if allow_requests and not unavailable:
+            raise SetupError("allow_requests=True requires unavailable=True")
         if unavailable and self._started:
             raise SetupError("Create the guild first, then await guild.set_unavailable() in a running Env")
         if shard_id is not None:
@@ -1140,6 +1147,7 @@ class Env:
                 shard_id=shard_id,
                 shard_count=self._shard_count,
                 unavailable=unavailable,
+                allow_outage_requests=allow_requests,
                 **settings,
             ),
         )

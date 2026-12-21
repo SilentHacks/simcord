@@ -258,7 +258,12 @@ def dispatch(
         guild_ids += tuple(_message_source_guild_ids(ctx, best[3]))
     _check_faults(backend, method, path, guild_ids)
     for guild_id in guild_ids:
-        if guild_id is not None and (guild := backend.guilds.get(guild_id)) is not None and guild.unavailable:
+        if (
+            guild_id is not None
+            and (guild := backend.guilds.get(guild_id)) is not None
+            and guild.unavailable
+            and not guild.allow_outage_requests
+        ):
             raise UnavailableGuildRequest(guild_id, f"{method} {path}")
     try:
         return best[2](ctx)

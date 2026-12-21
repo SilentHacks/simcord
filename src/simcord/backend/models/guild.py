@@ -17,6 +17,7 @@ class Guild:
     name: str
     owner_id: int
     unavailable: bool = False
+    allow_outage_requests: bool = field(default=False, kw_only=True)
     # Editable guild settings (discord.py's Guild.edit surface).
     description: str | None = None
     afk_channel_id: int | None = None

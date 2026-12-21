@@ -8,7 +8,7 @@ This changelog is generated with [towncrier](https://towncrier.readthedocs.io/).
 
 ### Features
 
-- Simulate guild outages and recovery, including startup, restart, and shard reconnect. Guild-owned bot requests fail loudly during outages unless the test declares an HTTP fault using `env.inject_error(..., guild=...)`. ([#50](https://github.com/SilentHacks/simcord/issues/50))
+- Simulate guild outages and recovery, including startup, restart, and shard reconnect. Guild-owned bot requests fail loudly by default. For gateway-only outages, pass `allow_requests=True` to `guild.set_unavailable()` or to `env.create_guild(unavailable=True, ...)` before startup. Matching `env.inject_error` faults still take precedence. ([#50](https://github.com/SilentHacks/simcord/issues/50))
 
 ### Bug fixes
 

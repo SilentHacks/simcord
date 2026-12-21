@@ -164,7 +164,7 @@ async def test_delivery_pauses_during_outage(simcord_env):
         return [r.path for r in env.http_requests[start:] if r.method == "POST"]
 
     start = len(env.http_requests)
-    await down.set_unavailable()
+    await down.set_unavailable(allow_requests=True)
     await env.bot.deliver_notifications()  # Run one delivery cycle in your bot.
     assert posts_since(start) == [f"/channels/{second.id}/messages"]
 
@@ -178,14 +178,17 @@ async def test_delivery_pauses_during_outage(simcord_env):
 ```
 
 The transition methods settle bot work, including any member chunking on
-recovery. Repeating the current state emits no new event. Unavailability does
-not remove the guild from the bot's cache. Use `await guild.remove_bot()` for a
-test-driven removal, including during an outage.
+recovery. Repeating the current state emits no new event. Calling
+`set_unavailable()` again while the guild is down updates `allow_requests`;
+`set_available()` clears it. Unavailability does not remove the guild from
+the bot's cache. Use `await guild.remove_bot()` for a test-driven removal,
+including during an outage.
 
 For an outage at startup, create the guild with `unavailable=True` before
 `await env.start()` on a manually created `simcord.Env`. The bot receives a
-stub instead of the full guild until recovery. The outage survives
-`env.restart_bot()` and shard reconnects.
+stub instead of the full guild until recovery. Add `allow_requests=True` to
+`create_guild()` for a gateway-only outage at startup. Both the outage and
+its request setting survive `env.restart_bot()` and shard reconnects.
 
 ### What the simulation models
 
@@ -197,19 +200,25 @@ stub instead of the full guild until recovery. The outage survives
   `DROPPED` in `env.transcript()` and are not replayed. Simulated user actions
   and fixture webhook sends raise `SetupError`; Preview uses its access-denied
   view. DMs and other guilds still work.
-- **REST:** Discord does not document a per-guild outage response. Guild-owned
-  REST calls, including webhook and in-flight interaction requests, raise
-  `simcord.UnavailableGuildRequest` rather than a Discord HTTP exception. To
-  test a specific response, use a guild-scoped fault, for example
-  `env.inject_error("POST", "/webhooks/*", guild=down, status=503, times=5)`.
-  Configured faults take precedence and keep their usual retry and lifetime
-  rules; they do not clear on recovery. There is no REST success opt-out.
-  Gateway member requests during an outage also raise `UnavailableGuildRequest`;
-  HTTP fault injection does not apply to them.
-- **Reconciliation:** fixture builders can still change state. Recovery sends
-  the current guild payload. discord.py merges it into the warm cache, so
-  removed members, channels, or threads can remain cached. Re-fetch authoritative
-  state if your bot needs to detect removals.
+- **REST:** Discord does not document a per-guild outage response. By default,
+  guild-owned REST calls, including webhook and in-flight interaction requests,
+  raise `simcord.UnavailableGuildRequest` rather than a Discord HTTP exception.
+  Use `allow_requests=True` to let them route normally during a gateway-only
+  outage, as in the example above. This is a choice made by the test, not
+  documented Discord behavior. For requests that span multiple guilds, every
+  unavailable guild involved must allow requests.
+- **Faults:** Matching `env.inject_error` rules take precedence with or without
+  `allow_requests=True`. Combine the flag with a fault on a write route to
+  model read-only access, or use
+  `env.inject_error("POST", "/webhooks/*", guild=down, status=503, times=5)`
+  to fail webhook delivery without blocking other requests. Faults retain
+  their usual retry and lifetime rules; they do not clear on recovery. Gateway
+  member requests still raise `UnavailableGuildRequest`, even when HTTP
+  requests are allowed.
+- **Reconciliation:** Fixture builders and allowed bot requests can still
+  change state. Recovery sends the current guild payload. discord.py merges it
+  into the warm cache, so removed members, channels, or threads can remain
+  cached. Re-fetch authoritative state if your bot needs to detect removals.
 
 ## Forum posts
 

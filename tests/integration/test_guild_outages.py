@@ -82,7 +82,8 @@ async def test_member_query_already_in_flight_is_delivered_before_outage(outage_
         assert events == ["GUILD_MEMBERS_CHUNK", "GUILD_DELETE"]
 
 
-async def test_start_and_restart_with_unavailable_stub_then_chunk_on_recovery(outage_bot):
+@pytest.mark.parametrize("allow_requests", [False, True])
+async def test_start_and_restart_with_unavailable_stub_then_chunk_on_recovery(outage_bot, allow_requests):
     bot = outage_bot
     observations = []
 
@@ -100,7 +101,7 @@ async def test_start_and_restart_with_unavailable_stub_then_chunk_on_recovery(ou
 
     env = simcord.Env(bot)
     shard = int(isinstance(bot, discord.AutoShardedClient))
-    down = env.create_guild("Down", shard_id=shard, unavailable=True)
+    down = env.create_guild("Down", shard_id=shard, unavailable=True, allow_requests=allow_requests)
     channel = down.create_text_channel("alerts")
     alice = down.add_member(env.create_user("Alice"))
     healthy = env.create_guild("Healthy", shard_id=shard)
@@ -119,6 +120,11 @@ async def test_start_and_restart_with_unavailable_stub_then_chunk_on_recovery(ou
             assert cached.unavailable
             assert cached.get_channel(channel.id) is None
             assert down.unavailable
+            if allow_requests:
+                assert (await bot.fetch_channel(channel.id)).id == channel.id
+            else:
+                with pytest.raises(simcord.UnavailableGuildRequest):
+                    await bot.fetch_channel(channel.id)
         with pytest.raises(simcord.UnavailableGuildRequest, match="REQUEST_GUILD_MEMBERS"):
             await cached.chunk()
         with pytest.raises(simcord.UnavailableGuildRequest, match="REQUEST_GUILD_MEMBERS"):
@@ -195,7 +201,7 @@ async def test_reidentify_during_outage_and_remove_without_recovery():
         channel = guild.create_text_channel("alerts")
         shard = bot.get_shard(1)
         await shard.disconnect()
-        await guild.set_unavailable()
+        await guild.set_unavailable(allow_requests=True)
         assert events == []
         await shard.connect()
         await env.settle()
@@ -203,6 +209,10 @@ async def test_reidentify_during_outage_and_remove_without_recovery():
         assert bot.get_guild(guild.id).unavailable
         assert bot.get_channel(channel.id) is None
         assert not bot.get_guild(unrelated.id).unavailable
+        assert (await bot.fetch_channel(channel.id)).id == channel.id
+
+        await guild.set_unavailable()
+        assert events == [("down", guild.id, 1)]
 
         with pytest.raises(simcord.UnavailableGuildRequest):
             await bot.get_guild(guild.id).leave()
@@ -217,7 +227,8 @@ async def test_reidentify_during_outage_and_remove_without_recovery():
         assert bot.get_guild(guild.id) is None
 
 
-async def test_outage_rejects_humans_but_not_dms(env, channel, alice):
+@pytest.mark.parametrize("allow_requests", [False, True])
+async def test_outage_rejects_humans_but_not_dms(env, channel, alice, allow_requests):
     hook = env.guild.create_webhook(channel)
     voice = env.guild.create_voice_channel("voice")
     await alice.join_voice(voice)
@@ -226,7 +237,7 @@ async def test_outage_rejects_humans_but_not_dms(env, channel, alice):
     recipient = other.add_member(alice.user)
     destination = other.create_text_channel("destination")
 
-    await env.guild.set_unavailable()
+    await env.guild.set_unavailable(allow_requests=allow_requests)
     with pytest.raises(simcord.SetupError, match="unavailable"):
         await alice.send(channel, "rejected")
     with pytest.raises(simcord.SetupError, match="unavailable"):
@@ -243,6 +254,61 @@ async def test_outage_rejects_humans_but_not_dms(env, channel, alice):
     assert destination.history() == []
     assert env.guild.voice_states()[alice.id].channel_id == voice.id
     assert (await alice.send_dm("still here")).content == "still here"
+
+
+async def test_gateway_only_outage_exposes_webhook_delivery_and_keeps_rest_changes(env, channel):
+    affected = env.bot.get_channel(channel.id)
+    original_name = affected.name
+    webhook = await affected.create_webhook(name="Alerts")
+    guild = env.guild
+    await guild.set_unavailable(allow_requests=True)
+    start = len(env.http_requests)
+
+    # A delivery job that ignores on_guild_unavailable still sends successfully.
+    assert (await webhook.send("alert", wait=True)).content == "alert"
+    assert [(r.method, r.path) for r in env.http_requests[start:]] == [
+        ("POST", f"/webhooks/{webhook.id}/{webhook.token}")
+    ]
+
+    # A webhook-only fault leaves REST writes alone.
+    env.inject_error("POST", "/webhooks/*", guild=guild, status=403)
+    with pytest.raises(discord.Forbidden):
+        await webhook.send("blocked by fault", wait=True)
+    await affected.edit(name="renamed while down")
+    await env.settle()
+    assert env.bot.get_channel(channel.id).name == original_name
+
+    # Read-only for this route: the write fault does not affect the read.
+    env.inject_error("PATCH", "/channels/*", guild=guild, status=503)
+    with pytest.raises(discord.DiscordServerError):
+        await affected.edit(name="blocked rename")
+    assert (await env.bot.fetch_channel(channel.id)).name == "renamed while down"
+
+    await guild.set_available()
+    assert env.bot.get_channel(channel.id).name == "renamed while down"
+    await guild.set_unavailable()
+    with pytest.raises(simcord.UnavailableGuildRequest):
+        await env.bot.fetch_channel(channel.id)
+
+
+async def test_allow_requests_can_be_enabled_without_repeating_outage_event(env, channel):
+    await env.guild.set_unavailable()
+    with pytest.raises(simcord.UnavailableGuildRequest):
+        await env.bot.fetch_channel(channel.id)
+
+    await env.guild.set_unavailable(allow_requests=True)
+    assert (await env.bot.fetch_channel(channel.id)).id == channel.id
+    events = [line.split()[:2] for line in env.transcript().splitlines()]
+    assert events.count(["GATEWAY", "GUILD_DELETE"]) == 1
+
+
+async def test_allow_requests_validates_test_setup(env):
+    with pytest.raises(simcord.SetupError, match="requires unavailable=True"):
+        env.create_guild(allow_requests=True)
+    with pytest.raises(simcord.SetupError, match="allow_requests must be a boolean"):
+        env.create_guild(allow_requests="yes")
+    with pytest.raises(simcord.SetupError, match="allow_requests must be a boolean"):
+        await env.guild.set_unavailable(allow_requests="yes")
 
 
 async def test_guild_scoped_faults_precede_loud_default_for_rest_and_sdk_webhooks(env, channel):
@@ -304,6 +370,7 @@ async def test_external_sticker_is_owned_by_its_source_guild(env, channel):
     sticker = await env.bot.get_guild(source.id).fetch_sticker(sticker_id)
     destination = env.bot.get_channel(channel.id)
 
+    await env.guild.set_unavailable(allow_requests=True)
     await source.set_unavailable()
     env.inject_error("POST", "/channels/*/messages", guild=source, status=503)
     with pytest.raises(discord.DiscordServerError):
@@ -312,7 +379,14 @@ async def test_external_sticker_is_owned_by_its_source_guild(env, channel):
         await destination.send(stickers=[sticker])
     assert blocked.value.guild_id == source.id
     assert channel.history() == []
-    await source.set_available()
+    await source.set_unavailable(allow_requests=True)
+    assert (await destination.send(stickers=[sticker])).stickers[0].id == sticker_id
+
+    await env.guild.set_unavailable()
+    with pytest.raises(simcord.UnavailableGuildRequest) as blocked:
+        await destination.send(stickers=[sticker])
+    assert blocked.value.guild_id == env.guild.id
+    await env.guild.set_available()
     assert (await destination.send(stickers=[sticker])).stickers[0].id == sticker_id
 
 
@@ -345,12 +419,13 @@ async def test_interaction_callback_and_followup_in_flight_follow_guild_outage(e
         await awaiting_response.response.send_message("blocked response")
     with pytest.raises(simcord.UnavailableGuildRequest):
         await deferred.followup.send("blocked followup", wait=True)
+    await env.guild.set_unavailable(allow_requests=True)
     env.inject_error("POST", "/interactions/*/callback", guild=env.guild, status=403)
     with pytest.raises(discord.Forbidden):
         await awaiting_response.response.send_message("injected fault")
 
-    await env.guild.set_available()
-    await awaiting_response.response.send_message("response recovered")
+    await awaiting_response.response.send_message("response during outage")
     response = await awaiting_response.original_response()
-    assert response.content == "response recovered"
-    assert (await deferred.followup.send("followup recovered", wait=True)).content == "followup recovered"
+    assert response.content == "response during outage"
+    followup = await deferred.followup.send("followup during outage", wait=True)
+    assert followup.content == "followup during outage"

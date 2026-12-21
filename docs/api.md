@@ -91,7 +91,8 @@ See [Core concepts → Builders](concepts.md#builders-arrange-the-world).
 ::: simcord.GuildHandle
 
 See [guild outages](guides/moderation-and-guild.md#guild-outages) for startup
-seeding, `set_unavailable()`, `set_available()` and `remove_bot()`.
+seeding, `set_unavailable(allow_requests=True)` for gateway-only outages,
+`set_available()` and `remove_bot()`.
 
 ::: simcord.ChannelHandle
 

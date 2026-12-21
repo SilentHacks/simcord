@@ -30,7 +30,7 @@ class SetupError(Exception):
 
 
 class UnavailableGuildRequest(Exception):
-    """A bot request to an unavailable guild with no test-declared HTTP outcome."""
+    """A gateway member request or an undeclared HTTP request to an unavailable guild."""
 
     def __init__(self, guild_id: int, request: str) -> None:
         super().__init__(f"{request} targets unavailable guild {guild_id}")
