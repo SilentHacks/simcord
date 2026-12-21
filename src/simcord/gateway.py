@@ -29,6 +29,7 @@ from . import intents as _intents
 from ._payload import detach
 from .backend import serializers
 from .backend.access import channel_viewable
+from .backend.errors import UnavailableGuildRequest
 
 if TYPE_CHECKING:
     from .backend import Backend
@@ -326,12 +327,19 @@ class FakeWebSocket:
     ``members`` intent) works against the backend instead of hanging.
     """
 
-    def __init__(self, backend: Backend, gateway: FakeGateway, *, shard_id: int = 0) -> None:
+    def __init__(
+        self,
+        backend: Backend,
+        gateway: FakeGateway,
+        bot_scope: Callable[[], AbstractContextManager[None]],
+        *,
+        shard_id: int,
+    ) -> None:
         self._backend = backend
         self._gateway = gateway
+        self._bot_scope = bot_scope
         self.shard_id = shard_id
         self.open = True
-        self._chunk_task: asyncio.Task[None] | None = None
 
     @property
     def latency(self) -> float:
@@ -372,8 +380,11 @@ class FakeWebSocket:
             # then immediately left/deleted, racing discord.py's startup chunk).
             # Real Discord just never answers; deliver nothing, but still wake the
             # parked request below so the bot's chunk wrapper doesn't hang.
-            self._chunk_task = asyncio.ensure_future(self._deliver_chunks([], guild_id, nonce))
+            self._schedule_chunks([], guild_id, nonce)
             return
+        if guild.unavailable:
+            _dpy_internals.resolve_pending_chunk(self._gateway._state, guild_id, nonce)
+            raise UnavailableGuildRequest(guild_id, "REQUEST_GUILD_MEMBERS")
         members = list(guild.members.values())
         not_found: list[str] = []
         if user_ids:
@@ -426,7 +437,12 @@ class FakeWebSocket:
         # wait_for schedules the inner task one tick later than 3.12+). Yielding
         # one loop iteration before delivering guarantees the waiter is in place
         # regardless of interpreter version.
-        self._chunk_task = asyncio.ensure_future(self._deliver_chunks(payloads, guild_id, nonce))
+        self._schedule_chunks(payloads, guild_id, nonce)
+
+    def _schedule_chunks(self, payloads: list[dict[str, Any]], guild_id: int, nonce: str | None) -> None:
+        # The runtime retains the gateway reply even if the driver owns the query.
+        with self._bot_scope():
+            asyncio.create_task(self._deliver_chunks(payloads, guild_id, nonce))  # noqa: RUF006
 
     async def _deliver_chunks(self, payloads: list[dict[str, Any]], guild_id: int, nonce: str | None) -> None:
         # Let the caller's ChunkRequest waiter register before we answer.
@@ -523,7 +539,7 @@ class ShardRouter:
         self._reconnect_work: asyncio.Handle | asyncio.Task[None] | None = None
         self.gateways = {shard_id: FakeGateway(backend, state) for shard_id in shard_ids}
         self.websockets = {
-            shard_id: FakeWebSocket(backend, self.gateways[shard_id], shard_id=shard_id)
+            shard_id: FakeWebSocket(backend, self.gateways[shard_id], bot_scope, shard_id=shard_id)
             for shard_id in shard_ids
         }
         self.shards = {
@@ -571,9 +587,7 @@ class ShardRouter:
                 for guild_id in current:
                     guild = self._backend.guilds.get(guild_id)
                     if guild is not None:
-                        self._backend.emit(
-                            "GUILD_CREATE", serializers.guild_create_payload(self._backend, guild)
-                        )
+                        self._backend.emit_guild_availability(guild)
                 self.gateways[shard_id]._flush_pending()
 
     def _reconnect(self, shard_id: int) -> None:
@@ -614,13 +628,5 @@ class ShardRouter:
             gateway.feed(event, payload)
 
     def _event_shard_id(self, event: str, payload: Mapping[str, Any]) -> int:
-        # Application monetization events belong to shard zero, even when the
-        # entitlement grants access to a guild owned by another shard.
-        if event.startswith("ENTITLEMENT_"):
-            return 0
-        guild_id = payload.get("guild_id")
-        if guild_id is None and event in {"GUILD_CREATE", "GUILD_UPDATE", "GUILD_DELETE"}:
-            guild_id = payload.get("id")
-        if guild_id is None:
-            return 0
-        return (int(guild_id) >> 22) % self.shard_count
+        guild_id = self._backend.event_guild_id(event, payload)
+        return (guild_id >> 22) % self.shard_count if guild_id is not None else 0

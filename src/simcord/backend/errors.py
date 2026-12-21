@@ -29,6 +29,15 @@ class SetupError(Exception):
     """The test mis-set-up or mis-drove the virtual world (not a bot bug)."""
 
 
+class UnavailableGuildRequest(Exception):
+    """A bot request to an unavailable guild with no test-declared HTTP outcome."""
+
+    def __init__(self, guild_id: int, request: str) -> None:
+        super().__init__(f"{request} targets unavailable guild {guild_id}")
+        self.guild_id = guild_id
+        self.request = request
+
+
 class OptionError(SetupError):
     """A slash option value that violates its declared Discord constraints."""
 

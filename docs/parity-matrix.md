@@ -58,9 +58,10 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Members (join/leave, kick/ban/unban, nick, roles, timeout) | ✅ | Hierarchy enforced; `fetch_members` listing; `bulk_ban`, `prune_members`/`estimate_pruned_members` (roleless = inactive); the bot's own nick (`guild.me.edit`) |
 | Roles (create/edit/delete) | ✅ | `Guild.fetch_role`; reorder via `Guild.edit_role_positions` |
 | Guilds (create/edit/delete) | ✅ | `Client.create_guild`, `Guild.edit`, `Guild.delete` (owner-only); `on_guild_join` on live creation; `GUILD_UPDATE` audit; `Guild.leave`, `Client.fetch_guilds`, `ClientUser.edit` (bot username); `Guild.vanity_invite` (settable via `guild.set_vanity_url`). Gateway backfill treats guilds as small and does not include active stage instances. |
+| Guild availability and outages | ⚠️ | Docs-based startup stubs, outage/recovery events and shard routing. Event withholding and user-action rejection are simulator policies. Actual REST responses during outages are unmodeled; requests raise `UnavailableGuildRequest` unless a test injects a fault. See [guild outages](guides/moderation-and-guild.md#guild-outages). |
 | Channels (create/edit/delete, overwrites) | ✅ | Runtime create + list; text, voice, stage, category & forum kinds; reorder/move (`Channel.move`); announcement `TextChannel.follow` |
 | Webhooks | ✅ | Create, execute (with per-message `username` override), fetch/edit/delete (by id or token), guild listing |
-| Fault injection / HTTP request log | ✅ | `env.inject_error`; discord.py's REST and webhook server-error retries use virtual time; `env.http_requests` records every attempt, including faulted and unknown-route requests. |
+| Fault injection / HTTP request log | ✅ | `env.inject_error`, optionally scoped to a guild; discord.py's REST and webhook server-error retries use virtual time; `env.http_requests` records every attempt, including faulted and unknown-route requests. |
 | Audit logs | ✅ | Recorded for ban/kick/role/member/channel/event actions; `guild.audit_logs()`, filtering |
 | Polls | ✅ | Message-level poll object; `actor.vote`, expiry (route + `advance_time`), vote events |
 | Scheduled events | ✅ | CRUD + subscribe/unsubscribe; auto status transitions via `advance_time` |

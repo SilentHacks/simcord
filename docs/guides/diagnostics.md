@@ -116,6 +116,9 @@ The [pytest plugin attaches this to failing tests automatically](fixtures.md#the
 so a failure shows you exactly what the bot did, in order — usually enough to diagnose
 without a debugger.
 
+During a [guild outage](moderation-and-guild.md#guild-outages), withheld
+events appear as `DROPPED` with the affected guild ID.
+
 ## HTTP request records (`env.http_requests`)
 
 For fine-grained assertions, `env.http_requests` is the list of every REST call the bot made,

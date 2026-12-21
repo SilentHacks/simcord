@@ -84,10 +84,14 @@ permissions needed by every possible bot execution. See
 
 ## Builders
 
-Synchronous, omnipotent handles for arranging the virtual Discord. Returned by `env`/`guild`
-methods. See [Core concepts → Builders](concepts.md#builders-arrange-the-world).
+Omnipotent handles for arranging the virtual Discord. Builders usually mutate
+synchronously; guild outage transitions are asynchronous and settle before returning.
+See [Core concepts → Builders](concepts.md#builders-arrange-the-world).
 
 ::: simcord.GuildHandle
+
+See [guild outages](guides/moderation-and-guild.md#guild-outages) for startup
+seeding, `set_unavailable()`, `set_available()` and `remove_bot()`.
 
 ::: simcord.ChannelHandle
 
@@ -227,3 +231,9 @@ lists the codes.
 ::: simcord.RouteNotImplemented
 
 ::: simcord.UnsupportedField
+
+::: simcord.UnavailableGuildRequest
+
+This is a SimCord exception, not `discord.HTTPException`. Its `guild_id`
+identifies the affected guild and `request` describes the attempted operation.
+Use `Env.inject_error(..., guild=...)` to declare an HTTP outcome instead.

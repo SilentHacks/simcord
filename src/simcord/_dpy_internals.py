@@ -607,7 +607,7 @@ def resource_belongs_to_states(
 
 
 def resolve_pending_chunk(state: Any, guild_id: int, nonce: str | None) -> None:
-    """Wake a member-chunk request whose guild vanished before it was answered.
+    """Wake a member-chunk request that the gateway cannot answer.
 
     When a guild is created and then immediately left/deleted, discord.py's
     startup chunking (``_chunk_and_dispatch``) parks on a ``ChunkRequest`` that
@@ -621,10 +621,12 @@ def resolve_pending_chunk(state: Any, guild_id: int, nonce: str | None) -> None:
     requests = getattr(state, "_chunk_requests", None)
     if not requests:
         return
-    request = requests.get(guild_id)
-    if request is not None and (nonce is None or request.nonce == nonce):
-        request.done()
-        requests.pop(guild_id, None)
+    for key in (nonce, guild_id) if nonce is not None else (guild_id,):
+        request = requests.get(key)
+        if request is not None and (nonce is None or request.nonce == nonce):
+            requests.pop(key)
+            request.done()
+            return
 
 
 def initialize_http_session(http: HTTPClient) -> None:

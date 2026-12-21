@@ -237,6 +237,7 @@ class WebhookHandle:
         """
         if embed is not None and embeds:
             raise SetupError("Pass either embed= or embeds=, not both")
+        _require_available(self._env, self._webhook.guild_id)
         chosen = [embed] if embed is not None else embeds
         embed_dicts: list[dict[str, Any]] = [dict(e.to_dict()) for e in chosen]
         backend = self._env.backend
@@ -294,6 +295,45 @@ class GuildHandle:
     @property
     def name(self) -> str:
         return self._guild.name
+
+    @property
+    def unavailable(self) -> bool:
+        """Whether the simulated guild is currently in an outage."""
+        return self._guild.unavailable
+
+    async def set_unavailable(self) -> None:
+        """Start an outage and settle the bot's ``on_guild_unavailable`` handler."""
+        await self._change_membership(unavailable=True)
+
+    async def set_available(self) -> None:
+        """End an outage and settle recovery, including any member chunking."""
+        await self._change_membership(unavailable=False)
+
+    async def remove_bot(self) -> None:
+        """Remove the bot from the guild and settle ``on_guild_remove``, even during an outage."""
+        await self._change_membership(unavailable=None)
+
+    async def _change_membership(self, *, unavailable: bool | None) -> None:
+        env = self._env
+        if not env._started:
+            raise SetupError("Guild transitions require a running Env")
+        # A synchronous create can still have a join waiting on member chunks.
+        await env._settle_internal()
+        if env.backend.guilds.get(self.id) is not self._guild:
+            raise SetupError(f"Guild {self.id} has been removed")
+        if unavailable is None:
+            env.backend.remove_guild(self.id)
+            event = "GUILD_DELETE"
+        elif self.unavailable != unavailable:
+            event = env.backend.set_guild_unavailable(self._guild, unavailable)
+        else:
+            return
+        env._mark_mutation()
+        try:
+            await env._settle_internal(dispatch=event)
+        except BaseException as error:
+            error.add_note(f"The transition for guild {self.id} was committed; do not retry it.")
+            raise
 
     @property
     def default_role(self) -> RoleHandle:
@@ -689,6 +729,11 @@ def _require_handle(env: Env, handle: Any, *, guild_id: int | None = None) -> No
             raise SetupError("That handle must belong to this guild")
 
 
+def _require_available(env: Env, guild_id: int | None) -> None:
+    if guild_id is not None and (guild := env.backend.guilds.get(guild_id)) is not None and guild.unavailable:
+        raise SetupError(f"Guild {guild_id} is unavailable")
+
+
 def _require_overwrite_target(env: Env, target: Any, *, guild_id: int) -> None:
     if not isinstance(target, (discord.Role, discord.Member, discord.User, discord.ClientUser)):
         _require_handle(env, target, guild_id=guild_id)
@@ -739,6 +784,9 @@ for _operation_name in (
     setattr(UserHandle, _operation_name, _guard_builder_operation(getattr(UserHandle, _operation_name)))
 WebhookHandle.send = _guard_builder_operation(WebhookHandle.send)
 for _operation_name in (
+    "set_unavailable",
+    "set_available",
+    "remove_bot",
     "create_text_channel",
     "create_voice_channel",
     "create_stage_channel",

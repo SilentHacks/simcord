@@ -121,6 +121,24 @@ async def test_browser_revocation_tears_down_modal_without_new_revision(env, cha
 
 
 @pytest.mark.asyncio
+async def test_browser_redacts_guild_outage_and_restores_history_on_recovery(env, channel, alice):
+    await alice.send(channel, "Private alert history")
+    async with env.preview(channel, viewers=[alice], layout="channel") as preview:
+        async with _browser(preview) as page:
+            alert = page.get_by_label("Preview viewport").get_by_text("Private alert history", exact=True)
+            await alert.wait_for()
+            await env.guild.set_unavailable()
+            await page.wait_for_function("() => window.simcordPreview.authorized === false")
+            await alert.wait_for(state="detached")
+            assert "Private alert history" not in await page.locator("body").inner_text()
+            assert (await preview.snapshot())["messages"] == {}
+
+            await env.guild.set_available()
+            await preview.refresh()
+            await alert.wait_for()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("available", [True, False])
 async def test_browser_lost_autocomplete_reads_result_without_callback_replay(env, channel, alice, available):
     async with env.preview(channel, viewers=[alice], layout="channel") as preview:

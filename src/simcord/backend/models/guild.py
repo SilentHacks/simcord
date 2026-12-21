@@ -16,6 +16,7 @@ class Guild:
     id: int
     name: str
     owner_id: int
+    unavailable: bool = False
     # Editable guild settings (discord.py's Guild.edit surface).
     description: str | None = None
     afk_channel_id: int | None = None

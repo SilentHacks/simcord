@@ -1086,6 +1086,7 @@ class Env:
         content_filter: discord.ContentFilter | None = None,
         preferred_locale: str | None = None,
         afk_timeout: int | None = None,
+        unavailable: bool = False,
     ) -> GuildHandle:
         """Create a guild.
 
@@ -1094,12 +1095,20 @@ class Env:
         ``shard_id`` creates a snowflake owned by that shard; when both are
         provided they must agree. Pass ``owner`` to make a specific user the
         guild owner (owners bypass every permission check); by default a fresh
-        synthetic owner is created so the bot never owns the guild. The remaining
-        keywords seed guild settings the bot can read back off ``discord.Guild``
-        and could later change itself via ``Guild.edit`` (the keyword names here
-        are friendlier aliases — e.g. ``notifications`` for
+        synthetic owner is created so the bot never owns the guild. To start
+        with a guild already in outage, pass ``unavailable=True`` before
+        starting the Env. Use ``await guild.set_unavailable()`` once the Env
+        is running.
+
+        The remaining keywords seed settings that the bot can read back off
+        ``discord.Guild`` and later change via ``Guild.edit`` (the keyword
+        names here are friendlier aliases, such as ``notifications`` for
         ``default_notifications``).
         """
+        if not isinstance(unavailable, bool):
+            raise SetupError("unavailable must be a boolean")
+        if unavailable and self._started:
+            raise SetupError("Create the guild first, then await guild.set_unavailable() in a running Env")
         if shard_id is not None:
             if (
                 not isinstance(shard_id, int)
@@ -1130,6 +1139,7 @@ class Env:
                 owner_id=owner.id if owner is not None else None,
                 shard_id=shard_id,
                 shard_count=self._shard_count,
+                unavailable=unavailable,
                 **settings,
             ),
         )
@@ -1203,7 +1213,7 @@ class Env:
 
         One line per gateway event injected and REST call the bot made — the
         "what did the bot actually do" dump, including events DROPPED (missing
-        intent) or CENSORED (missing message_content) by intent simulation.
+        intent, visibility or availability) or CENSORED (missing message_content).
         The pytest plugin attaches this to failing tests automatically.
         """
         lines = []
@@ -1245,13 +1255,15 @@ class Env:
         code: int = 0,
         message: str = "Internal Server Error (injected by test)",
         times: int | None = 1,
+        guild: GuildHandle | int | None = None,
     ) -> None:
         """Inject failures into matching REST or webhook request attempts.
 
         ``path`` is an fnmatch pattern against the API path, e.g.
-        ``"/channels/*/messages"``; ``method`` may be ``"*"``. Each retry
-        consumes one attempt. ``times=None`` keeps the fault active for the
-        rest of the test.
+        ``"/channels/*/messages"``; ``method`` may be ``"*"``. Pass ``guild``
+        to match only supported routes belonging to that guild (by handle or
+        ID), including during an outage. Each retry consumes one attempt.
+        ``times=None`` keeps the fault active for the rest of the test.
         """
         self.backend.faults.append(
             {
@@ -1261,6 +1273,7 @@ class Env:
                 "code": code,
                 "message": message,
                 "times": times,
+                "guild_id": _fixture_id(self, guild, GuildHandle, "guild") if guild is not None else None,
             }
         )
 

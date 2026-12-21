@@ -219,14 +219,7 @@ def _message_stickers(
                 raise errors.invalid_form_body("sticker_ids entries must be snowflakes")
         else:
             raise errors.invalid_form_body("sticker_ids entries must be snowflakes")
-        sticker = next(
-            (
-                guild.stickers[sticker_id]
-                for guild in ctx.backend.guilds.values()
-                if sticker_id in guild.stickers
-            ),
-            None,
-        )
+        sticker = ctx.backend.find_sticker(sticker_id)
         if sticker is None:
             if ordinary_send:
                 raise errors.BackendError(400, 50081, "Invalid sticker sent")

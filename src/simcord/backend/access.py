@@ -106,25 +106,23 @@ def can_access_channel(env: Env, channel_id: int, viewer: Any, *, history: bool 
     """Env-bound adapter used by public actors and the optional preview bridge."""
     if getattr(viewer, "_env", None) is not env:
         return False
-    return channel_accessible(env.backend, channel_id, _viewer_id(viewer), history=history)
-
-
-def message_accessible(
-    backend: BackendBase, channel_id: int, message: Message, viewer_id: int, *, history: bool = False
-) -> bool:
-    return (
-        message.channel_id == channel_id
-        and channel_accessible(backend, channel_id, viewer_id, history=history)
-        and message.visible_to(viewer_id)
-    )
+    backend = env.backend
+    channel = backend.channels.get(channel_id)
+    if channel is not None and channel.guild_id is not None:
+        guild = backend.guilds.get(channel.guild_id)
+        if guild is not None and guild.unavailable:
+            return False
+    return channel_accessible(backend, channel_id, _viewer_id(viewer), history=history)
 
 
 def can_access_message(
     env: Env, channel_id: int, message: Message, viewer: Any, *, history: bool = False
 ) -> bool:
-    if getattr(viewer, "_env", None) is not env:
-        return False
-    return message_accessible(env.backend, channel_id, message, _viewer_id(viewer), history=history)
+    return (
+        message.channel_id == channel_id
+        and can_access_channel(env, channel_id, viewer, history=history)
+        and message.visible_to(_viewer_id(viewer))
+    )
 
 
 def reaction_permissions(message: Message, emoji: str, *, reacted: bool = True) -> tuple[str, ...]:
@@ -138,6 +136,5 @@ __all__ = [
     "can_access_channel",
     "can_access_message",
     "channel_accessible",
-    "message_accessible",
     "reaction_permissions",
 ]
