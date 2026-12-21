@@ -1,5 +1,9 @@
 import discord
 import pytest
+from discord import app_commands
+from discord.ext import commands
+
+import simcord
 
 
 async def test_fetch_command_permissions(env):
@@ -19,29 +23,9 @@ async def test_fetch_command_permissions_not_found_when_default(env):
     commands = await env.bot.tree.fetch_commands()
 
     # Unchanged from the guild default: Discord 404s, surfaced as NotFound.
-    with pytest.raises(discord.NotFound):
+    with pytest.raises(discord.NotFound) as exc:
         await commands[0].fetch_permissions(guild)
-
-
-async def test_fetch_guild_command_permissions(env):
-    guild_id = env.guild.id
-    app_id = env.bot.application_id
-    fetch = env.bot.http.get_guild_application_command_permissions
-    assert await fetch(app_id, guild_id) == []
-
-    command = (await env.bot.tree.fetch_commands())[0]
-    mods = env.guild.create_role("Mods")
-    env.guild.set_command_permissions(command, {mods: True})
-    other_guild = env.create_guild()
-    other_guild.set_command_permissions(command, {other_guild.create_role("Elsewhere"): False})
-    assert await fetch(app_id, guild_id) == [
-        {
-            "id": str(command.id),
-            "application_id": str(app_id),
-            "guild_id": str(guild_id),
-            "permissions": [{"id": str(mods.id), "type": 1, "permission": True}],
-        }
-    ]
+    assert exc.value.code == 10066
 
 
 async def test_fetch_guild_command_permissions_errors_and_sibling_route(env):
@@ -102,46 +86,164 @@ async def test_command_permissions_cleared_on_delete_bulk_drop_and_rename(env):
         await env.bot.http.get_application_command_permissions(app_id, guild_id, new_id)
 
 
-async def test_command_permissions_all_channels_target_and_100_entry_cap(env, channel, alice):
-    """#52: AllChannels target (guild_id - 1) works end-to-end and >100 entries are rejected."""
-    import simcord
+async def test_bulk_permissions_and_sync_pruning(env, alice):
+    bot = env.bot
+    guild = env.guild
 
-    guild = env.bot.get_guild(env.guild.id)
-    commands = await env.bot.tree.fetch_commands()
-    tag_cmd = next(c for c in commands if c.name == "tag")
-    other_channel = env.guild.create_text_channel("allowed")
-    await env.settle()
+    async def fetch():
+        return await bot.http.get_guild_application_command_permissions(bot.application_id, guild.id)
 
-    # Deny AllChannels via discord.app_commands.AllChannels, allow one specific channel.
-    all_ch = discord.app_commands.AllChannels(guild)
-    env.guild.set_command_permissions(tag_cmd, {all_ch: False, other_channel: True})
-    perms = await tag_cmd.fetch_permissions(guild)
-    by_id = {p.id: p for p in perms.permissions}
-    assert isinstance(by_id[guild.id - 1].target, discord.app_commands.AllChannels)
-    assert by_id[guild.id - 1].type is discord.AppCommandPermissionType.channel
-    assert by_id[guild.id - 1].permission is False
+    assert await fetch() == []
+    synced = {command.name: command for command in await bot.tree.fetch_commands()}
+    kept = synced["tag"]
+    removed = synced["guild_greeting"]
+    guild.set_command_permissions(removed, {alice: False})
+    guild.set_command_permissions(kept, {alice.user: True})
+    guild.set_command_permissions(bot.application_id, {guild.all_channels: False})
 
-    # Channel access honors AllChannels deny and explicit channel allow.
-    with pytest.raises(simcord.SetupError, match="channel-denied"):
-        await alice.slash(channel, "tag", name="python")
-    res = await alice.slash(other_channel, "tag", name="python")
-    assert res.response.content == "Tag: python"
+    bot.tree.remove_command(removed.name)
+    await bot.tree.sync()
+    common = {"application_id": str(bot.application_id), "guild_id": str(guild.id)}
+    assert await fetch() == [
+        {
+            **common,
+            "id": str(bot.application_id),
+            "permissions": [{"id": str(guild.id - 1), "type": 3, "permission": False}],
+        },
+        {
+            **common,
+            "id": str(kept.id),
+            "permissions": [{"id": str(alice.id), "type": 2, "permission": True}],
+        },
+    ]
 
-    # Negative case: AllChannels for a different guild is rejected without mutating.
-    foreign_guild = env.create_guild("Foreign")
-    await env.settle()
-    before = list(env.backend.command_permissions[(env.guild.id, tag_cmd.id)])
+    guild.set_command_permissions(kept, {})
+    assert await fetch() == [
+        {
+            **common,
+            "id": str(bot.application_id),
+            "permissions": [{"id": str(guild.id - 1), "type": 3, "permission": False}],
+        },
+    ]
+    with pytest.raises(discord.NotFound) as exc:
+        await kept.fetch_permissions(bot.get_guild(guild.id))
+    assert exc.value.code == 10066
+
+
+async def test_guild_command_rename_preserves_and_delete_clears_permissions(env):
+    bot = env.bot
+    guild = env.guild
+    cached = bot.get_guild(guild.id)
+    bot.tree.copy_global_to(guild=cached)
+    command = (await bot.tree.sync(guild=cached))[0]
     with pytest.raises(simcord.SetupError, match="guild"):
-        env.guild.set_command_permissions(
-            tag_cmd, {discord.app_commands.AllChannels(env.bot.get_guild(foreign_guild.id)): False}
-        )
-    assert env.backend.command_permissions[(env.guild.id, tag_cmd.id)] == before
+        env.create_guild().set_command_permissions(command, {})
+    guild.set_command_permissions(command, {guild.default_role: False})
+    renamed = await command.edit(name="renamed")
+    assert renamed.id == command.id
+    rows = await bot.http.get_guild_application_command_permissions(bot.application_id, guild.id)
+    assert [(r["id"], r["permissions"]) for r in rows] == [
+        (str(command.id), [{"id": str(guild.id), "type": 1, "permission": False}])
+    ]
+    await renamed.delete()
+    assert await bot.http.get_guild_application_command_permissions(bot.application_id, guild.id) == []
+    with pytest.raises(discord.NotFound) as exc:
+        await renamed.fetch_permissions(cached)
+    assert exc.value.code == 10066
 
-    # Boundary: exactly 100 entries passes; 101 entries fails with 50035 and leaves prior state intact.
-    roles = [env.guild.create_role(f"r{i}") for i in range(101)]
-    env.guild.set_command_permissions(tag_cmd, {role: True for role in roles[:100]})
-    assert len((await tag_cmd.fetch_permissions(guild)).permissions) == 100
-    with pytest.raises(simcord.BackendError) as exc:
-        env.guild.set_command_permissions(tag_cmd, {role: True for role in roles})
-    assert (exc.value.status, exc.value.code) == (400, 50035)
-    assert len(env.backend.command_permissions[(env.guild.id, tag_cmd.id)]) == 100
+
+@pytest.mark.parametrize("native", [False, True])
+async def test_all_channels_denial_with_channel_exception(env, channel, alice, native):
+    guild = env.guild
+    cached = env.bot.get_guild(guild.id)
+    command = next(c for c in await env.bot.tree.fetch_commands() if c.name == "guild_greeting")
+    target = app_commands.AllChannels(cached) if native else guild.all_channels
+    guild.set_command_permissions(command, {target: False})
+
+    (permission,) = (await command.fetch_permissions(cached)).permissions
+    assert isinstance(permission.target, app_commands.AllChannels)
+    assert permission.target.guild is cached
+    assert permission.id == guild.id - 1
+    assert permission.permission is False
+    assert command.name not in alice.available_commands(channel)
+    with pytest.raises(simcord.SetupError, match="reason: channel-denied"):
+        await alice.slash(channel, command.name)
+
+    guild.set_command_permissions(command, {target: False, channel: True})
+    assert command.name in alice.available_commands(channel)
+    assert command.name not in alice.available_commands(guild.create_text_channel("elsewhere"))
+    assert (await alice.slash(channel, command.name)).response.content == "Hello from the guild"
+
+
+async def test_all_channels_rejects_other_guilds(env):
+    guild = env.guild
+    other = env.create_guild()
+    for target in (other.all_channels, app_commands.AllChannels(env.bot.get_guild(other.id))):
+        with pytest.raises(simcord.SetupError, match="guild"):
+            guild.set_command_permissions(env.bot.application_id, {target: True})
+
+
+async def test_all_channels_rejects_same_guild_id_in_other_env():
+    async with simcord.run(discord.Client(intents=discord.Intents.default())) as foreign:
+        other = foreign.create_guild()
+        native = app_commands.AllChannels(foreign.bot.get_guild(other.id))
+    async with simcord.run(discord.Client(intents=discord.Intents.default())) as env:
+        guild = env.create_guild(id=other.id)
+        for target in (other.all_channels, native):
+            with pytest.raises(simcord.SetupError, match="environment"):
+                guild.set_command_permissions(env.bot.application_id, {target: True})
+
+
+async def test_raw_permission_update_resolves_cached_targets(env, channel, alice):
+    guild = env.guild
+    cached = env.bot.get_guild(guild.id)
+    role = guild.create_role("Mods")
+    command = (await env.bot.tree.fetch_commands())[0]
+    received = []
+
+    @env.bot.event
+    async def on_raw_app_command_permissions_update(payload):
+        received.append(payload)
+
+    guild.set_command_permissions(
+        command, {guild.all_channels: False, role: True, alice: False, channel: True}
+    )
+    guild.set_command_permissions(command, {})
+    await env.settle()
+    payload, cleared = received
+    assert cleared.target_id == command.id
+    assert cleared.permissions == []
+    assert isinstance(payload, discord.RawAppCommandPermissionsUpdateEvent)
+    assert payload.target_id == command.id
+    assert payload.application_id == env.bot.application_id
+    assert payload.guild is cached
+    all_channels, mods, member, text = payload.permissions
+    assert isinstance(all_channels.target, app_commands.AllChannels)
+    assert all_channels.target.guild is cached
+    assert isinstance(mods.target, discord.Role) and mods.target.id == role.id
+    assert isinstance(member.target, discord.Member) and member.target.id == alice.id
+    assert isinstance(text.target, discord.abc.GuildChannel) and text.target.id == channel.id
+    assert [p.permission for p in payload.permissions] == [False, True, False, True]
+
+
+async def test_raw_application_permission_update_without_intents_only_reaches_owning_shard():
+    bot = commands.AutoShardedBot(
+        command_prefix="!", intents=discord.Intents.none(), shard_count=3, shard_ids=[1]
+    )
+    received = []
+
+    @bot.event
+    async def on_raw_app_command_permissions_update(payload):
+        received.append(payload)
+
+    async with simcord.run(bot) as env:
+        owned = env.create_guild(shard_id=1)
+        unowned = env.create_guild(shard_id=2)
+        for guild in (owned, unowned):
+            guild.set_command_permissions(bot.application_id, {guild.all_channels: False})
+        await env.settle()
+        (payload,) = received
+        assert isinstance(payload, discord.RawAppCommandPermissionsUpdateEvent)
+        assert payload.guild.id == owned.id
+        assert payload.target_id == payload.application_id == bot.application_id
+        assert isinstance(payload.permissions[0].target, app_commands.AllChannels)

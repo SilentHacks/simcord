@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import wraps
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +36,8 @@ from .enums import ChannelType, MessageType, OverwriteType
 from .results import ResponseMessage, to_discord_message
 
 if TYPE_CHECKING:
+    from discord.types.command import ApplicationCommandPermissions, ApplicationCommandPermissionType
+
     from .actors import MemberActor
     from .env import Env
 
@@ -289,6 +292,21 @@ class RoleHandle:
         return f"<RoleHandle id={self.id} name={self.name!r}>"
 
 
+@dataclass(frozen=True, slots=True)
+class AllChannelsHandle:
+    """The All Channels target for a guild's application command permissions."""
+
+    guild: GuildHandle
+
+    @property
+    def _env(self) -> Env:
+        return self.guild._env
+
+    @property
+    def id(self) -> int:
+        return self.guild.id - 1
+
+
 class GuildHandle:
     def __init__(self, env: Env, guild: Guild) -> None:
         self._env = env
@@ -360,6 +378,11 @@ class GuildHandle:
     @property
     def default_role(self) -> RoleHandle:
         return RoleHandle(self._env, self, self._guild.everyone_role)
+
+    @property
+    def all_channels(self) -> AllChannelsHandle:
+        """Target every channel in this guild with ``set_command_permissions``."""
+        return AllChannelsHandle(self)
 
     @property
     def owner(self) -> UserHandle:
@@ -579,52 +602,55 @@ class GuildHandle:
         self,
         command: Any,
         permissions: dict[
-            RoleHandle | ChannelHandle | UserHandle | MemberActor | discord.app_commands.AllChannels, bool
+            RoleHandle
+            | UserHandle
+            | MemberActor
+            | ChannelHandle
+            | AllChannelsHandle
+            | discord.app_commands.AllChannels,
+            bool,
         ],
     ) -> None:
-        """Set an app command's per-guild permission overrides (omnipotent setup).
+        """Replace up to 100 permission overrides for a command or the application.
 
-        ``command`` is a command id or any object with an ``id`` (e.g. a fetched
-        ``discord.app_commands.AppCommand``); ``permissions`` maps role/user/
-        channel handles (or ``discord.app_commands.AllChannels``) to allow
-        (``True``) / deny (``False``). The bot then reads these back via
-        ``AppCommand.fetch_permissions``.
+        Pass a fetched command, its ID, or the application ID. Map roles, users,
+        members, channels or ``guild.all_channels`` to allow (``True``) or deny
+        (``False``). An empty mapping clears saved overrides (emitting an empty
+        update, omitting the target from bulk reads, and returning 404/10066 on
+        single-command reads). Use ``await env.settle()`` to wait for the bot's
+        permission update listeners.
         """
+        if len(permissions) > 100:
+            raise SetupError("Command permissions support at most 100 overrides")
         if isinstance(command, discord.app_commands.AppCommand):
             if not resource_belongs_to_states(command, self._env._message_states):
                 raise SetupError("That command must belong to this environment")
             if command.guild_id is not None and command.guild_id != self.id:
                 raise SetupError("That command must belong to this guild")
-        entries: list[dict[str, Any]] = []
+        entries: list[ApplicationCommandPermissions] = []
         for target, allowed in permissions.items():
+            kind: ApplicationCommandPermissionType
             if isinstance(target, discord.app_commands.AllChannels):
-                if isinstance(target.guild, GuildHandle):
-                    _require_handle(self._env, target.guild)
-                    if target.guild.id != self.id:
-                        raise SetupError("That target must belong to this guild")
-                elif isinstance(target.guild, discord.Guild):
-                    if not resource_belongs_to_states(target.guild, self._env._message_states):
-                        raise SetupError("That target must belong to this environment")
-                    if target.guild.id != self.id:
-                        raise SetupError("That target must belong to this guild")
+                if not isinstance(target.guild, discord.Guild) or not resource_belongs_to_states(
+                    target.guild, self._env._message_states
+                ):
+                    raise SetupError("That All Channels target must belong to this environment")
+                if target.guild.id != self.id:
+                    raise SetupError("That All Channels target must belong to this guild")
+                kind = 3
+            else:
+                _require_handle(self._env, target, guild_id=self.id)
+                if isinstance(target, RoleHandle):
+                    kind = 1
+                elif isinstance(target, (ChannelHandle, AllChannelsHandle)):
+                    kind = 3
                 else:
-                    raise SetupError("AllChannels target must belong to this guild")
-                entries.append({"id": str(self.id - 1), "type": 3, "permission": bool(allowed)})
-                continue
-            _require_handle(self._env, target, guild_id=self.id)
-            entries.append(
-                {
-                    "id": str(target.id),
-                    "type": 1
-                    if isinstance(target, RoleHandle)
-                    else 3
-                    if isinstance(target, ChannelHandle)
-                    else 2,
-                    "permission": bool(allowed),
-                }
-            )
+                    kind = 2
+            entries.append({"id": str(target.id), "type": kind, "permission": bool(allowed)})
         command_id = command if isinstance(command, int) else command.id
         self._env.backend.set_command_permissions(self.id, command_id, entries)
+        if self._env._started:
+            self._env._mark_mutation()
 
     def audit_log(self) -> list[AuditLogEntry]:
         """The guild's recorded audit-log entries, oldest first."""

@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from discord.types import (
         channel as channel_types,
     )
+    from discord.types import command as command_types
     from discord.types import (
         guild as guild_types,
     )
@@ -62,6 +63,20 @@ if TYPE_CHECKING:
     )
 
     from .state import BackendBase
+
+
+def command_permissions_payload(
+    application_id: str,
+    guild_id: int,
+    command_id: int,
+    permissions: list[command_types.ApplicationCommandPermissions],
+) -> command_types.GuildApplicationCommandPermissions:
+    return {
+        "id": str(command_id),
+        "application_id": application_id,
+        "guild_id": str(guild_id),
+        "permissions": [entry.copy() for entry in permissions],
+    }
 
 
 def sku_payload(sku: SKU) -> sku_types.SKU:

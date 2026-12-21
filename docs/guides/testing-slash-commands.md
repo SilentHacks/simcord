@@ -56,7 +56,7 @@ In SimCord 3.0, `MemberActor.slash()`, `.autocomplete()`, `.context_menu()`, and
 
 - Guild commands are limited to their guild. Global command `contexts` control guild and bot-DM use (`GUILD=0`, `BOT_DM=1`); when `contexts` is absent, legacy `dm_permission` controls bot DMs.
 - In guilds, `Administrator` bypasses permission checks after scope and context checks. Other users need `USE_APPLICATION_COMMANDS`.
-- Command-level permission overrides take precedence over application-level overrides. Seed them with `guild.set_command_permissions(command, {target: True})`; `@everyone` is the guild ID, All Channels is `guild.id - 1`, and thread channel overrides inherit from the parent. Explicit command-level user/role allows bypass `default_member_permissions`; application-level allows do not. A role allow beats a role deny. `default_member_permissions="0"` allows admins or explicit command-level overrides only.
+- Command-level permission overrides take precedence over application-level overrides. Explicit command-level user and role allows bypass `default_member_permissions`. Application-level allows still require those permissions. A role allow beats a role deny. `default_member_permissions="0"` allows admins or explicit command-level overrides only.
 - Discord leaves conflicting duplicate channel, user, or `@everyone` overrides for an identical target unspecified; SimCord conservatively hides the command. Role conflicts use allow-over-deny.
 
 The refusal includes one of these reason codes: `scope`, `context`, `use-application-commands`, `channel-denied`, `override-denied`, or `default-member-permissions`.
@@ -73,6 +73,43 @@ async def settings(interaction: discord.Interaction) -> None:
 with pytest.raises(simcord.SetupError, match="reason: default-member-permissions"):
     await alice.slash(channel, "settings")
 ```
+
+## Command permission overrides
+
+Use `guild.set_command_permissions` to replace a command's overrides in one guild. Pass
+`bot.application_id` in place of a command to set application-wide defaults for that guild.
+Each call accepts up to 100 role, user, member or channel targets. Use `guild.default_role`
+for `@everyone` and `guild.all_channels` for All Channels.
+
+For example, limit the synced `greet` command to one channel and its threads.
+
+```python
+bot = simcord_env.bot
+command = next(c for c in await bot.tree.fetch_commands() if c.name == "greet")
+guild.set_command_permissions(command, {guild.all_channels: False, channel: True})
+await simcord_env.settle()
+
+cached = bot.get_guild(guild.id)
+overrides = await command.fetch_permissions(cached)
+assert isinstance(overrides.permissions[0].target, discord.app_commands.AllChannels)
+
+rows = await bot.http.get_guild_application_command_permissions(bot.application_id, guild.id)
+assert any(row["id"] == str(command.id) for row in rows)
+```
+
+`guild.all_channels` is an immutable `simcord.AllChannelsHandle` with ID `guild.id - 1`.
+You can also pass `discord.app_commands.AllChannels(cached)` from the same guild and environment.
+The setter is synchronous. Use `await simcord_env.settle()` to wait for
+`on_raw_app_command_permissions_update(payload)` listeners. The event needs no gateway
+intent and goes to the guild's shard.
+
+The bulk read returns customized targets in numeric ID order, or `[]` for a fresh guild.
+For a command with no saved overrides, `fetch_permissions` raises `discord.NotFound`
+(code `10066`). Passing `{}` clears the saved overrides (emitting an update with
+`permissions: []`, omitting the target from bulk reads, and returning `10066` on
+per-command reads). Deleting a command removes its saved overrides silently; editing a
+command in place (`PATCH`) keeps its ID and saved overrides. Sync preserves overrides on
+retained commands and the application.
 
 ## Validate slash options
 

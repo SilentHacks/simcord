@@ -1,0 +1,1 @@
+Literal path segments now beat wildcards, and ID wildcards no longer swallow unimplemented literal routes. `GET /guilds/{id}/roles/member-counts` and `GET /guilds/{id}/members/search` now raise `RouteNotImplemented`.

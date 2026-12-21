@@ -99,6 +99,8 @@ seeding, `set_unavailable(allow_requests=True)` for gateway-only outages,
 
 ::: simcord.ChannelHandle
 
+::: simcord.AllChannelsHandle
+
 ::: simcord.RoleHandle
 
 ::: simcord.UserHandle

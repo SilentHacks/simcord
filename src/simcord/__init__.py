@@ -38,6 +38,7 @@ from .backend import Backend  # noqa: E402, F401  — importable for advanced us
 # Backend's methods and payload shapes are internal and may change in any release.
 from .backend.errors import BackendError, OptionError, SetupError, UnavailableGuildRequest  # noqa: E402
 from .builders import (  # noqa: E402
+    AllChannelsHandle,
     ChannelHandle,
     GuildHandle,
     RoleHandle,
@@ -71,6 +72,7 @@ try:
 except PackageNotFoundError:  # running from a source checkout without dist metadata
     __version__ = "0.0.0+unknown"
 __all__ = (
+    "AllChannelsHandle",
     "BackendError",
     "ChannelHandle",
     "EntitlementHandle",

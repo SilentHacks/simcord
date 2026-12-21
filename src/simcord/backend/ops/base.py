@@ -13,7 +13,7 @@ import datetime
 import heapq
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from itertools import islice
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sortedcontainers import SortedList
 
@@ -38,6 +38,9 @@ from ..models import (
     User,
     Webhook,
 )
+
+if TYPE_CHECKING:
+    from discord.types.command import ApplicationCommandPermissions
 
 # Snowflakes embed milliseconds since Discord's epoch; allocation never moves UTC.
 _DISCORD_EPOCH = datetime.datetime(2015, 1, 1, tzinfo=datetime.UTC)
@@ -86,7 +89,7 @@ class BackendBase:
         self.interactions: dict[int, Interaction] = {}
         self.interaction_tokens: dict[str, int] = {}
         # Per-(guild, command) application-command permission overrides.
-        self.command_permissions: dict[tuple[int, int], list[dict[str, Any]]] = {}
+        self.command_permissions: dict[tuple[int, int], list[ApplicationCommandPermissions]] = {}
         self.cdn = CdnStore()
         self.subscribers: list[EventListener] = []
         self.http_requests: list[HttpLogEntry] = []

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ...enums import AppCommandType
-from .. import errors
+from .. import errors, serializers
 from ..command_access import command_access
 from ..models import Interaction
 from .base import BackendBase
+
+if TYPE_CHECKING:
+    from discord.types.command import ApplicationCommandPermissions
 
 COMMAND_FIELDS = (
     "name",
@@ -179,7 +182,7 @@ class CommandsMixin(BackendBase):
         self._drop_command_permissions(guild_id, (command_id,))
 
     def set_command_permissions(
-        self, guild_id: int, command_id: int, permissions: list[dict[str, Any]]
+        self, guild_id: int, command_id: int, permissions: list[ApplicationCommandPermissions]
     ) -> None:
         """Seed a command's per-guild permission overrides (omnipotent setup).
 
@@ -188,23 +191,32 @@ class CommandsMixin(BackendBase):
         ``AppCommand.fetch_permissions``.
         """
         self.get_guild(guild_id)
-        if len(permissions) > 100:
-            raise errors.invalid_form_body(
-                errors={
-                    "permissions": {
-                        "_errors": [
-                            {
-                                "code": "BASE_TYPE_MAX_LENGTH",
-                                "message": "Must be 100 or fewer in length.",
-                            }
-                        ]
-                    }
-                }
-            )
-        self.command_permissions[(guild_id, command_id)] = list(permissions)
+        if permissions:
+            self.command_permissions[(guild_id, command_id)] = list(permissions)
+        else:
+            self.command_permissions.pop((guild_id, command_id), None)
+        self.emit(
+            "APPLICATION_COMMAND_PERMISSIONS_UPDATE",
+            serializers.command_permissions_payload(
+                str(self.application_id), guild_id, command_id, permissions
+            ),
+        )
 
-    def get_command_permissions(self, guild_id: int, command_id: int) -> list[dict[str, Any]] | None:
+    def get_command_permissions(
+        self, guild_id: int, command_id: int
+    ) -> list[ApplicationCommandPermissions] | None:
         return self.command_permissions.get((guild_id, command_id))
+
+    def list_command_permissions(
+        self, guild_id: int
+    ) -> list[tuple[int, list[ApplicationCommandPermissions]]]:
+        """List customized command and application targets in numeric ID order."""
+        self.get_guild(guild_id)
+        return sorted(
+            (command_id, entries)
+            for (gid, command_id), entries in self.command_permissions.items()
+            if gid == guild_id
+        )
 
     def find_command(
         self, name: str, guild_id: int | None, type: int = AppCommandType.CHAT_INPUT

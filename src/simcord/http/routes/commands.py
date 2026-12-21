@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from ...backend import errors
+from ...backend import errors, serializers
 from ...backend.ops.commands import COMMAND_FIELDS
 from .._inputs import (
     array_of,
@@ -114,25 +114,13 @@ def delete_guild_command(ctx: RequestContext) -> Any:
 @route("GET", "/applications/{application_id}/guilds/{guild_id}/commands/permissions")
 def get_guild_command_permissions(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
-    ctx.backend.get_guild(guild_id)
+    rows = ctx.backend.list_command_permissions(guild_id)
     if ctx.int_arg("application_id") != ctx.backend.application_id:
         raise errors.BackendError(404, 10002, "Unknown Application")
     return [
-        _permission_payload(ctx, guild_id, command_id, permissions)
-        for (stored_guild_id, command_id), permissions in ctx.backend.command_permissions.items()
-        if stored_guild_id == guild_id
+        serializers.command_permissions_payload(ctx.args["application_id"], guild_id, command_id, entries)
+        for command_id, entries in rows
     ]
-
-
-def _permission_payload(
-    ctx: RequestContext, guild_id: int, command_id: int, permissions: list[dict[str, Any]]
-) -> dict[str, Any]:
-    return {
-        "id": str(command_id),
-        "application_id": ctx.args["application_id"],
-        "guild_id": str(guild_id),
-        "permissions": [dict(permission) for permission in permissions],
-    }
 
 
 @route("GET", "/applications/{application_id}/guilds/{guild_id}/commands/{command_id}/permissions")
@@ -146,4 +134,6 @@ def get_command_permissions(ctx: RequestContext) -> Any:
     # default (i.e. never customised) — discord.py surfaces that as NotFound.
     if permissions is None:
         raise errors.unknown_command_permissions()
-    return _permission_payload(ctx, guild_id, command_id, permissions)
+    return serializers.command_permissions_payload(
+        ctx.args["application_id"], guild_id, command_id, permissions
+    )
