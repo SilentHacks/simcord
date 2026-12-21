@@ -1,4 +1,4 @@
-"""Application SKU and entitlement REST projections."""
+"""Application SKU, subscription and entitlement REST projections."""
 
 from __future__ import annotations
 
@@ -20,6 +20,25 @@ def _application(ctx: RequestContext) -> None:
 def list_skus(ctx: RequestContext) -> Any:
     _application(ctx)
     return [serializers.sku_payload(sku) for sku in ctx.backend.skus.values()]
+
+
+@route("GET", "/skus/{sku_id}/subscriptions")
+def list_subscriptions(ctx: RequestContext) -> Any:
+    params = ctx.query
+    rows = ctx.backend.list_subscriptions(
+        ctx.int_arg("sku_id"),
+        params.get("user_id"),
+        before=params.get("before"),
+        after=params.get("after"),
+        limit=params.get("limit", 50),
+    )
+    return [serializers.subscription_payload(sub) for sub in rows]
+
+
+@route("GET", "/skus/{sku_id}/subscriptions/{subscription_id}")
+def get_subscription(ctx: RequestContext) -> Any:
+    sub = ctx.backend.get_subscription(ctx.int_arg("sku_id"), ctx.int_arg("subscription_id"))
+    return serializers.subscription_payload(sub)
 
 
 @route("GET", "/applications/{application_id}/entitlements")

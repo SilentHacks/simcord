@@ -30,6 +30,7 @@ from .models import (
     ScheduledEvent,
     StageInstance,
     Sticker,
+    Subscription,
     User,
     VoiceState,
     Webhook,
@@ -55,6 +56,7 @@ if TYPE_CHECKING:
         role as role_types,
     )
     from discord.types import sku as sku_types
+    from discord.types import subscription as subscription_types
     from discord.types import (
         threads as thread_types,
     )
@@ -96,6 +98,24 @@ def sku_payload(sku: SKU) -> sku_types.SKU:
             "flags": sku.flags,
         },
     )
+
+
+def subscription_payload(subscription: Subscription) -> subscription_types.Subscription:
+    renewal = subscription.renewal_sku_ids
+    payload: dict[str, Any] = {
+        "id": str(subscription.id),
+        "user_id": str(subscription.user_id),
+        "sku_ids": [str(sku_id) for sku_id in subscription.sku_ids],
+        "entitlement_ids": [str(item) for item in subscription.entitlement_ids],
+        "renewal_sku_ids": [str(item) for item in renewal] if renewal is not None else None,
+        "current_period_start": subscription.current_period_start.isoformat(),
+        "current_period_end": subscription.current_period_end.isoformat(),
+        "status": subscription.status,
+        "canceled_at": subscription.canceled_at.isoformat() if subscription.canceled_at else None,
+    }
+    if subscription.country is not None:
+        payload["country"] = subscription.country
+    return cast("subscription_types.Subscription", payload)
 
 
 def entitlement_payload(entitlement: Entitlement, *, interaction: bool = False) -> sku_types.Entitlement:

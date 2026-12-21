@@ -1,14 +1,15 @@
 ---
-title: "SKUs & entitlements"
-description: "Test Discord premium access, startup reconciliation, consumable fulfilment, entitlement expiry and event replay offline, with explicit uncalibrated parity boundaries."
+title: "SKUs, subscriptions & entitlements"
+description: "Test Discord premium access, subscriptions, startup reconciliation, consumable fulfilment, entitlement expiry and event replay offline, with explicit uncalibrated parity boundaries."
 ---
 
-# SKUs & entitlements
+# SKUs, subscriptions & entitlements
 
 SimCord simulates Discord resources and delivery, not your application's billing policy.
 Plans, allowances, credits, staff grants, trials, memory limits, member spending caps and
-financial retention belong to the application under test. There is no checkout, payment,
-refund engine, Subscription reporting API or `SUBSCRIPTION_*` lifecycle.
+financial retention belong to the application under test. There is no checkout, payment
+or refund engine; tests are responsible for all subscription and entitlement state
+transitions.
 
 ## Arrange catalog and history
 
@@ -80,7 +81,8 @@ UPDATE before the replacement type-1 CREATE. Its UPDATE carried `fulfillment_sta
 a later REST snapshot carried 6. SimCord commits the ended state/status 6 before delivery
 and emits the detached UPDATE with the prior status. This deterministic fixture handling
 does not simulate propagation time or guarantee atomic replacement. `end()`/`grant_entitlement()`
-can arrange these entitlement effects, not subscription billing, reporting or events.
+can arrange these entitlement effects independently. Use `sub.upgrade()` to include
+subscription reporting and events.
 
 A live grant is committed **before** settlement. If settlement fails, the exception's
 notes contain its committed ID; use `env.get_entitlement(id)`, resolve the blocked bot
@@ -89,6 +91,141 @@ work, then settle. Do not retry the grant. The transcript also retains the CREAT
 `SKUHandle.snapshot()` and `EntitlementHandle.snapshot()` return fresh, detached real
 `discord.SKU` / `discord.Entitlement` objects bound to the current bot generation.
 Previously returned SDK objects do not update themselves after consume/end/revoke.
+
+## Simulate a subscription
+
+Use `env.create_subscription()` inside a running Env. Set
+`flags=discord.SKUFlags(user_subscription=True)` on each tier. The default
+guild-only SKUs cannot be used for user subscriptions. Creation produces an active
+subscription and a user entitlement, sends `SUBSCRIPTION_CREATE` followed by
+`ENTITLEMENT_CREATE`, and settles bot handlers. To test a bot that sees the
+subscription before the grant, split creation into two steps.
+
+```python
+from datetime import timedelta
+
+premium = env.create_sku("Premium", flags=discord.SKUFlags(user_subscription=True))
+sub = await env.create_subscription(
+    premium, alice, period=timedelta(seconds=60), start_inactive=True
+)
+assert sub.snapshot().status.value == 1
+assert sub.entitlement_ids == []
+await sub.activate()  # ENTITLEMENT_CREATE, then SUBSCRIPTION_UPDATE
+grant = env.get_entitlement(sub.entitlement_ids[0])
+
+await sub.cancel()
+assert sub.snapshot().status.value == 2
+assert grant.snapshot().ends_at is None
+await env.advance_time(60)
+# Moving the clock past period end never auto-renews or auto-expires.
+assert sub.snapshot().status.value == 2
+await sub.expire()
+assert sub.snapshot().status.value == 1
+assert grant.snapshot().ends_at == env.now()
+```
+
+**Check `status.value` with discord.py 2.7.1.** Its enum names for 1 and 2 are
+reversed. SimCord sends the [Discord wire values](https://docs.discord.com/developers/resources/subscription#subscription-statuses)
+confirmed in the [June 16, 2026 correction](https://docs.discord.com/developers/change-log#documentation-fix-subscription-status-values).
+
+| Value | Meaning | Access |
+| --- | --- | --- |
+| 0 | Active | Access remains open even if the clock advances past `current_period_end` (grace / retry window). |
+| 1 | Inactive | A grant may be pending, ended or revoked. |
+| 2 | Ending | The user canceled. Access continues until `await sub.expire()` or `await sub.chargeback()`. |
+
+`env.seed_subscription(sku, user, status=...)` works before startup and emits no events.
+Statuses 0 and 2 require a future period end. Seed expired history with status 1.
+Status 2 defaults `canceled_at` to the virtual clock's current time. Status 1 seeds
+an ended grant and defaults the end to now. Supply aware `current_period_start`, `current_period_end` and `canceled_at`
+for specific history. Both factories accept an explicit subscription `id`, optional
+`country`, `renewal_sku_ids` and an integer `entitlement_type` (default 1). Entitlement
+payloads omit `subscription_id` (matching live Discord); link grants via
+`subscription.entitlement_ids`. The SDK can omit raw fields such as `country` from its
+objects.
+
+### Drive subscription transitions explicitly
+
+Tests are responsible for all billing state transitions. `env.advance_time()` does not
+renew or expire subscriptions. Call transitions on `SubscriptionHandle`:
+
+- `await sub.renew(period=..., current_period_start=..., current_period_end=...)`
+  advances the billing period and emits `SUBSCRIPTION_UPDATE`. Pass explicit
+  `current_period_start`/`current_period_end` when modeling calendar-month billing
+  anchors (e.g. Jan 31 → Feb 28) instead of a fixed `timedelta`. If
+  `schedule_renewal_skus([basic])` was set, the old grant ends, new grants are
+  created, and `renewal_sku_ids` clears.
+- `await sub.cancel()` sets `status=2` (`ENDING`) and `canceled_at=env.now()`, sending
+  only a subscription update. `await sub.resume()` restores `status=0` and clears `canceled_at`.
+- `await sub.upgrade(plus)` replaces the tier immediately, ends the old grant, creates
+  the new grant, and starts a fresh period at `env.now()`.
+- `await sub.expire()` ends an `ACTIVE` or `ENDING` subscription (`status=1`, ending
+  linked entitlements with `ENTITLEMENT_UPDATE` before `SUBSCRIPTION_UPDATE`). To test
+  a payment-retry grace window, advance the clock past `current_period_end` while `ACTIVE`,
+  assert your bot keeps access open, then resolve with either `await sub.renew()` or `await sub.expire()`.
+- `await sub.chargeback()` immediately revokes linked entitlements with `ENTITLEMENT_DELETE`
+  and sends an inactive subscription update. `await sub.delete()` models the rare
+  `SUBSCRIPTION_DELETE` event while leaving grants alone.
+
+### Fuzz all transitions with Hypothesis
+
+Each `SubscriptionHandle` exposes `status`, `current_period_start`,
+`current_period_end`, and `deleted`, so a stateful test that advances `env.now()`
+randomly (or jumps straight to a subscription's boundary with
+`await env.advance_time((sub.current_period_end - env.now()).total_seconds())`)
+can check `env.now() >= sub.current_period_end` independently for every subscription:
+
+```python
+from hypothesis import strategies as st
+from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
+
+
+class BillingMachine(RuleBasedStateMachine):
+    def _due(self, *statuses: int):
+        return [
+            s for s in self.subs
+            if not s.deleted and s.status in statuses and self.env.now() >= s.current_period_end
+        ]
+
+    @rule(days=st.integers(1, 15))
+    def advance_clock(self, days: int) -> None:
+        self.loop.run_until_complete(self.env.advance_time(days * 86400))
+
+    @precondition(lambda self: bool(self._due(0)))
+    @rule(idx=st.integers(0, 5), succeeds=st.booleans())
+    def resolve_due_active(self, idx: int, succeeds: bool) -> None:
+        due = self._due(0)
+        sub = due[idx % len(due)]
+        op = sub.renew if succeeds else sub.expire
+        self.loop.run_until_complete(op())
+
+    @precondition(lambda self: bool(self._due(2)))
+    @rule(idx=st.integers(0, 5))
+    def expire_due_ending(self, idx: int) -> None:
+        due = self._due(2)
+        self.loop.run_until_complete(due[idx % len(due)].expire())
+```
+
+See `tests/integration/test_subscriptions.py::test_hypothesis_fuzzes_all_subscription_transitions`
+for a complete runnable state machine covering every transition.
+
+### Read subscriptions through discord.py
+
+```python
+sku = premium.snapshot()
+detail = await sku.fetch_subscription(sub.id)
+history = [item async for item in sku.subscriptions(user=alice, limit=None)]
+assert detail.id in {item.id for item in history}
+```
+
+Listing requires a user and a subscription SKU. The page limit ranges from 1 to 100
+and defaults to 50. IDs are sorted in ascending order. Use either `after` or `before`.
+Each cursor is exclusive. With `before`, the SDK requests progressively older pages
+and each page stays ascending. History includes inactive rows and excludes deleted
+subscriptions. A tier change moves the subscription to the new SKU's results.
+To exercise list-based recovery from a failed detail request, call
+`env.inject_error("GET", "/skus/*/subscriptions/*", status=400, code=10013)` before
+`fetch_subscription()`. The next detail call raises `discord.HTTPException`.
 
 ## Consumables, sandbox grants and replay
 
@@ -148,9 +285,9 @@ projections; fixture policy uses 10 for explicit type 4 and 9 for type-1 subscri
 
 ## REST, interactions and restart
 
-All six routes are supported: SKU list; entitlement list/get/create-test/delete-test;
-and consume. Listing is history: ended rows are included by default, deleted rows
-excluded by default, and consumed rows retained. User/guild/SKU filters combine before
+Alongside subscription list and detail, SimCord supports SKU list and entitlement
+list, get, create-test, delete-test and consume. By default, entitlement history
+includes ended and consumed rows and excludes deleted rows. User/guild/SKU filters combine before
 pagination; SKU IDs are ORed, filter categories ANDed. No-cursor and `before` pages
 descend by numeric ID, selecting the nearest/newest qualifying rows; `after` pages
 ascend, selecting the nearest newer rows. Cursors are strict. Limit is 1–100; explicit
@@ -192,13 +329,14 @@ recipe returned all 110 distinct IDs in two pages.
 All interaction families reuse the same owner/access projection, including DMs,
 context menus, buttons, selects, modals and autocomplete. Guild-owned entitlements come
 first, preserving order within each scope, not globally sorting IDs. Guild ownership
-takes precedence over purchaser identity. Gateway `ENTITLEMENT_*` events go to shard
-zero, even for a guild on another shard. A worker without shard zero does not receive
-them; there is no fallback shard or invented intent gate.
+takes precedence over purchaser identity. Gateway `ENTITLEMENT_*` and `SUBSCRIPTION_*`
+events go to shard zero, even for a guild on another shard. These events require
+no gateway intent. A worker without shard zero does not receive them.
 
-Restart retains catalog, entitlement history, replay payloads and scheduled actions.
+Restart retains the catalog, subscriptions, entitlement history, replay payloads and
+scheduled entitlement actions.
 The new bot's `setup_hook` can reconcile REST state before guild cache hydration.
-Restart does not automatically replay entitlement history. Leaving a guild does not
+Restart does not automatically replay entitlement or subscription events. Leaving a guild does not
 remove application entitlement state or cancel its schedule; SDK `entitlement.guild`
 can become `None`. Restart hydrates only guilds still in authoritative backend state.
 
@@ -226,7 +364,8 @@ boundaries. The local, ignored reference bundles are not published with these do
 | Observed behavior | Direction-dependent filtered pagination at explicit limit 100: R 258–259 and G 269–270 each cover 101 scoped rows; unfiltered datasets contain 105 (R) and 210 (G) rows. Guild-first interaction order is captured; this is not numeric total ordering. |
 | Observed behavior | Immediate upgrade old-A ended UPDATE, type-1 B CREATE, then subscription event (U Gateway 2–4); interactions 3–5 retain only B through scheduled downgrade and cancellation. UPDATE status 3 then later REST status 6 is a snapshot observation, not a propagation-time contract. |
 | Explicit simulator policy | Explicit non-grantable groups; fixture default recurring type 8; deterministic IDs/slugs, fulfillment metadata and end snapshots; temporal access/duplicate boundaries; zero/both scope flags fail fast with 50057. Other-origin DELETE retains 40019 policy. |
-| Unsupported | Checkout/payments/refunds, subscription reporting and `SUBSCRIPTION_*` events, billing transitions, application plans/credits/trials. Fixture end/grant arranges entitlement effects only. |
+| Explicit simulator policy | Subscription fixtures use explicit periods (fixed or calendar-aligned via `renew()`), user grants of type 1 by default, manual transitions and ordered events. |
+| Unsupported | Real checkout, payments, refunds and application plans, credits or trials. |
 | Unverified | Atomic replacement/exact boundary, natural expiry, activated downgrade, future starts, ended consumables, isolated duplicates after natural end, live DELETE, omitted-limit default, ambiguous zero/both scope flags, every interaction family and multishard real-Discord delivery. |
 
 No-event observations apply only to bounded connected capture windows, with legacy

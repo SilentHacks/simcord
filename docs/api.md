@@ -107,18 +107,27 @@ seeding, `set_unavailable(allow_requests=True)` for gateway-only outages,
 
 ::: simcord.WebhookHandle
 
-### SKUs and entitlements
+### SKUs, subscriptions and entitlements
 
 `Env.create_sku()` arranges explicit catalog entries (including non-grantable groups);
 `seed_entitlement()` arranges history without CREATE; `await grant_entitlement()` emits
 a live grant and settles. Recover a committed grant by ID with `get_entitlement()`.
-See [SKUs & entitlements](guides/monetization.md) for calibrated REST fields/errors,
-cross-tier sandbox conflicts, guild-first access, raw history traversal and the separate
-fixture policies, unsupported subscription billing/reporting and unverified boundaries.
+
+`Env.seed_subscription(sku, user, ...)` arranges history without gateway events.
+`await env.create_subscription(sku, user, ...)` creates a live subscription.
+Use `start_inactive=True` to delay the first grant until `await sub.activate()`.
+Tests are responsible for all billing state transitions (`renew()`, `cancel()`,
+`resume()`, `upgrade()`, `schedule_renewal_skus()`, `expire()`, `chargeback()`,
+and `delete()`); advancing the clock does not renew or expire subscriptions. With
+discord.py 2.7.1, check `sub.snapshot().status.value` for active (0), inactive (1)
+or ending (2). See the [monetization guide](guides/monetization.md) for examples,
+REST pagination, fixture policies and calibration boundaries.
 
 ::: simcord.SKUHandle
 
 ::: simcord.EntitlementHandle
+
+::: simcord.SubscriptionHandle
 
 
 ## Actors

@@ -165,6 +165,12 @@ QUERY = {
         "exclude_ended": boolean,
         "exclude_deleted": boolean,
     },
+    ("GET", "/skus/{sku_id}/subscriptions"): {
+        "before": snowflake,
+        "after": snowflake,
+        "limit": _limit(100),
+        "user_id": partial(integer, minimum=1, maximum=(1 << 64) - 1),
+    },
     ("GET", _CHANNEL + "/messages"): {
         "limit": _limit(100),
         "before": snowflake,

@@ -1,17 +1,19 @@
-"""Application-scoped SKU catalog and entitlement lifecycle."""
+"""Application-scoped SKU catalog, subscriptions and entitlement lifecycle."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterator
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from itertools import islice
 from typing import TYPE_CHECKING
 
 from sortedcontainers import SortedList
 
 from .. import errors, serializers
-from ..models import SKU, Entitlement
+from ..models import SKU, Entitlement, Subscription
+from ..models.monetization import ACTIVE, ENDING, INACTIVE
 from .base import BackendBase
 
 if TYPE_CHECKING:
@@ -50,6 +52,11 @@ def _time(value: datetime | None, name: str) -> datetime | None:
     if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
         raise errors.SetupError(f"{name} must be an aware datetime")
     return value.astimezone(UTC)
+
+
+def _validate_entitlement_type(value: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value not in range(1, 9):
+        raise errors.SetupError("entitlement type must be a Discord entitlement type (1-8)")
 
 
 class MonetizationMixin(BackendBase):
@@ -116,8 +123,7 @@ class MonetizationMixin(BackendBase):
             raise errors.SetupError("an entitlement needs a user or guild owner")
         if type is None:
             type = 8 if sku.type == 5 else 1
-        if isinstance(type, bool) or not isinstance(type, int) or type not in range(1, 9):
-            raise errors.SetupError("entitlement type must be a Discord entitlement type (1-8)")
+        _validate_entitlement_type(type)
         if not isinstance(deleted, bool) or not isinstance(consumed, bool):
             raise errors.SetupError("deleted and consumed must be booleans")
         starts_at = _time(starts_at, "starts_at")
@@ -397,3 +403,245 @@ class MonetizationMixin(BackendBase):
             raise errors.entitlement_already_consumed()
         entitlement.consumed = True
         self.emit("ENTITLEMENT_UPDATE", serializers.entitlement_payload(entitlement))
+
+    def _validate_subscription_skus(self, sku_ids: list[int]) -> None:
+        if not sku_ids or len(set(sku_ids)) != len(sku_ids):
+            raise errors.SetupError("a subscription needs one or more distinct SKUs")
+        for sku_id in sku_ids:
+            sku = self.get_sku(sku_id)
+            if sku.type != 5:
+                raise errors.SetupError("subscriptions require subscription SKUs")
+            if sku.flags & (1 << 7) and not sku.flags & (1 << 8):
+                raise errors.SetupError("user subscriptions cannot use guild-only SKUs")
+
+    def create_subscription(
+        self,
+        sku_id: int,
+        user_id: int,
+        *,
+        live: bool,
+        period: timedelta,
+        status: int,
+        renewal_sku_ids: list[int] | None,
+        country: str | None,
+        id: int | None,
+        entitlement_type: int,
+        canceled_at: datetime | None = None,
+        current_period_start: datetime | None = None,
+        current_period_end: datetime | None = None,
+    ) -> Subscription:
+        self._validate_subscription_skus([sku_id])
+        if renewal_sku_ids is not None:
+            self._validate_subscription_skus(renewal_sku_ids)
+        if not isinstance(period, timedelta) or period <= timedelta():
+            raise errors.SetupError("period must be a positive timedelta")
+        if type(status) is not int or status not in (ACTIVE, INACTIVE, ENDING):
+            raise errors.SetupError("status must be 0 (active), 1 (inactive) or 2 (ending)")
+        if country is not None and not isinstance(country, str):
+            raise errors.SetupError("country must be a string")
+        _validate_entitlement_type(entitlement_type)
+        _snowflake(user_id, "user_id")
+        now = self.clock.now()
+        start = _time(current_period_start, "current_period_start")
+        end = _time(current_period_end, "current_period_end")
+        canceled_at = _time(canceled_at, "canceled_at")
+        if status == ENDING and canceled_at is None:
+            canceled_at = now
+        if status == ACTIVE and canceled_at is not None:
+            raise errors.SetupError("an active subscription cannot have canceled_at")
+        historical = not live and status == INACTIVE
+        if start is None:
+            start = min(now, (end or now) - period) if historical else now
+        if end is None:
+            end = start + period
+        if status == ENDING and end <= now:
+            raise errors.SetupError("an ending subscription requires a future current_period_end")
+        if status == ACTIVE and end <= now:
+            raise errors.SetupError("an active subscription requires a future current_period_end")
+        if start >= end or start > now:
+            raise errors.SetupError(
+                "current_period_start must precede current_period_end and cannot be future"
+            )
+
+        sub = Subscription(
+            id=self.snowflake() if id is None else self.reserve_id(id),
+            user_id=user_id,
+            sku_ids=[sku_id],
+            current_period_start=start,
+            current_period_end=end,
+            status=status,
+            period=period,
+            entitlement_type=entitlement_type,
+            renewal_sku_ids=list(renewal_sku_ids) if renewal_sku_ids is not None else None,
+            canceled_at=canceled_at,
+            country=country,
+        )
+        self.subscriptions[sub.id] = sub
+        self._subscription_users.setdefault(user_id, SortedList()).add(sub.id)
+        if historical or status != INACTIVE:
+            self._link_entitlements(sub, start, ends_at=min(now, end) if historical else None)
+        if live:
+            self.emit("SUBSCRIPTION_CREATE", serializers.subscription_payload(sub))
+            self._emit_linked_creates(sub)
+        return sub
+
+    def _link_entitlements(
+        self, sub: Subscription, start: datetime, *, ends_at: datetime | None = None
+    ) -> None:
+        sub.entitlement_ids = [
+            self._insert_entitlement(
+                sku_id,
+                user_id=sub.user_id,
+                type=sub.entitlement_type,
+                starts_at=start,
+                ends_at=ends_at,
+            ).id
+            for sku_id in sub.sku_ids
+        ]
+
+    def _emit_linked_creates(self, sub: Subscription) -> None:
+        for entitlement_id in sub.entitlement_ids:
+            self._emit_entitlement_create(self.entitlements[entitlement_id])
+
+    def list_subscriptions(
+        self, sku_id: int, user_id: int | None, *, before: int | None, after: int | None, limit: int
+    ) -> list[Subscription]:
+        if self.get_sku(sku_id).type != 5:
+            raise errors.invalid_sku()
+        if user_id is None:
+            raise errors.invalid_form_body("user_id is required")
+        ids = self._subscription_users.get(user_id)
+        if ids is None:
+            return []
+        # discord.py advances before from the first item and after from the last.
+        # Take the nearest matching rows, then return both directions ascending.
+        matches = (
+            sub
+            for key in ids.irange(after, before, inclusive=(False, False), reverse=before is not None)
+            if not (sub := self.subscriptions[key]).deleted and sku_id in sub.sku_ids
+        )
+        page = list(islice(matches, limit))
+        if before is not None:
+            page.reverse()
+        return page
+
+    def get_subscription(self, sku_id: int, subscription_id: int) -> Subscription:
+        self.get_sku(sku_id)
+        sub = self.subscriptions.get(subscription_id)
+        if sub is None or sub.deleted or sku_id not in sub.sku_ids:
+            raise errors.BackendError(404, 0, "Unknown Subscription")
+        return sub
+
+    def _require_subscription(self, subscription_id: int, *statuses: int) -> Subscription:
+        sub = self.subscriptions[subscription_id]
+        if sub.deleted or sub.status not in statuses:
+            raise errors.SetupError("subscription cannot make this transition in its current state")
+        return sub
+
+    def _emit_subscription_update(self, sub: Subscription) -> None:
+        self.emit("SUBSCRIPTION_UPDATE", serializers.subscription_payload(sub))
+
+    def activate_subscription(self, subscription_id: int) -> None:
+        sub = self._require_subscription(subscription_id, INACTIVE)
+        if sub.entitlement_ids:
+            raise errors.SetupError("only a subscription awaiting its first grant can activate")
+        now = self.clock.now()
+        if now >= sub.current_period_end:
+            sub.current_period_start = now
+            sub.current_period_end = now + sub.period
+        sub.status = ACTIVE
+        self._link_entitlements(sub, now)
+        self._emit_linked_creates(sub)
+        self._emit_subscription_update(sub)
+
+    def renew_subscription(
+        self,
+        subscription_id: int,
+        *,
+        period: timedelta | None = None,
+        current_period_start: datetime | None = None,
+        current_period_end: datetime | None = None,
+    ) -> None:
+        sub = self._require_subscription(subscription_id, ACTIVE)
+        next_period = sub.period if period is None else period
+        if not isinstance(next_period, timedelta) or next_period <= timedelta():
+            raise errors.SetupError("period must be a positive timedelta")
+        now = self.clock.now()
+        start = _time(current_period_start, "current_period_start")
+        end = _time(current_period_end, "current_period_end")
+        if start is None:
+            start = now if now >= sub.current_period_end else sub.current_period_end
+        if end is None:
+            end = start + next_period
+        if start >= end:
+            raise errors.SetupError("current_period_start must precede current_period_end")
+        sub.period = next_period
+        sub.current_period_start = start
+        sub.current_period_end = end
+        if sub.renewal_sku_ids is not None:
+            self._replace_subscription_skus(sub, sub.renewal_sku_ids)
+        self._emit_subscription_update(sub)
+
+    def cancel_subscription(self, subscription_id: int) -> None:
+        sub = self._require_subscription(subscription_id, ACTIVE)
+        sub.status = ENDING
+        sub.canceled_at = self.clock.now()
+        self._emit_subscription_update(sub)
+
+    def resume_subscription(self, subscription_id: int) -> None:
+        sub = self._require_subscription(subscription_id, ENDING)
+        sub.status = ACTIVE
+        sub.canceled_at = None
+        self._emit_subscription_update(sub)
+
+    def schedule_renewal_skus(self, subscription_id: int, sku_ids: list[int] | None) -> None:
+        sub = self._require_subscription(subscription_id, ACTIVE)
+        if sku_ids is not None:
+            self._validate_subscription_skus(sku_ids)
+            sub.renewal_sku_ids = list(sku_ids)
+        else:
+            sub.renewal_sku_ids = None
+        self._emit_subscription_update(sub)
+
+    def _close_linked_entitlements(self, sub: Subscription, *, revoke: bool = False) -> None:
+        now = self.clock.now()
+        for entitlement_id in sub.entitlement_ids:
+            grant = self.get_entitlement(entitlement_id)
+            if grant.deleted:
+                continue
+            if revoke:
+                self.revoke_entitlement(entitlement_id)
+            elif grant.ends_at is None or grant.ends_at > now:
+                self.end_entitlement(entitlement_id)
+
+    def _replace_subscription_skus(self, sub: Subscription, sku_ids: list[int]) -> None:
+        self._close_linked_entitlements(sub)
+        sub.sku_ids = list(sku_ids)
+        sub.renewal_sku_ids = None
+        self._link_entitlements(sub, self.clock.now())
+        self._emit_linked_creates(sub)
+
+    def upgrade_subscription(self, subscription_id: int, sku_id: int) -> None:
+        sub = self._require_subscription(subscription_id, ACTIVE)
+        self._validate_subscription_skus([sku_id])
+        now = self.clock.now()
+        sub.current_period_start = now
+        sub.current_period_end = now + sub.period
+        self._replace_subscription_skus(sub, [sku_id])
+        self._emit_subscription_update(sub)
+
+    def _end_subscription(self, sub: Subscription, *, revoke: bool = False) -> None:
+        sub.status = INACTIVE
+        self._close_linked_entitlements(sub, revoke=revoke)
+        self._emit_subscription_update(sub)
+
+    def expire_subscription(self, subscription_id: int) -> None:
+        self._end_subscription(self._require_subscription(subscription_id, ACTIVE, ENDING), revoke=False)
+
+    def chargeback_subscription(self, subscription_id: int) -> None:
+        self._end_subscription(self._require_subscription(subscription_id, ACTIVE, ENDING), revoke=True)
+
+    def delete_subscription(self, subscription_id: int) -> None:
+        sub = self._require_subscription(subscription_id, ACTIVE, ENDING, INACTIVE)
+        sub.deleted = True
+        self.emit("SUBSCRIPTION_DELETE", serializers.subscription_payload(sub))

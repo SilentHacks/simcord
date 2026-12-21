@@ -10,7 +10,7 @@ import math
 import weakref
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
@@ -42,7 +42,7 @@ from ._settlement import (
 from .backend import Backend
 from .backend.errors import SetupError
 from .builders import GuildHandle, UserHandle, _normalize_locale
-from .monetization import EntitlementHandle, SKUHandle, _fixture_id
+from .monetization import EntitlementHandle, SKUHandle, SubscriptionHandle, _fixture_id, _sku_ids
 from .types import HttpLogEntry
 
 if TYPE_CHECKING:
@@ -773,8 +773,6 @@ class Env:
         try:
             assert self._loop is not None
             requested = self.now()
-            from datetime import timedelta
-
             requested += timedelta(seconds=amount)
             deadline = self._loop.time() + self.settle_timeout
             await self._advance_to(self._virtual_time + amount, deadline)
@@ -1002,6 +1000,82 @@ class Env:
             )
         sku = self.backend.create_sku(name, type=type.value, flags=flags.value, id=id, slug=slug)
         return SKUHandle(self, sku.id)
+
+    def seed_subscription(
+        self,
+        sku: SKUHandle | int,
+        user: UserHandle | MemberActor | int,
+        *,
+        period: timedelta = timedelta(days=30),
+        status: int = 0,
+        renewal_sku_ids: Sequence[SKUHandle | int] | None = None,
+        canceled_at: datetime | None = None,
+        current_period_start: datetime | None = None,
+        current_period_end: datetime | None = None,
+        country: str | None = None,
+        id: int | None = None,
+        entitlement_type: int = 1,
+    ) -> SubscriptionHandle:
+        """Arrange a subscription and linked grant without events, including before startup."""
+        from .actors import MemberActor
+
+        sub = self.backend.create_subscription(
+            _fixture_id(self, sku, SKUHandle, "sku"),
+            _fixture_id(self, user, (UserHandle, MemberActor), "user"),
+            live=False,
+            period=period,
+            status=status,
+            renewal_sku_ids=_sku_ids(self, renewal_sku_ids) if renewal_sku_ids is not None else None,
+            canceled_at=canceled_at,
+            current_period_start=current_period_start,
+            current_period_end=current_period_end,
+            country=country,
+            id=id,
+            entitlement_type=entitlement_type,
+        )
+        return SubscriptionHandle(self, sub.id)
+
+    async def create_subscription(
+        self,
+        sku: SKUHandle | int,
+        user: UserHandle | MemberActor | int,
+        *,
+        period: timedelta = timedelta(days=30),
+        renewal_sku_ids: Sequence[SKUHandle | int] | None = None,
+        start_inactive: bool = False,
+        country: str | None = None,
+        id: int | None = None,
+        entitlement_type: int = 1,
+    ) -> SubscriptionHandle:
+        """Deliver a live subscription CREATE, optionally deferring access until activate()."""
+        from .actors import MemberActor
+
+        self._begin_operation("create_subscription")
+        try:
+            if not self._started:
+                raise SetupError("create_subscription requires a running Env")
+            if not isinstance(start_inactive, bool):
+                raise SetupError("start_inactive must be a boolean")
+            sub = self.backend.create_subscription(
+                _fixture_id(self, sku, SKUHandle, "sku"),
+                _fixture_id(self, user, (UserHandle, MemberActor), "user"),
+                live=True,
+                period=period,
+                status=1 if start_inactive else 0,
+                renewal_sku_ids=_sku_ids(self, renewal_sku_ids) if renewal_sku_ids is not None else None,
+                country=country,
+                id=id,
+                entitlement_type=entitlement_type,
+            )
+            self._mark_mutation()
+            try:
+                await self._settle_internal(dispatch="SUBSCRIPTION_CREATE")
+            except BaseException as error:
+                error.add_note(f"Subscription {sub.id} was committed. Do not retry creation.")
+                raise
+            return SubscriptionHandle(self, sub.id)
+        finally:
+            self._end_operation()
 
     def seed_entitlement(
         self,
@@ -1327,6 +1401,7 @@ def _guard_env_sync(method: Any) -> Any:
 Env.create_user = _guard_env_sync(Env.create_user)  # type: ignore[method-assign]
 Env.create_guild = _guard_env_sync(Env.create_guild)  # type: ignore[method-assign]
 Env.create_sku = _guard_env_sync(Env.create_sku)  # type: ignore[method-assign]
+Env.seed_subscription = _guard_env_sync(Env.seed_subscription)  # type: ignore[method-assign]
 Env.seed_entitlement = _guard_env_sync(Env.seed_entitlement)  # type: ignore[method-assign]
 Env.inject_error = _guard_env_sync(Env.inject_error)  # type: ignore[method-assign]
 Env.clear_injected_errors = _guard_env_sync(Env.clear_injected_errors)  # type: ignore[method-assign]

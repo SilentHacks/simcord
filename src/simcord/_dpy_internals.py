@@ -120,6 +120,9 @@ def verify() -> None:
         (ConnectionState, "parse_message_create"),
         (ConnectionState, "parse_interaction_create"),
         (ConnectionState, "parse_application_command_permissions_update"),
+        (ConnectionState, "parse_subscription_create"),
+        (ConnectionState, "parse_subscription_update"),
+        (ConnectionState, "parse_subscription_delete"),
         # Intent simulation and member chunking rely on these:
         (ConnectionState, "intents"),
         (ConnectionState, "parse_guild_members_chunk"),

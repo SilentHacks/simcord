@@ -45,7 +45,8 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Buttons / selects / modals | ✅ | Real `View` dispatch; disabled/missing rejected |
 | User/role/channel/mentionable selects | ✅ | Pass the handles a user could pick; resolved data built |
 | Components V2 / `LayoutView` | ✅ | Legal wire-tree nesting, 40-component limit, stable IDs, V2 flag/content invariants, media attachments, application-owned webhook components (interactive and link) and non-application webhook `with_components` (non-interactive/link only); arbitrary remote media is metadata-only offline |
-| SKUs & entitlements | ⚠️ | Explicit subscription/group and durable/consumable catalog; six REST routes; CREATE/UPDATE/DELETE on shard zero; guild-first interaction access, consume, history/replay and restart. [Calibration and boundaries](guides/monetization.md#evidence-and-open-parity-checks) distinguish observed fields, errors, cross-tier conflicts and directional pagination from fixture policy and unverified lifecycle edges. No checkout, Subscription reporting/events, or application plans/credits/trials. |
+| SKUs & entitlements | ⚠️ | Explicit subscription/group and durable/consumable catalog; six REST routes; CREATE/UPDATE/DELETE on shard zero; guild-first interaction access, consume, history/replay and restart. [Calibration and boundaries](guides/monetization.md#evidence-and-open-parity-checks) distinguish observed fields, errors, cross-tier conflicts and directional pagination from fixture policy and unverified lifecycle edges. No checkout or application plans, credits or trials. |
+| [Subscriptions](guides/monetization.md#simulate-a-subscription) | ⚠️ | SKU list and detail routes for user subscriptions, shard-zero CREATE/UPDATE/DELETE, linked grants, and manual `SubscriptionHandle` transitions. Advancing the clock does not renew or expire subscriptions; tests are responsible for all billing state transitions. |
 | Local component preview | ✅ | Optional loopback page on the protocol-3 contract: bounded authorized message navigation, control-scoped candidate descriptors, typed causal action receipts, explicit refresh and page-local viewers. No protocol-2 compatibility reader; not a Discord client or network connection. |
 | Preview screenshots | ✅ | Optional Playwright capture returns immutable `PreviewCapture` reports (`schema_version=1`, `protocol_version=3`) with exact requested logical viewport, visible-intersection geometry, readiness, diagnostics, completeness and calibration metadata. Surface captures never expand scroll content or include inspector chrome. |
 | Preview embed presentation | ✅ | Safe title/author/provider links and offline-authorized media; adaptive field runs, thumbnail/image composition, author/footer icons and timestamps. External-only media stays unavailable; embed reference geometry remains blocked. |
@@ -56,10 +57,10 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Preview responsive and lifecycle verification | ⚠️ | Browser checks cover 320/360/420/640/960/1280 px message profiles at 700/900 px heights, long mixed-direction text and zoom, and delayed asset delivery during one viewer's revocation while another viewer stays authorized. These prove local behavior, not Discord geometry or human screen-reader usability. The private reference comparison and human modal/select/reaction/poll screen-reader smoke remain release blockers; no certified parity is claimed. |
 | Preview presentation limits | ✅ | 16 pages, 128 MiB retained media, bounded multipart/raster decoding, 30-second capture deadline; see the [preview guide](guides/preview.md) |
 | Preview fidelity boundary | ⚠️ | Packaged, pinned licensed Noto text/script/emoji faces substitute for proprietary Discord fonts; uncovered glyphs and platform-dependent codecs may fall back. Visible keyboard focus intentionally differs. Offline assets are explicit, premium/provider service actions stay external, and arbitrary captures remain uncalibrated. Browser playback is interactive; managed capture uses deterministic `media_time`. |
-| Bot restart / persistent views | ✅ | Fresh gateway backfill dispatches `on_guild_available` before `on_ready`, with startup chunking when requested by discord.py. Persistent views reattach; entitlement state/schedules survive without automatic event replay. |
 | Members (join/leave, kick/ban/unban, nick, roles, timeout) | ✅ | Hierarchy enforced; `fetch_members` listing; `bulk_ban`, `prune_members`/`estimate_pruned_members` (roleless = inactive; `days` is recorded but does not filter); the bot's own nick (`guild.me.edit`) |
 | Roles (create/edit/delete) | ✅ | `Guild.fetch_role`; reorder via `Guild.edit_role_positions`; delete cleans members, overwrites, emojis, AutoMod exemptions and command permissions |
 | Guilds (create/edit/delete) | ✅ | `Client.create_guild`, `Guild.edit`, `Guild.delete` (owner-only); `on_guild_join` on live creation; `GUILD_UPDATE` audit; `Guild.leave` (cleans all guild resources and pending deadlines), `Client.fetch_guilds`, `ClientUser.edit` (bot username); `Guild.vanity_invite` (settable via `guild.set_vanity_url`). Gateway backfill treats guilds as small and does not include active stage instances. |
+| Bot restart / persistent views | ✅ | Fresh gateway backfill dispatches `on_guild_available` before `on_ready`, with startup chunking when requested by discord.py. Persistent views reattach; entitlement schedules and subscription state survive without automatic event replay. |
 | Guild availability and outages | ⚠️ | Docs-based startup stubs, outage/recovery events and shard routing. Event withholding and user-action rejection are simulator policies. Actual REST responses during outages are unmodeled; requests raise `UnavailableGuildRequest` by default. Tests can inject faults or opt into normal routing with `allow_requests=True`. See [guild outages](guides/moderation-and-guild.md#guild-outages). |
 | Channels (create/edit/delete, overwrites) | ✅ | Runtime create + list; text, voice, stage, category & forum kinds; reorder/move (`Channel.move`); category delete detaches children (`CHANNEL_UPDATE`); channel delete cleans threads, webhooks, invites, stages, scheduled events, voice, guild settings, AutoMod and command permissions; announcement `TextChannel.follow` |
 | Webhooks | ✅ | Create, execute (with per-message `username` override), fetch/edit/delete (by id or token), guild listing; removed when parent channel or guild is deleted |
@@ -169,6 +170,10 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | `GET /guilds/{guild_id}/scheduled-events/{event_id}/users` | `with_member` | Implemented |
 | `GET /invites/{code}` | `guild_scheduled_event_id` | Refused: Invite responses do not include scheduled event objects. |
 | `GET /invites/{code}` | `with_counts` | Pending S26; currently has no effect. |
+| `GET /skus/{sku_id}/subscriptions` | `after` | Implemented |
+| `GET /skus/{sku_id}/subscriptions` | `before` | Implemented |
+| `GET /skus/{sku_id}/subscriptions` | `limit` | Implemented |
+| `GET /skus/{sku_id}/subscriptions` | `user_id` | Implemented |
 | `GET /users/@me/guilds` | `after` | Implemented |
 | `GET /users/@me/guilds` | `before` | Implemented |
 | `GET /users/@me/guilds` | `limit` | Implemented |
@@ -533,7 +538,7 @@ so it is exact by construction.
 
 <!-- routes:begin (generated — do not edit by hand) -->
 
-**145 routes implemented**, grouped by resource below. Anything else fails loudly with `RouteNotImplemented`.
+**147 routes implemented**, grouped by resource below. Anything else fails loudly with `RouteNotImplemented`.
 
 ???+ success "Applications · 21 route(s)"
 
@@ -687,6 +692,13 @@ so it is exact by construction.
     | --- | --- |
     | `GET` | `/oauth2/applications/@me` |
 
+???+ success "Monetization · 2 route(s)"
+
+    | Method | Route |
+    | --- | --- |
+    | `GET` | `/skus/{sku_id}/subscriptions` |
+    | `GET` | `/skus/{sku_id}/subscriptions/{subscription_id}` |
+
 ???+ success "Stage instances · 4 route(s)"
 
     | Method | Route |
@@ -734,7 +746,7 @@ route table against `discord.http.HTTPClient` (`python -m simcord.parity`), so t
 list stays honest as discord.py evolves.
 
 This is the current intentionally incomplete gap surface: omissions are deliberate
-and demand-driven, not unfinished work. Most are niche (monetization, soundboard,
+and demand-driven, not unfinished work. Most are niche (soundboard,
 guild templates) or have a working common path already — individual application
 command CRUD is unlisted because `CommandTree.sync` (the bulk overwrite) is fully
 modelled. Others (integrations, welcome screen, widget, onboarding) are omitted on
@@ -745,7 +757,7 @@ issue if your bot needs one.
 
 <!-- gaps:begin (generated — do not edit by hand) -->
 
-**43 Discord REST routes are not yet implemented**, grouped by resource below; calling one fails loudly with `RouteNotImplemented` (path parameters shown as `{}`). Open an issue if your bot needs one.
+**41 Discord REST routes are not yet implemented**, grouped by resource below; calling one fails loudly with `RouteNotImplemented` (path parameters shown as `{}`). Open an issue if your bot needs one.
 
 ???+ warning "Applications · 6 route(s)"
 
@@ -803,13 +815,6 @@ issue if your bot needs one.
     | `PATCH /guilds/{}/welcome-screen` | `edit_welcome_screen` |
     | `PATCH /guilds/{}/widget` | `edit_widget` |
     | `GET /guilds/{}/widget.json` | `get_widget` |
-
-???+ warning "Monetization · 2 route(s)"
-
-    | Route | discord.py `HTTPClient` method |
-    | --- | --- |
-    | `GET /skus/{}/subscriptions` | `list_sku_subscriptions` |
-    | `GET /skus/{}/subscriptions/{}` | `get_sku_subscription` |
 
 ???+ warning "Soundboard · 1 route(s)"
 

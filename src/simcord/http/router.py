@@ -422,6 +422,7 @@ def _query_fields(ctx: RequestContext, supplied: Mapping[str, Any]) -> _QueryMap
     if route_key in {
         ("GET", "/channels/{channel_id}/messages"),
         ("GET", "/applications/{application_id}/entitlements"),
+        ("GET", "/skus/{sku_id}/subscriptions"),
     }:
         cursors = {"before", "after", "around"}.intersection(options)
         if len(cursors) > 1:

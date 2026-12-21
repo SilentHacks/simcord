@@ -57,8 +57,9 @@ def assert_no_dangling_ids(backend: Backend) -> None:
     - ``Channel.overwrites`` of type ``MEMBER``: keyed by user ID (persists in ``backend.users``).
     - ``Command`` permission entries of type ``2`` (user): keyed by user ID.
     - ``Backend.interactions``: short-lived/historical interaction records.
-    - ``Backend.entitlements``: application-scoped billing records and tombstones
-      (survive leaving a guild).
+    - ``Backend.entitlements`` and ``Backend.subscriptions``: application-scoped billing
+      records and tombstones (survive leaving a guild). Their user and guild IDs may
+      name owners that this Env never created.
     - ``Backend.cdn`` and ``Backend._reserved_ids``: immutable blobs and snowflake registry.
     """
     errors: list[str] = []
@@ -317,6 +318,19 @@ def assert_no_dangling_ids(backend: Backend) -> None:
     for eid, ent in backend.entitlements.items():
         if ent.sku_id not in backend.skus:
             errors.append(f"entitlements[{eid}].sku_id {ent.sku_id} missing")
+    for sid, sub in backend.subscriptions.items():
+        for sku_id in (*sub.sku_ids, *(sub.renewal_sku_ids or ())):
+            if sku_id not in backend.skus:
+                errors.append(f"subscriptions[{sid}] SKU {sku_id} missing")
+        for eid in sub.entitlement_ids:
+            if eid not in backend.entitlements:
+                errors.append(f"subscriptions[{sid}].entitlement_ids {eid} missing")
+        if sid not in backend._subscription_users.get(sub.user_id, ()):
+            errors.append(f"subscriptions[{sid}] missing from user {sub.user_id}'s index")
+    for uid, sids in backend._subscription_users.items():
+        for sid in sids:
+            if sid not in backend.subscriptions:
+                errors.append(f"_subscription_users[{uid}] contains missing {sid}")
 
     assert not errors, "Dangling backend IDs found:\n  " + "\n  ".join(errors)
 
@@ -1012,6 +1026,10 @@ REVIEWED_ID_FIELDS = {
     "StageInstance.scheduled_event_id",
     "Sticker.guild_id",
     "Sticker.user_id",
+    "Subscription.entitlement_ids",
+    "Subscription.renewal_sku_ids",
+    "Subscription.sku_ids",
+    "Subscription.user_id",
     "SystemMessageMetadata.channel_id",
     "SystemMessageMetadata.recipient_id",
     "SystemMessageMetadata.referenced_channel_id",
@@ -1043,6 +1061,7 @@ REVIEWED_STORES = {
     "_poll_deadlines",
     "_reserved_ids",
     "_sequences",
+    "_subscription_users",
     "application_emojis",
     "channels",
     "command_permissions",
@@ -1061,6 +1080,7 @@ REVIEWED_STORES = {
     "skus",
     "stage_instances",
     "subscribers",
+    "subscriptions",
     "transcript",
     "users",
     "webhook_tokens",

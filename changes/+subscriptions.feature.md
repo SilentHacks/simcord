@@ -1,0 +1,1 @@
+Add user subscription simulation (`Env.seed_subscription()`, `Env.create_subscription()`, `SubscriptionHandle`), SKU subscription list/detail routes, and shard-zero `SUBSCRIPTION_*` events. Tests are responsible for all billing state transitions.

@@ -23,7 +23,7 @@ from .message import (
     Reaction,
     SystemMessageMetadata,
 )
-from .monetization import SKU, Entitlement
+from .monetization import SKU, Entitlement, Subscription
 from .role import Role
 from .scheduled_event import ScheduledEvent
 from .stage_instance import StageInstance
@@ -55,6 +55,7 @@ __all__ = (
     "ScheduledEvent",
     "StageInstance",
     "Sticker",
+    "Subscription",
     "SystemMessageMetadata",
     "ThreadMetadata",
     "User",

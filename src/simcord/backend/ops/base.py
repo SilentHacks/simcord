@@ -35,6 +35,7 @@ from ..models import (
     Message,
     Role,
     StageInstance,
+    Subscription,
     User,
     Webhook,
 )
@@ -56,6 +57,7 @@ class BackendBase:
         self._sequences: dict[int, int] = {}
         self.skus: dict[int, SKU] = {}
         self.entitlements: dict[int, Entitlement] = {}
+        self.subscriptions: dict[int, Subscription] = {}
         self.users: dict[int, User] = {}
         self.guilds: dict[int, Guild] = {}
         self.channels: dict[int, Channel] = {}
@@ -66,6 +68,7 @@ class BackendBase:
         self._entitlement_users: dict[int, dict[int, Entitlement]] = {}
         self._entitlement_guilds: dict[int, dict[int, Entitlement]] = {}
         self._entitlement_ids: SortedList = SortedList()
+        self._subscription_users: dict[int, SortedList] = {}
         self._poll_deadlines = Deadlines()
         self._event_deadlines = Deadlines()
         self._entitlement_deadlines = Deadlines()
@@ -165,8 +168,8 @@ class BackendBase:
             self.permission_projection(self, guild_id, **scope)
 
     def event_guild_id(self, event: str, payload: Mapping[str, Any]) -> int | None:
-        # Entitlement events are application-scoped, even for a guild owner.
-        if event.startswith("ENTITLEMENT_"):
+        # Application monetization events are shard-zero global, even for a guild owner.
+        if event.startswith(("ENTITLEMENT_", "SUBSCRIPTION_")):
             return None
         guild_id = payload.get("guild_id")
         if guild_id is None and event in {"GUILD_CREATE", "GUILD_UPDATE", "GUILD_DELETE"}:

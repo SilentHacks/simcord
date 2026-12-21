@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import timedelta
 
 from simcord.backend import Backend
 from simcord.enums import ChannelType
@@ -44,6 +45,8 @@ class World:
     dm_uid: int
     interaction_token: str
     entitlement: int
+    subscription_sku: int
+    subscription: int
     callback_id: int
     callback_token: str
     command: int
@@ -111,6 +114,18 @@ def build_world() -> World:
     callback = b.new_interaction(type=2, channel_id=text.id, user_id=member.id, guild_id=gid)
     sku = b.create_sku("Consumable", type=3)
     entitlement = b.seed_entitlement(sku.id, user_id=member.id)
+    subscription_sku = b.create_sku("Subscription", type=5)
+    subscription = b.create_subscription(
+        subscription_sku.id,
+        member.id,
+        live=False,
+        period=timedelta(days=30),
+        status=0,
+        renewal_sku_ids=None,
+        country=None,
+        id=None,
+        entitlement_type=1,
+    )
     command = b.register_commands(gid, [{"name": "fuzz-command", "description": "Fuzz command"}])[0]
 
     return World(
@@ -139,6 +154,8 @@ def build_world() -> World:
         dm_uid=dm.id,
         interaction_token=interaction.token,
         entitlement=entitlement.id,
+        subscription_sku=subscription_sku.id,
+        subscription=subscription.id,
         callback_id=callback.id,
         callback_token=callback.token,
         command=int(command["id"]),
@@ -191,6 +208,8 @@ def _param(name: str, template: str, w: World) -> object | None:
         "application_id": w.app_id,
         "command_id": w.command,
         "entitlement_id": w.entitlement,
+        "sku_id": w.subscription_sku,
+        "subscription_id": w.subscription,
         "answer_id": 1,
         "emoji": "👍",
         "interaction_id": w.callback_id,
@@ -237,6 +256,7 @@ def state(backend: Backend) -> dict:
                 backend.commands,
                 backend.command_permissions,
                 backend.entitlements,
+                backend.subscriptions,
                 vars(backend.cdn),
                 backend._reserved_ids,
             ],
