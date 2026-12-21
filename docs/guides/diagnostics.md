@@ -302,8 +302,9 @@ you await an SDK request directly from the test, it advances the clock as needed
 
 `settle_timeout` defaults to five seconds for actor operations, `env.settle()`, and the
 pre-restart drain; `env.settle(timeout=...)` overrides that individual settle. Startup
-and restart READY settlement have a fixed five-second budget, independent of
-`settle_timeout`. This is a settlement budget, not a timeout on `setup_hook` or login.
+and restart settle READY and guild initialization together with one fixed
+five-second budget, independent of `settle_timeout`. This does not bound
+`setup_hook` or login.
 
 `TimeoutError` reports the operation, effective timeout, bot-owned task or callback, wait
 reason, and any recognized waits left parked. A timeout or cancellation does not release

@@ -218,6 +218,11 @@ class WebhookHandle:
     def channel_id(self) -> int:
         return self._webhook.channel_id
 
+    @property
+    def url(self) -> str:
+        """Discord-form URL with a simulated token, usable with ``discord.Webhook.from_url``."""
+        return f"https://discord.com/api/webhooks/{self.id}/{self._webhook.token}"
+
     async def send(
         self,
         content: str = "",

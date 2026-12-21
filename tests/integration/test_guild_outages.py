@@ -1,6 +1,7 @@
 import asyncio
 from datetime import timedelta
 
+import aiohttp
 import discord
 import pytest
 
@@ -125,8 +126,10 @@ async def test_start_and_restart_with_unavailable_stub_then_chunk_on_recovery(ou
             else:
                 with pytest.raises(simcord.UnavailableGuildRequest):
                     await bot.fetch_channel(channel.id)
-        with pytest.raises(simcord.UnavailableGuildRequest, match="REQUEST_GUILD_MEMBERS"):
+        with pytest.raises(simcord.UnavailableGuildRequest, match="REQUEST_GUILD_MEMBERS") as blocked:
             await cached.chunk()
+        assert "allow_requests" not in str(blocked.value)
+        assert "inject_error" not in str(blocked.value)
         with pytest.raises(simcord.UnavailableGuildRequest, match="REQUEST_GUILD_MEMBERS"):
             await cached.query_members(query="Ali")
         await down.set_available()
@@ -289,6 +292,65 @@ async def test_gateway_only_outage_exposes_webhook_delivery_and_keeps_rest_chang
     await guild.set_unavailable()
     with pytest.raises(simcord.UnavailableGuildRequest):
         await env.bot.fetch_channel(channel.id)
+
+
+@pytest.mark.parametrize("use_client", [True, False], ids=["client", "session"])
+async def test_webhook_from_url_during_startup_outage_and_after_recovery(use_client):
+    bot = discord.Client(intents=discord.Intents.default())
+    env = simcord.Env(bot)
+    guild = env.create_guild(unavailable=True)
+    channel = guild.create_text_channel("alerts")
+    handle = guild.create_webhook(channel)
+    subscription = handle.url
+
+    async with aiohttp.ClientSession() as session:
+        await env.start()
+        try:
+            webhook = (
+                discord.Webhook.from_url(subscription, client=bot)
+                if use_client
+                else discord.Webhook.from_url(subscription, session=session)
+            )
+            assert len(webhook.token) == 68
+            with env.time_context():
+                with pytest.raises(simcord.UnavailableGuildRequest, match="allow_requests=True") as blocked:
+                    await webhook.send("blocked by outage", wait=True)
+                assert "env.inject_error(..., guild=...)" in str(blocked.value)
+
+                env.inject_error("POST", "/webhooks/*", guild=guild, status=503, times=None)
+                with pytest.raises(discord.DiscordServerError) as fault:
+                    await webhook.send("blocked by fault", wait=True)
+                assert fault.value.status == 503
+                assert channel.history() == []
+
+                env.clear_injected_errors(guild=guild)
+                await guild.set_available()
+                message = await webhook.send("recovered", wait=True)
+                assert message.webhook_id == handle.id
+                assert [entry.content for entry in channel.history()] == ["recovered"]
+        finally:
+            await env.shutdown()
+
+
+async def test_clear_injected_errors_preserves_other_faults_until_global_clear(env, channel):
+    other = env.create_guild()
+    other_channel = other.create_text_channel("alerts")
+    first = env.bot.get_channel(channel.id)
+    second = env.bot.get_channel(other_channel.id)
+    env.inject_error("POST", "/channels/*/messages", guild=env.guild, status=403, times=None)
+    env.inject_error("POST", "/channels/*/messages", guild=other, status=403, times=None)
+    env.inject_error("GET", "/channels/*", status=403, times=None)
+
+    env.clear_injected_errors(guild=env.guild.id)
+    assert (await first.send("first")).content == "first"
+    with pytest.raises(discord.Forbidden):
+        await second.send("still blocked")
+    with pytest.raises(discord.Forbidden):
+        await env.bot.fetch_channel(channel.id)
+
+    env.clear_injected_errors()
+    assert (await second.send("second")).content == "second"
+    assert (await env.bot.fetch_channel(channel.id)).id == channel.id
 
 
 async def test_allow_requests_can_be_enabled_without_repeating_outage_event(env, channel):

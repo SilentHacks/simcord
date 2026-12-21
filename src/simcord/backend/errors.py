@@ -32,8 +32,14 @@ class SetupError(Exception):
 class UnavailableGuildRequest(Exception):
     """A gateway member request or an undeclared HTTP request to an unavailable guild."""
 
-    def __init__(self, guild_id: int, request: str) -> None:
-        super().__init__(f"{request} targets unavailable guild {guild_id}")
+    def __init__(self, guild_id: int, request: str, *, http: bool = False) -> None:
+        message = f"{request} targets unavailable guild {guild_id}"
+        if http:
+            message += (
+                ". Use allow_requests=True to route HTTP requests normally during the outage, "
+                "or env.inject_error(..., guild=...) to simulate an HTTP error."
+            )
+        super().__init__(message)
         self.guild_id = guild_id
         self.request = request
 

@@ -150,6 +150,8 @@ Use the gateway lifecycle to test a bot that pauses notifications on
 `on_guild_unavailable` and resumes on `on_guild_available`. Assert **attempted**
 writes, not just delivered messages: a bot that keeps sending but catches the
 error has not paused.
+An unhandled exception can stop a `discord.ext.tasks` loop without appearing
+in `env.errors`, so assert on `env.http_requests`.
 
 ```python
 async def test_delivery_pauses_during_outage(simcord_env):
@@ -189,6 +191,9 @@ For an outage at startup, create the guild with `unavailable=True` before
 stub instead of the full guild until recovery. Add `allow_requests=True` to
 `create_guild()` for a gateway-only outage at startup. Both the outage and
 its request setting survive `env.restart_bot()` and shard reconnects.
+To seed a stored webhook subscription before startup, create it with
+`down.create_webhook(channel)` and store the returned handle's `.url` for
+`discord.Webhook.from_url()`, even if the guild starts unavailable.
 
 ### What the simulation models
 
@@ -210,11 +215,12 @@ its request setting survive `env.restart_bot()` and shard reconnects.
 - **Faults:** Matching `env.inject_error` rules take precedence with or without
   `allow_requests=True`. Combine the flag with a fault on a write route to
   model read-only access, or use
-  `env.inject_error("POST", "/webhooks/*", guild=down, status=503, times=5)`
-  to fail webhook delivery without blocking other requests. Faults retain
-  their usual retry and lifetime rules; they do not clear on recovery. Gateway
-  member requests still raise `UnavailableGuildRequest`, even when HTTP
-  requests are allowed.
+  `env.inject_error("POST", "/webhooks/*", guild=down, status=503, times=None)`
+  to fail webhook delivery throughout the outage without blocking other requests.
+  Faults do not clear on recovery. Call `env.clear_injected_errors(guild=down)`
+  before `await down.set_available()` so recovery handlers can send again.
+  Gateway member requests still raise `UnavailableGuildRequest`, even when
+  HTTP requests are allowed.
 - **Reconciliation:** Fixture builders and allowed bot requests can still
   change state. Recovery sends the current guild payload. discord.py merges it
   into the warm cache, so removed members, channels, or threads can remain

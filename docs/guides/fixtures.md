@@ -102,11 +102,10 @@ Both `simcord.run(bot, **options)` and the underlying `Env` accept these keyword
 | `settle_timeout` | `5.0` seconds | Default maximum time for joining runnable bot work; a direct settle `timeout=` overrides it. |
 | `start_time` | `None` (2026-01-01 UTC) | Aware initial UTC instant, normalized from any offset before fixtures/startup; see [time control](time-control.md#choosing-the-initial-utc-instant) for supported bounds and application clock wiring. |
 
-`settle_timeout` does not change startup's fixed five-second READY settlement budget.
-Restart drains existing work using `settle_timeout`, then gets a fresh fixed five-second
-READY budget and a separate fixed five-second guild-replay budget. These budgets do not
-bound login or `setup_hook`. `strict_sync=False` remains an independent opt-out; the
-migration bridge does not change command registration.
+Startup settles READY and guild initialization together with a fixed five-second
+budget. Restart first drains existing work using `settle_timeout`, then uses the
+same fixed budget to settle the new session. These budgets do not bound login or
+`setup_hook`.
 
 External waits must be scoped with `await env.external_wait(awaitable, reason="...")`; unknown waits time out. Overlapping actor, builder, lifecycle, and time-control operations reject before mutation. Teardown cancels bot-owned work but leaves caller-owned tasks alive.
 

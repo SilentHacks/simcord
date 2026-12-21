@@ -62,6 +62,9 @@ Permission refusals additionally populate `denial` with structured authorization
 detail; successful requests leave it `None`. This diagnostic is separate from the
 authentic Discord error body.
 
+Use `Env.clear_injected_errors()` to remove all injected HTTP faults, or pass
+`guild=` with a guild handle or ID to remove only faults scoped to that guild.
+
 ### Permission diagnostics
 
 `Env.explain_permissions(actor, channel)` returns a JSON-friendly mapping with
@@ -99,6 +102,8 @@ seeding, `set_unavailable(allow_requests=True)` for gateway-only outages,
 ::: simcord.RoleHandle
 
 ::: simcord.UserHandle
+
+::: simcord.WebhookHandle
 
 ### SKUs and entitlements
 
@@ -237,4 +242,6 @@ lists the codes.
 
 This is a SimCord exception, not `discord.HTTPException`. Its `guild_id`
 identifies the affected guild and `request` describes the attempted operation.
-Use `Env.inject_error(..., guild=...)` to declare an HTTP outcome instead.
+For HTTP requests, use `allow_requests=True` to route normally or
+`Env.inject_error(..., guild=...)` to declare an HTTP error. Neither applies
+to gateway member requests.

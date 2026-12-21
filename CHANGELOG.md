@@ -9,11 +9,13 @@ This changelog is generated with [towncrier](https://towncrier.readthedocs.io/).
 ### Features
 
 - Simulate guild outages and recovery, including startup, restart, and shard reconnect. Guild-owned bot requests fail loudly by default. For gateway-only outages, pass `allow_requests=True` to `guild.set_unavailable()` or to `env.create_guild(unavailable=True, ...)` before startup. Matching `env.inject_error` faults still take precedence. ([#50](https://github.com/SilentHacks/simcord/issues/50))
+- Use `WebhookHandle.url` to seed stored webhook subscriptions in tests, including for guilds that start unavailable. Use `env.clear_injected_errors(guild=...)` to remove faults scoped to a recovering guild, or omit `guild` to remove all injected faults. ([#50](https://github.com/SilentHacks/simcord/issues/50))
 
 ### Bug fixes
 
-- Injected server errors now follow discord.py's retry policy. A single REST 500 (or a single webhook 5xx) is retried and normally succeeds. To test a failure that reaches your bot, inject `times=5` or `times=None` and use `await env.advance_time(25)` to exhaust the virtual backoff. REST 503 still fails immediately. ([#50](https://github.com/SilentHacks/simcord/issues/50))
+- Injected server errors now follow discord.py's retry policy. A single REST 500 (or a single webhook 5xx) is retried once virtual time advances. For a bot handler, drive the first retry with `await env.advance_time(1)`; an SDK request awaited directly by the test advances time as needed. To test a failure that reaches your bot, inject `times=5` or `times=None` and use `await env.advance_time(25)` to exhaust the virtual backoff. REST 503 still fails immediately. ([#50](https://github.com/SilentHacks/simcord/issues/50))
 - Live guild creation now dispatches `on_guild_join`. Startup and restart dispatch `on_guild_available` and finish requested member chunking before `on_ready`, without advancing the clock. `env.settle()` now waits for shard reconnect handlers. Injected server failures raise `discord.DiscordServerError` when the request fails. ([#50](https://github.com/SilentHacks/simcord/issues/50))
+- Simulated webhook tokens now work with `discord.Webhook.from_url()` using either `client=` or `session=`. ([#50](https://github.com/SilentHacks/simcord/issues/50))
 
 ### Miscellaneous
 

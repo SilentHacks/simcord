@@ -1271,7 +1271,8 @@ class Env:
         ``"/channels/*/messages"``; ``method`` may be ``"*"``. Pass ``guild``
         to match only supported routes belonging to that guild (by handle or
         ID), including during an outage. Each retry consumes one attempt.
-        ``times=None`` keeps the fault active for the rest of the test.
+        ``times=None`` keeps the fault active until cleared with
+        :meth:`clear_injected_errors` or the test ends.
         """
         self.backend.faults.append(
             {
@@ -1284,6 +1285,15 @@ class Env:
                 "guild_id": _fixture_id(self, guild, GuildHandle, "guild") if guild is not None else None,
             }
         )
+
+    def clear_injected_errors(self, *, guild: GuildHandle | int | None = None) -> None:
+        """Remove all injected HTTP faults, or only those scoped to ``guild``."""
+        faults = self.backend.faults
+        if guild is None:
+            faults.clear()
+        else:
+            guild_id = _fixture_id(self, guild, GuildHandle, "guild")
+            faults[:] = [fault for fault in faults if fault["guild_id"] != guild_id]
 
 
 def _guard_env_sync(method: Any) -> Any:
@@ -1303,6 +1313,7 @@ Env.create_guild = _guard_env_sync(Env.create_guild)  # type: ignore[method-assi
 Env.create_sku = _guard_env_sync(Env.create_sku)  # type: ignore[method-assign]
 Env.seed_entitlement = _guard_env_sync(Env.seed_entitlement)  # type: ignore[method-assign]
 Env.inject_error = _guard_env_sync(Env.inject_error)  # type: ignore[method-assign]
+Env.clear_injected_errors = _guard_env_sync(Env.clear_injected_errors)  # type: ignore[method-assign]
 
 
 def _summarize(payload: Any, limit: int = 140) -> str:

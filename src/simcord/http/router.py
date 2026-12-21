@@ -264,7 +264,7 @@ def dispatch(
             and guild.unavailable
             and not guild.allow_outage_requests
         ):
-            raise UnavailableGuildRequest(guild_id, f"{method} {path}")
+            raise UnavailableGuildRequest(guild_id, f"{method} {path}", http=True)
     try:
         return best[2](ctx)
     except BackendError as error:
