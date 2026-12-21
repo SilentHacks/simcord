@@ -21,7 +21,7 @@ class WebhookMixin(BackendBase):
         self.users[webhook_id] = webhook_user
         webhook = Webhook(
             id=webhook_id,
-            token=f"simcord_webhook_{webhook_id}",
+            token=f"simcord_webhook_{webhook_id:052d}",
             channel_id=channel_id,
             guild_id=channel.guild_id,
             name=name,

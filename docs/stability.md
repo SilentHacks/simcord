@@ -143,7 +143,7 @@ The public surface is exactly what `simcord` exports from its top-level package
 - the assertion helpers (`assert_responded`, `assert_sent`, `assert_message`,
   `assert_error`, `assert_no_errors`);
 - the error and parity-signal types `BackendError`, `SetupError`, `OptionError`,
-  `RouteNotImplemented` and `UnsupportedField`.
+  `RouteNotImplemented`, `UnsupportedField` and `UnavailableGuildRequest`.
 
 Preview's public Python lifecycle, capture report fields, and readiness semantics are covered by
 semantic versioning. `preview.snapshot()` is the covered structured read surface; its payload fields

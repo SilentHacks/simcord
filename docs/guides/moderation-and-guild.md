@@ -144,6 +144,88 @@ env.guild.create_category("Community")
 env.guild.create_forum_channel("help")
 ```
 
+## Guild outages
+
+Use the gateway lifecycle to test a bot that pauses notifications on
+`on_guild_unavailable` and resumes on `on_guild_available`. Assert **attempted**
+writes, not just delivered messages: a bot that keeps sending but catches the
+error has not paused.
+An unhandled exception can stop a `discord.ext.tasks` loop without appearing
+in `env.errors`, so assert on `env.http_requests`.
+
+```python
+async def test_delivery_pauses_during_outage(simcord_env):
+    env = simcord_env
+    down = env.create_guild("First", shard_id=0)
+    healthy = env.create_guild("Second", shard_id=0)
+    first = down.create_text_channel("alerts")
+    second = healthy.create_text_channel("alerts")
+    # Register first.id and second.id as destinations in your bot's test setup.
+
+    def posts_since(start):
+        return [r.path for r in env.http_requests[start:] if r.method == "POST"]
+
+    start = len(env.http_requests)
+    await down.set_unavailable(allow_requests=True)
+    await env.bot.deliver_notifications()  # Run one delivery cycle in your bot.
+    assert posts_since(start) == [f"/channels/{second.id}/messages"]
+
+    start = len(env.http_requests)
+    await down.set_available()
+    await env.bot.deliver_notifications()
+    assert posts_since(start) == [
+        f"/channels/{first.id}/messages",
+        f"/channels/{second.id}/messages",
+    ]
+```
+
+The transition methods settle bot work, including any member chunking on
+recovery. Repeating the current state emits no new event. Calling
+`set_unavailable()` again while the guild is down updates `allow_requests`;
+`set_available()` clears it. Unavailability does not remove the guild from
+the bot's cache. Use `await guild.remove_bot()` for a test-driven removal,
+including during an outage.
+
+For an outage at startup, create the guild with `unavailable=True` before
+`await env.start()` on a manually created `simcord.Env`. The bot receives a
+stub instead of the full guild until recovery. Add `allow_requests=True` to
+`create_guild()` for a gateway-only outage at startup. Both the outage and
+its request setting survive `env.restart_bot()` and shard reconnects.
+To seed a stored webhook subscription before startup, create it with
+`down.create_webhook(channel)` and store the returned handle's `.url` for
+`discord.Webhook.from_url()`, even if the guild starts unavailable.
+
+### What the simulation models
+
+- **Gateway:** SimCord follows Discord's documented outage and recovery events.
+  At startup it sends `READY` with guild stubs, then a `GUILD_DELETE` with
+  `unavailable: true` for each already-down guild instead of an available
+  `GUILD_CREATE`. This models a fresh session, not a resume or suspended membership.
+- **Activity during an outage:** ordinary events for the guild show up as
+  `DROPPED` in `env.transcript()` and are not replayed. Simulated user actions
+  and fixture webhook sends raise `SetupError`; Preview uses its access-denied
+  view. DMs and other guilds still work.
+- **REST:** Discord does not document a per-guild outage response. By default,
+  guild-owned REST calls, including webhook and in-flight interaction requests,
+  raise `simcord.UnavailableGuildRequest` rather than a Discord HTTP exception.
+  Use `allow_requests=True` to let them route normally during a gateway-only
+  outage, as in the example above. This is a choice made by the test, not
+  documented Discord behavior. For requests that span multiple guilds, every
+  unavailable guild involved must allow requests.
+- **Faults:** Matching `env.inject_error` rules take precedence with or without
+  `allow_requests=True`. Combine the flag with a fault on a write route to
+  model read-only access, or use
+  `env.inject_error("POST", "/webhooks/*", guild=down, status=503, times=None)`
+  to fail webhook delivery throughout the outage without blocking other requests.
+  Faults do not clear on recovery. Call `env.clear_injected_errors(guild=down)`
+  before `await down.set_available()` so recovery handlers can send again.
+  Gateway member requests still raise `UnavailableGuildRequest`, even when
+  HTTP requests are allowed.
+- **Reconciliation:** Fixture builders and allowed bot requests can still
+  change state. Recovery sends the current guild payload. discord.py merges it
+  into the warm cache, so removed members, channels, or threads can remain
+  cached. Re-fetch authoritative state if your bot needs to detect removals.
+
 ## Forum posts
 
 A forum post is a thread with a mandatory starter message:

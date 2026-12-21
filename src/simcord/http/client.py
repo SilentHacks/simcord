@@ -9,7 +9,8 @@ genuine ``discord.HTTPException`` subclasses with authentic Discord codes.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, NoReturn
 
 import discord
 from discord.http import HTTPClient, Route
@@ -21,6 +22,7 @@ from . import router
 from . import routes as _routes  # noqa: F401  — importing registers every route handler
 
 _API_PREFIX = "/api/v"
+_REST_SERVER_RETRIES = {500, 502, 504, 524}
 
 
 class _FakeResponse:
@@ -32,13 +34,15 @@ class _FakeResponse:
         self.headers: dict[str, str] = {}
 
 
-def _raise_for(error: BackendError) -> None:
+def _raise_for(error: BackendError) -> NoReturn:
     response = _FakeResponse(error.status)
     data = error.to_json()
     if error.status == 403:
         raise discord.Forbidden(response, data)  # type: ignore[arg-type]
     if error.status == 404:
         raise discord.NotFound(response, data)  # type: ignore[arg-type]
+    if error.status >= 500:
+        raise discord.DiscordServerError(response, data)  # type: ignore[arg-type]
     raise discord.HTTPException(response, data)  # type: ignore[arg-type]
 
 
@@ -52,14 +56,50 @@ def _path_of(url: str) -> str:
     return path
 
 
+async def _request(
+    backend: Backend,
+    route: Route,
+    retry_delay: Callable[[int], Awaitable[None]],
+    *,
+    webhook: bool = False,
+    **kwargs: Any,
+) -> Any:
+    path = _path_of(route.url)
+    # Both discord.py transports make five attempts and even back off after
+    # the last retryable response before raising DiscordServerError.
+    for delay in (1, 3, 5, 7, 9):
+        try:
+            backend._http_dispatch_depth += not webhook
+            try:
+                return router.dispatch(backend, route.method, path, **kwargs)
+            finally:
+                backend._http_dispatch_depth -= not webhook
+        except (router.RouteNotImplemented, router.UnsupportedField):
+            # A parity gap must never masquerade as an HTTP error.
+            raise
+        except BackendError as error:
+            retryable = error.status >= 500 if webhook else error.status in _REST_SERVER_RETRIES
+            if retryable:
+                await retry_delay(delay)
+                if delay != 9:
+                    continue
+            _raise_for(error)
+
+
 class FakeHTTPClient(HTTPClient):
     """Drop-in ``HTTPClient`` whose requests hit the virtual backend."""
 
     def __init__(
-        self, backend: Backend, loop: asyncio.AbstractEventLoop, *, message_content_access: bool = True
+        self,
+        backend: Backend,
+        loop: asyncio.AbstractEventLoop,
+        retry_delay: Callable[[int], Awaitable[None]],
+        *,
+        message_content_access: bool = True,
     ) -> None:
         super().__init__(loop)
         self.backend = backend
+        self._retry_delay = retry_delay
         self.message_content_access = message_content_access
         _dpy_internals.initialize_http_session(self)
 
@@ -77,7 +117,6 @@ class FakeHTTPClient(HTTPClient):
         blob = self.backend.cdn.get(url)
         if blob is None:
             _raise_for(BackendError(404, 0, "asset not found"))
-            raise AssertionError  # unreachable
         return blob
 
     async def request(
@@ -94,27 +133,16 @@ class FakeHTTPClient(HTTPClient):
             payload, file_list = router.parse_form(list(form), file_list)
             if payload is not None:
                 json = payload
-        self.backend._http_dispatch_depth += 1
-        try:
-            return router.dispatch(
-                self.backend,
-                route.method,
-                _path_of(route.url),
-                json=json,
-                params=kwargs.get("params"),
-                files=file_list,
-                reason=kwargs.get("reason"),
-                message_content_access=self.message_content_access,
-            )
-        except (router.RouteNotImplemented, router.UnsupportedField):
-            # Surface parity gaps (unimplemented routes or fields) loudly: don't
-            # disguise them as an HTTPException a broad `except
-            # discord.HTTPException` could swallow.
-            raise
-        except BackendError as exc:
-            _raise_for(exc)
-        finally:
-            self.backend._http_dispatch_depth -= 1
+        return await _request(
+            self.backend,
+            route,
+            self._retry_delay,
+            json=json,
+            params=kwargs.get("params"),
+            files=file_list,
+            reason=kwargs.get("reason"),
+            message_content_access=self.message_content_access,
+        )
 
 
 class FakeWebhookAdapter:
@@ -126,8 +154,15 @@ class FakeWebhookAdapter:
     that real code running.
     """
 
-    def __init__(self, backend: Backend, *, message_content_access: bool = True) -> None:
+    def __init__(
+        self,
+        backend: Backend,
+        retry_delay: Callable[[int], Awaitable[None]],
+        *,
+        message_content_access: bool = True,
+    ) -> None:
         self.backend = backend
+        self._retry_delay = retry_delay
         self.message_content_access = message_content_access
 
     def __getattr__(self, name: str) -> Any:
@@ -135,7 +170,7 @@ class FakeWebhookAdapter:
 
     async def request(
         self,
-        route: Any,
+        route: Route,
         session: Any,
         *,
         payload: dict[str, Any] | None = None,
@@ -150,18 +185,14 @@ class FakeWebhookAdapter:
             parsed, file_list = router.parse_form(multipart, file_list)
             if parsed is not None:
                 json = parsed
-        try:
-            return router.dispatch(
-                self.backend,
-                route.method,
-                _path_of(route.url),
-                json=json,
-                params=params,
-                files=file_list,
-                reason=kwargs.get("reason"),
-                message_content_access=self.message_content_access,
-            )
-        except (router.RouteNotImplemented, router.UnsupportedField):
-            raise
-        except BackendError as exc:
-            _raise_for(exc)
+        return await _request(
+            self.backend,
+            route,
+            self._retry_delay,
+            webhook=True,
+            json=json,
+            params=params,
+            files=file_list,
+            reason=kwargs.get("reason"),
+            message_content_access=self.message_content_access,
+        )

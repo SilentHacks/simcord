@@ -26,6 +26,7 @@ from .builders import (
     RoleHandle,
     UserHandle,
     _guard_builder_operation,
+    _require_available,
     _require_handle,
 )
 from .components import walk_components
@@ -70,6 +71,7 @@ class MemberActor:
         _require_handle(self._env, channel)
         _check_user_dm_channel(self, channel.id)
         _require_handle(self._env, channel, guild_id=self.guild.id)
+        _require_available(self._env, self.guild.id)
         self._env.backend.require_permissions(self.guild.id, self.id, channel.id, *permissions)
 
     def _message(self, message: MessageLike) -> Any:
@@ -119,7 +121,10 @@ class MemberActor:
         if channel._env is not self._env:
             raise SetupError("forward destination must belong to this environment")
         source_channel = _channel_id_of(message, self._env)
-        forwarded = self._env.backend.create_message(
+        backend = self._env.backend
+        _require_available(self._env, backend.get_channel(source_channel).guild_id)
+        _require_available(self._env, backend.get_channel(channel.id).guild_id)
+        forwarded = backend.create_message(
             channel.id,
             self.id,
             reference={
@@ -345,11 +350,13 @@ class MemberActor:
 
     async def leave_voice(self) -> None:
         """Disconnect from voice."""
+        _require_available(self._env, self.guild.id)
         self._env.backend.set_voice_state(self.guild.id, self.id, None)
         await self._env._settle_internal(dispatch="MEMBER.leave_voice")
 
     async def set_voice(self, *, self_mute: bool | None = None, self_deaf: bool | None = None) -> None:
         """Update self-mute/self-deaf while connected."""
+        _require_available(self._env, self.guild.id)
         state = self._env.backend.get_guild(self.guild.id).voice_states.get(self.id)
         if state is None:
             raise SetupError("This user is not connected to a voice channel")
@@ -364,6 +371,7 @@ class MemberActor:
     # -------------------------------------------------------- scheduled events
 
     def _event_id(self, event: Any) -> int:
+        _require_available(self._env, self.guild.id)
         if isinstance(event, int):
             return event
         if isinstance(event, discord.ScheduledEvent):
@@ -634,6 +642,7 @@ def _check_actor_channel(actor: Any, channel: ChannelHandle) -> None:
     _require_handle(actor._env, channel)
     _check_user_dm_channel(actor, channel.id)
     _require_handle(actor._env, channel, guild_id=guild.id if guild is not None else None)
+    _require_available(actor._env, guild.id if guild is not None else None)
     if not can_access_channel(actor._env, channel.id, actor):
         raise SetupError("That channel is not accessible to this user")
 
@@ -665,6 +674,7 @@ def _visible_message(actor: Any, message: MessageLike) -> Any:
     guild = getattr(actor, "guild", None)
     if guild is not None and backend.get_channel(channel_id).guild_id != guild.id:
         raise SetupError("That message is outside this member's guild")
+    _require_available(actor._env, guild.id if guild is not None else None)
     stored = backend.get_message(channel_id, message.id)
     if not can_access_message(actor._env, channel_id, stored, actor):
         raise SetupError("That message is not visible to this user — a real user could not interact with it")

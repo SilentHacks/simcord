@@ -114,6 +114,12 @@ class ExpressionsMixin(BackendBase):
         self._emit_stickers_update(guild_id)
         return sticker
 
+    def find_sticker(self, sticker_id: int) -> Sticker | None:
+        for guild in self.guilds.values():
+            if (sticker := guild.stickers.get(sticker_id)) is not None:
+                return sticker
+        return None
+
     def get_sticker(self, guild_id: int, sticker_id: int) -> Sticker:
         sticker = self.get_guild(guild_id).stickers.get(sticker_id)
         if sticker is None:

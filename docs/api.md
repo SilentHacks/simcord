@@ -62,6 +62,9 @@ Permission refusals additionally populate `denial` with structured authorization
 detail; successful requests leave it `None`. This diagnostic is separate from the
 authentic Discord error body.
 
+Use `Env.clear_injected_errors()` to remove all injected HTTP faults, or pass
+`guild=` with a guild handle or ID to remove only faults scoped to that guild.
+
 ### Permission diagnostics
 
 `Env.explain_permissions(actor, channel)` returns a JSON-friendly mapping with
@@ -84,16 +87,23 @@ permissions needed by every possible bot execution. See
 
 ## Builders
 
-Synchronous, omnipotent handles for arranging the virtual Discord. Returned by `env`/`guild`
-methods. See [Core concepts → Builders](concepts.md#builders-arrange-the-world).
+Omnipotent handles for arranging the virtual Discord. Builders usually mutate
+synchronously; guild outage transitions are asynchronous and settle before returning.
+See [Core concepts → Builders](concepts.md#builders-arrange-the-world).
 
 ::: simcord.GuildHandle
+
+See [guild outages](guides/moderation-and-guild.md#guild-outages) for startup
+seeding, `set_unavailable(allow_requests=True)` for gateway-only outages,
+`set_available()` and `remove_bot()`.
 
 ::: simcord.ChannelHandle
 
 ::: simcord.RoleHandle
 
 ::: simcord.UserHandle
+
+::: simcord.WebhookHandle
 
 ### SKUs and entitlements
 
@@ -227,3 +237,11 @@ lists the codes.
 ::: simcord.RouteNotImplemented
 
 ::: simcord.UnsupportedField
+
+::: simcord.UnavailableGuildRequest
+
+This is a SimCord exception, not `discord.HTTPException`. Its `guild_id`
+identifies the affected guild and `request` describes the attempted operation.
+For HTTP requests, use `allow_requests=True` to route normally or
+`Env.inject_error(..., guild=...)` to declare an HTTP error. Neither applies
+to gateway member requests.

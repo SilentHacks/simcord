@@ -11,13 +11,14 @@ from __future__ import annotations
 import copy
 import fnmatch
 import json as _json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..backend import Backend, errors
-from ..backend.errors import BackendError
+from ..backend.errors import BackendError, UnavailableGuildRequest
 from ..backend.models import Channel, Message
+from ..enums import CallbackType
 from ..types import HttpLogEntry
 
 
@@ -219,10 +220,9 @@ def dispatch(
     backend.transcript.append(
         ("HTTP", f"{method} {path}", copy.deepcopy(json) if isinstance(json, dict) else None)
     )
-    _check_faults(backend, method, path)
     segments = path.strip("/").split("/")
     # Prefer the most-literal match so e.g. ".../messages/pins" beats ".../messages/{message_id}".
-    best: tuple[int, dict[str, str], Handler] | None = None
+    best: tuple[int, dict[str, str], Handler, list[str]] | None = None
     for template, handler in _ROUTES.get(method, ()):
         if len(template) != len(segments):
             continue
@@ -237,8 +237,10 @@ def dispatch(
                 break
         else:
             if best is None or literals > best[0]:
-                best = (literals, args, handler)
+                best = (literals, args, handler, template)
     if best is None:
+        # Preserve path-only fault injection, even on an unsupported route.
+        _check_faults(backend, method, path, ())
         raise RouteNotImplemented(method, path)
     ctx = RequestContext(
         backend,
@@ -251,6 +253,18 @@ def dispatch(
         path=path,
         message_content_access=message_content_access,
     )
+    guild_ids = _request_guild_ids(ctx, best[3])
+    if method == "POST":
+        guild_ids += tuple(_message_source_guild_ids(ctx, best[3]))
+    _check_faults(backend, method, path, guild_ids)
+    for guild_id in guild_ids:
+        if (
+            guild_id is not None
+            and (guild := backend.guilds.get(guild_id)) is not None
+            and guild.unavailable
+            and not guild.allow_outage_requests
+        ):
+            raise UnavailableGuildRequest(guild_id, f"{method} {path}", http=True)
     try:
         return best[2](ctx)
     except BackendError as error:
@@ -275,8 +289,88 @@ def dispatch(
         raise
 
 
-def _check_faults(backend: Backend, method: str, path: str) -> None:
-    for fault in list(backend.faults):
+def _as_id(value: Any) -> int | None:
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError, OverflowError):
+        # Ownership lookup is not request validation; leave it to the handler.
+        return None
+
+
+def _channel_guild(backend: Backend, value: Any) -> int | None:
+    channel = backend.channels.get(_as_id(value) or 0)
+    return channel.guild_id if channel is not None else None
+
+
+def _request_guild_ids(ctx: RequestContext, template: list[str]) -> tuple[int | None, ...]:
+    backend, args = ctx.backend, ctx.args
+    if "guild_id" in args:
+        return (_as_id(args["guild_id"]),)
+    if "channel_id" in args:
+        guild_id = _channel_guild(backend, args["channel_id"])
+        if template[-1] == "followers":
+            # Following reads from one guild and installs a webhook in another.
+            return guild_id, _channel_guild(backend, ctx.body().get("webhook_channel_id"))
+        return (guild_id,)
+    if "interaction_id" in args:
+        record = backend.interactions.get(_as_id(args["interaction_id"]) or 0)
+        if record is not None and record.token == args["token"]:
+            return (record.guild_id,)
+        return ()
+    if "webhook_id" in args:
+        webhook_id = _as_id(args["webhook_id"])
+        token = args.get("token")
+        if (
+            webhook_id == backend.application_id
+            and token is not None
+            and (ctx.method == "POST" or "messages" in template)
+        ):
+            record_id = backend.interaction_tokens.get(token)
+            if record_id is not None:
+                return (backend.interactions[record_id].guild_id,)
+        webhook = backend.webhooks.get(webhook_id or 0)
+        if webhook is not None and (token is None or token == webhook.token):
+            return (webhook.guild_id,)
+        return ()
+    if "code" in args:
+        invite = backend.invites.get(args["code"])
+        return (invite.guild_id,) if invite is not None else ()
+    if template == ["stage-instances"]:
+        return (_channel_guild(backend, ctx.body().get("channel_id")),)
+    return ()
+
+
+def _message_source_guild_ids(ctx: RequestContext, template: list[str]) -> Iterator[int]:
+    """Some sends read guild-owned sources as well as writing to the destination."""
+    body = ctx.body()
+    if template[0] == "interactions":
+        if body.get("type") != CallbackType.CHANNEL_MESSAGE_WITH_SOURCE:
+            return
+        body = body.get("data")
+    elif template == ["channels", "{channel_id}", "threads"]:
+        body = body.get("message")
+    elif template[-1] != "messages" and template[0] != "webhooks":
+        return
+    if not isinstance(body, dict):
+        return
+    reference = body.get("message_reference")
+    if isinstance(reference, dict) and reference.get("type") == 1:
+        source = _channel_guild(ctx.backend, reference.get("channel_id"))
+        if source is not None:
+            yield source
+    stickers = body.get("sticker_ids")
+    if isinstance(stickers, list) and len(stickers) <= 3:
+        for value in stickers:
+            if (sticker_id := _as_id(value)) is not None:
+                sticker = ctx.backend.find_sticker(sticker_id)
+                if sticker is not None:
+                    yield sticker.guild_id
+
+
+def _check_faults(backend: Backend, method: str, path: str, guild_ids: tuple[int | None, ...]) -> None:
+    for fault in backend.faults:
+        if (scope := fault.get("guild_id")) is not None and scope not in guild_ids:
+            continue
         if fault["method"] not in (method, "*"):
             continue
         if not fnmatch.fnmatch(path, fault["path"]):

@@ -21,7 +21,6 @@ import discord
 
 from . import _dpy_internals
 from . import intents as _intents
-from .backend import serializers
 from .backend.errors import SetupError
 from .gateway import ShardRouter
 from .http import FakeHTTPClient, FakeWebhookAdapter
@@ -206,6 +205,7 @@ class _WorkState:
     reconciled_at: float = -float("inf")
     executors: dict[asyncio.Future[None], _ExecutorRecord] = field(default_factory=dict)
     external_waits: dict[asyncio.Task[Any], str] = field(default_factory=dict)
+    http_retry_waits: set[asyncio.Future[None]] = field(default_factory=set)
 
     def changed(self) -> None:
         with self._callback_lock:
@@ -398,6 +398,7 @@ class _Runtime:
     call_at: Any
     call_soon_threadsafe: Any
     run_in_executor: Any
+    logging_in: bool = True
 
 
 def _restore_loop(self: Env) -> None:
@@ -660,17 +661,23 @@ async def _attach_bot(self: Env, bot: discord.Client) -> None:
 
     message_content_access = self.approved_intents is None or self.approved_intents.message_content
     _dpy_internals.install_http(
-        bot, FakeHTTPClient(self.backend, loop, message_content_access=message_content_access)
+        bot,
+        FakeHTTPClient(
+            self.backend, loop, self._http_retry_delay, message_content_access=message_content_access
+        ),
     )
-    _dpy_internals.set_guild_ready_timeout(bot, 0.0)
-    self._webhook_adapter = FakeWebhookAdapter(self.backend, message_content_access=message_content_access)
+    self._webhook_adapter = FakeWebhookAdapter(
+        self.backend, self._http_retry_delay, message_content_access=message_content_access
+    )
     self._adapter_token = _dpy_internals.set_webhook_adapter(self._webhook_adapter)
 
     state = _dpy_internals.get_state(bot)
     self._message_states.add(state)
     state.shard_count = self._shard_count
     state.shard_ids = list(self._shard_ids)
-    router = ShardRouter(self.backend, state, bot.dispatch, self._shard_count, self._shard_ids)
+    router = ShardRouter(
+        self.backend, state, bot.dispatch, self._shard_count, self._shard_ids, self._bot_scope
+    )
     raw_feed = router.feed
 
     def windowed_feed(event: str, payload: Any) -> None:
@@ -689,13 +696,11 @@ async def _attach_bot(self: Env, bot: discord.Client) -> None:
             raise discord.PrivilegedIntentsRequired(shard_id=self._shard_ids[0])
         with self._bot_scope():
             await bot.login("simcord.fake.token")
+            runtime.logging_in = False
             if isinstance(bot, discord.AutoShardedClient):
                 bot.shard_count = self._shard_count
                 _dpy_internals.install_shards(bot, router.shards)
-            for shard_id in self._shard_ids:
-                router.identify(shard_id)
-            for guild in list(self.backend.guilds.values()):
-                self.backend.emit("GUILD_CREATE", serializers.guild_create_payload(self.backend, guild))
+            router.identify(self._shard_ids)
         await self._settle_internal(timeout=5.0)
     except BaseException:
         await self._detach_bot()

@@ -83,8 +83,21 @@ class GuildMixin(BackendBase):
         )
         guild.roles[bot_role.id] = bot_role
         self.add_member(guild_id, self.bot_user.id, roles=[bot_role.id])
-        self.emit("GUILD_CREATE", serializers.guild_create_payload(self, guild))
+        if not guild.unavailable:
+            self.emit("GUILD_CREATE", serializers.guild_create_payload(self, guild, joining=True))
         return guild
+
+    def set_guild_unavailable(self, guild: Guild, unavailable: bool) -> str:
+        guild.unavailable = unavailable
+        return self.emit_guild_availability(guild)
+
+    def emit_guild_availability(self, guild: Guild) -> str:
+        """Publish the current outcome of startup backfill or a live transition."""
+        if guild.unavailable:
+            self.emit("GUILD_DELETE", {"id": str(guild.id), "unavailable": True})
+            return "GUILD_DELETE"
+        self.emit("GUILD_CREATE", serializers.guild_create_payload(self, guild))
+        return "GUILD_CREATE"
 
     def edit_guild(self, guild_id: int, changes: Mapping[str, Any]) -> Guild:
         """Apply validated field changes to a guild and announce the update."""
@@ -92,7 +105,7 @@ class GuildMixin(BackendBase):
         for attr, value in changes.items():
             setattr(guild, attr, value)
         self.project_permissions(guild_id)
-        self.emit("GUILD_UPDATE", serializers.guild_create_payload(self, guild))
+        self.emit("GUILD_UPDATE", serializers.guild_payload(self, guild))
         return guild
 
     def remove_guild(self, guild_id: int) -> None:

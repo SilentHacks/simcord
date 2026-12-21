@@ -116,6 +116,9 @@ The [pytest plugin attaches this to failing tests automatically](fixtures.md#the
 so a failure shows you exactly what the bot did, in order — usually enough to diagnose
 without a debugger.
 
+During a [guild outage](moderation-and-guild.md#guild-outages), withheld
+events appear as `DROPPED` with the affected guild ID.
+
 ## HTTP request records (`env.http_requests`)
 
 For fine-grained assertions, `env.http_requests` is the list of every REST call the bot made,
@@ -258,13 +261,14 @@ Missing xdist worker reports explicitly mark coverage incomplete.
 
 ## Injecting API failures
 
-Real bots have to survive Discord hiccups. `env.inject_error` makes matching REST calls fail
-so you can test the bot's error handling:
+`env.inject_error` fails matching REST or webhook attempts so you can test the bot's error handling:
 
 ```python
 async def test_handles_api_outage(simcord_env):
-    simcord_env.inject_error("POST", "/channels/*/messages", status=500)
-    ...   # assert your bot degrades gracefully / retries / reports
+    simcord_env.inject_error("POST", "/channels/*/messages", status=500, times=5)
+    ...  # trigger your bot's request
+    await simcord_env.advance_time(25)
+    ...  # assert your bot's fallback
 ```
 
 Parameters:
@@ -276,7 +280,7 @@ Parameters:
 | `status` | `500` | HTTP status to return. |
 | `code` | `0` | Discord JSON error code (e.g. `50013`). |
 | `message` | injected default | The error message. |
-| `times` | `1` | How many matching calls fail; `None` keeps the fault active for the rest of the test. |
+| `times` | `1` | How many matching attempts fail, including retries; `None` keeps the fault active for the rest of the test. |
 
 ```python
 # Fail the first two attempts with a rate-limit-style 429, then let it through:
@@ -286,16 +290,21 @@ simcord_env.inject_error("POST", "/channels/*/messages", status=429, times=2)
 simcord_env.inject_error("PUT", "/guilds/*/bans/*", status=403, code=50013, times=None)
 ```
 
-Because failures surface as genuine `discord.Forbidden` / `discord.HTTPException` with real
-codes, your `except discord.HTTPException:` branches are exercised exactly as in production.
+Injected server errors raise `discord.DiscordServerError` when the SDK gives up.
+REST retries 500, 502, 504, and 524; webhooks retry all 5xx statuses. There are five
+total attempts, with virtual waits of 1, 3, 5, 7, and 9 seconds after retryable failures.
+Use `times=5` or `times=None` to exhaust retries. REST 503 is not retried.
+
+Bot handlers park during backoff: drive the clock with `env.advance_time()`. When
+you await an SDK request directly from the test, it advances the clock as needed.
 
 ## Settlement timeouts and recovery
 
 `settle_timeout` defaults to five seconds for actor operations, `env.settle()`, and the
 pre-restart drain; `env.settle(timeout=...)` overrides that individual settle. Startup
-READY settlement has its own fixed five-second budget, independent of `settle_timeout`.
-Restart uses a fresh fixed five-second READY budget and then a separate fixed five-second
-guild-replay budget. These are settlement budgets, not a timeout on `setup_hook` or login.
+and restart settle READY and guild initialization together with one fixed
+five-second budget, independent of `settle_timeout`. This does not bound
+`setup_hook` or login.
 
 `TimeoutError` reports the operation, effective timeout, bot-owned task or callback, wait
 reason, and any recognized waits left parked. A timeout or cancellation does not release

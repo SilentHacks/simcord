@@ -43,7 +43,7 @@ def get_guilds(ctx: RequestContext) -> Any:
         guilds = [g for g in guilds if g.id < int(ctx.params["before"])]
     if "after" in ctx.params:
         guilds = [g for g in guilds if g.id > int(ctx.params["after"])]
-    return [dict(serializers.guild_create_payload(backend, g)) for g in guilds[:limit]]
+    return [dict(serializers.guild_payload(backend, g)) for g in guilds[:limit]]
 
 
 @route("DELETE", "/users/@me/guilds/{guild_id}")

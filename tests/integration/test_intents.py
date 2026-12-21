@@ -194,7 +194,7 @@ def _readd_populated_guild(env, guild, *names):
     for user in users:
         env.backend.add_member(guild.id, user.id)
     raw = env.backend.guilds[guild.id]
-    env.backend.emit("GUILD_CREATE", serializers.guild_create_payload(env.backend, raw))
+    env.backend.emit("GUILD_CREATE", serializers.guild_create_payload(env.backend, raw, joining=True))
     return users
 
 

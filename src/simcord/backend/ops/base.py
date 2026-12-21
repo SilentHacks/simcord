@@ -149,7 +149,30 @@ class BackendBase:
         if self.permission_projection is not None and guild_id is not None:
             self.permission_projection(self, guild_id, **scope)
 
+    def event_guild_id(self, event: str, payload: Mapping[str, Any]) -> int | None:
+        # Entitlement events are application-scoped, even for a guild owner.
+        if event.startswith("ENTITLEMENT_"):
+            return None
+        guild_id = payload.get("guild_id")
+        if guild_id is None and event in {"GUILD_CREATE", "GUILD_UPDATE", "GUILD_DELETE"}:
+            guild_id = payload.get("id")
+        if guild_id is not None:
+            return int(guild_id)
+        channel_id = payload.get("channel_id")
+        if channel_id is not None and (channel := self.channels.get(int(channel_id))) is not None:
+            return channel.guild_id
+        return None
+
     def emit(self, event: str, payload: Mapping[str, Any]) -> None:
+        if event not in {"GUILD_CREATE", "GUILD_DELETE"}:
+            guild_id = self.event_guild_id(event, payload)
+            if (
+                guild_id is not None
+                and (guild := self.guilds.get(guild_id)) is not None
+                and guild.unavailable
+            ):
+                self.transcript.append(("DROPPED", event, f"guild {guild_id} is unavailable"))
+                return
         envelope = detach(payload)
         # Without live consumers the first detached graph is already history.
         history = detach(envelope) if self.subscribers else envelope

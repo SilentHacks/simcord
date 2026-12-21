@@ -430,7 +430,8 @@ def poll_payload(poll: Poll, *, for_user: int | None = None) -> dict[str, Any]:
     }
 
 
-def guild_create_payload(backend: BackendBase, guild: Guild) -> guild_types.Guild:
+def guild_payload(backend: BackendBase, guild: Guild) -> guild_types.Guild:
+    """Full guild resource, independent of the GUILD_CREATE dispatch reason."""
     return cast(
         "guild_types.Guild",
         {
@@ -486,6 +487,14 @@ def guild_create_payload(backend: BackendBase, guild: Guild) -> guild_types.Guil
             "premium_progress_bar_enabled": False,
         },
     )
+
+
+def guild_create_payload(backend: BackendBase, guild: Guild, *, joining: bool = False) -> guild_types.Guild:
+    payload = guild_payload(backend, guild)
+    if joining:
+        # Explicit false denotes startup/recovery, not a new membership.
+        del payload["unavailable"]
+    return payload
 
 
 def webhook_payload(backend: BackendBase, webhook: Webhook, *, include_token: bool = True) -> dict[str, Any]:
