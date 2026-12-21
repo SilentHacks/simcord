@@ -247,3 +247,20 @@ async def test_deleting_channel_removes_its_webhooks(env):
     assert handle_exc.value.code == 10015
     # Sibling channel's webhook still fetches and executes cleanly.
     assert (await env.bot.fetch_webhook(kept.id)).id == kept.id
+
+
+async def test_webhook_create_emits_webhooks_update(env, channel):
+    updated: list[int] = []
+
+    @env.bot.listen()
+    async def on_webhooks_update(updated_channel: discord.abc.GuildChannel) -> None:
+        updated.append(updated_channel.id)
+
+    cached = env.bot.get_channel(channel.id)
+    await cached.create_webhook(name="BotHook")
+    await env.settle()
+    assert updated == [channel.id]
+
+    env.guild.create_webhook(channel, "ExternalHook")
+    await env.settle()
+    assert updated == [channel.id, channel.id]

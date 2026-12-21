@@ -30,6 +30,7 @@ class WebhookMixin(BackendBase):
         )
         self.webhooks[webhook.id] = webhook
         self.webhook_tokens[webhook.token] = webhook.id
+        self._emit_webhooks_update(channel_id)
         return webhook
 
     def get_webhook(self, webhook_id: int) -> Webhook:
