@@ -27,6 +27,8 @@ async def test_auto_sharded_bot_is_ready_and_routes_each_guild_once():
     bot = make_sharded_bot(shard_count=3)
     received: list[tuple[int, str]] = []
     ready_shards: list[int] = []
+    disconnected_shards: list[int] = []
+    available_guilds: list[int] = []
     ready_calls = 0
     connect_calls = 0
 
@@ -34,6 +36,16 @@ async def test_auto_sharded_bot_is_ready_and_routes_each_guild_once():
     async def on_connect() -> None:
         nonlocal connect_calls
         connect_calls += 1
+
+    @bot.event
+    async def on_shard_disconnect(shard_id: int) -> None:
+        await asyncio.sleep(0)
+        disconnected_shards.append(shard_id)
+
+    @bot.event
+    async def on_guild_available(guild: discord.Guild) -> None:
+        assert guild.chunked
+        available_guilds.append(guild.id)
 
     @bot.event
     async def on_shard_ready(shard_id: int) -> None:
@@ -83,6 +95,8 @@ async def test_auto_sharded_bot_is_ready_and_routes_each_guild_once():
         initial_connect_calls = connect_calls
         await shard2.disconnect()
         assert shard2.is_closed()
+        await env.settle()
+        assert disconnected_shards == [2]
         await bob.send(channel2, "lost while disconnected")
         joined_while_disconnected = env.create_guild("offline", shard_id=2)
         await cached2.leave()
@@ -93,9 +107,60 @@ async def test_auto_sharded_bot_is_ready_and_routes_each_guild_once():
         await shard2.connect()
         assert not shard2.is_closed()
         await env.settle()
+        assert ready_shards == [0, 1, 2, 2]
+        assert available_guilds == [joined_while_disconnected.id]
         assert connect_calls == initial_connect_calls + 1
         assert bot.get_guild(joined_while_disconnected.id) is not None
         assert bot.get_guild(guild2.id) is None
+
+        # A second IDENTIFY supersedes a batch that has not drained yet.
+        await shard2.disconnect()
+        await shard2.connect()
+        await shard2.disconnect()
+        await shard2.connect()
+        await env.settle()
+        assert ready_shards == [0, 1, 2, 2, 2]
+        assert available_guilds == [joined_while_disconnected.id] * 2
+
+
+async def test_eager_reentrant_reconnect_does_not_cancel_other_shards():
+    eager_factory = getattr(asyncio, "eager_task_factory", None)
+    if eager_factory is None:
+        pytest.skip("Python 3.11 has no eager task factory")
+    bot = make_sharded_bot(shard_count=2)
+    ready = []
+    reenter = False
+
+    @bot.event
+    async def on_shard_ready(shard_id: int) -> None:
+        ready.append(shard_id)
+
+    @bot.event
+    async def on_shard_connect(shard_id: int) -> None:
+        nonlocal reenter
+        if shard_id == 1 and reenter:
+            reenter = False
+            shard = bot.get_shard(shard_id)
+            await shard.disconnect()
+            await shard.connect()
+
+    async with simcord.run(bot) as env:
+        guilds = [env.create_guild(shard_id=i) for i in range(2)]
+        await env.settle()
+        loop = asyncio.get_running_loop()
+        original = loop.get_task_factory()
+        loop.set_task_factory(eager_factory)
+        try:
+            ready.clear()
+            reenter = True
+            for shard in bot.shards.values():
+                await shard.disconnect()
+                await shard.connect()
+            await env.settle()
+            assert sorted(ready) == [0, 1, 1]
+            assert all(bot.get_guild(guild.id).chunked for guild in guilds)
+        finally:
+            loop.set_task_factory(original)
 
 
 async def test_partial_shard_worker_only_receives_owned_guilds():

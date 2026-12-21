@@ -19,6 +19,7 @@ import asyncio
 import logging
 from collections import deque
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -468,10 +469,17 @@ class FakeWebSocket:
 class FakeShard:
     """The small interface consumed by discord.py's public ``ShardInfo``."""
 
-    def __init__(self, websocket: FakeWebSocket, dispatch: Any, reconnect: Callable[[int], None]) -> None:
+    def __init__(
+        self,
+        websocket: FakeWebSocket,
+        dispatch: Any,
+        reconnect: Callable[[int], None],
+        bot_scope: Callable[[], AbstractContextManager[None]],
+    ) -> None:
         self.ws = websocket
         self._dispatch = dispatch
         self._reconnect = reconnect
+        self._bot_scope = bot_scope
 
     @property
     def id(self) -> int:
@@ -484,74 +492,125 @@ class FakeShard:
         if not self.ws.open:
             return
         await self.close()
-        self._dispatch("shard_disconnect", self.id)
+        with self._bot_scope():
+            self._dispatch("shard_disconnect", self.id)
 
     async def reconnect(self) -> None:
         if self.ws.open:
             return
         self.ws.open = True
-        self._reconnect(self.id)
+        with self._bot_scope():
+            self._reconnect(self.id)
 
 
 class ShardRouter:
     """Own fake shard connections and route each gateway event exactly once."""
 
     def __init__(
-        self, backend: Backend, state: Any, dispatch: Any, shard_count: int, shard_ids: tuple[int, ...]
+        self,
+        backend: Backend,
+        state: Any,
+        dispatch: Any,
+        shard_count: int,
+        shard_ids: tuple[int, ...],
+        bot_scope: Callable[[], AbstractContextManager[None]],
     ):
         self.shard_count = shard_count
         self.shard_ids = shard_ids
         self._backend = backend
         self._state = state
+        self._pending_reconnects: set[int] = set()
+        self._reconnect_work: asyncio.Handle | asyncio.Task[None] | None = None
         self.gateways = {shard_id: FakeGateway(backend, state) for shard_id in shard_ids}
         self.websockets = {
             shard_id: FakeWebSocket(backend, self.gateways[shard_id], shard_id=shard_id)
             for shard_id in shard_ids
         }
         self.shards = {
-            shard_id: FakeShard(self.websockets[shard_id], dispatch, self._reconnect)
+            shard_id: FakeShard(self.websockets[shard_id], dispatch, self._reconnect, bot_scope)
             for shard_id in shard_ids
         }
 
-    def identify(self, shard_id: int, *, replay_guilds: bool = False) -> None:
-        gateway = self.gateways[shard_id]
-        cached_ids = (
-            {guild.id for guild in self._state.guilds if guild.shard_id == shard_id}
-            if replay_guilds
-            else set()
-        )
-        gateway.feed(
-            "READY",
-            {
-                "v": 10,
-                "user": dict(serializers.user_payload(self._backend.bot_user)),
-                "guilds": [],
-                "session_id": f"simcord-session-{shard_id}",
-                "resume_gateway_url": "wss://simcord.invalid",
-                "shard": [shard_id, self.shard_count],
-                "application": {"id": str(self._backend.application_id), "flags": 0},
-            },
-        )
-        if not replay_guilds:
-            return
+    def identify(self, shard_ids: tuple[int, ...], *, reconnecting: bool = False) -> None:
+        guilds: dict[int, list[int]] = {shard_id: [] for shard_id in shard_ids}
+        for guild in self._backend.guilds.values():
+            shard_id = (guild.id >> 22) % self.shard_count
+            if shard_id in guilds:
+                guilds[shard_id].append(guild.id)
 
-        current = {
-            guild.id: guild
-            for guild in self._backend.guilds.values()
-            if (guild.id >> 22) % self.shard_count == shard_id
-        }
-        for guild_id in cached_ids - current.keys():
-            gateway.feed("GUILD_DELETE", {"id": str(guild_id)})
-        for guild in current.values():
-            gateway.feed("GUILD_CREATE", serializers.guild_create_payload(self._backend, guild))
+        with _dpy_internals.ready_backfill(self._state, shard_ids):
+            for shard_id, current in guilds.items():
+                gateway = self.gateways[shard_id]
+                # READY and its backfill must reach the parsers in this batch,
+                # even if a REST-driven CHANNEL_CREATE was deferred earlier.
+                gateway._flush_pending()
+                if reconnecting:
+                    current_ids = set(current)
+                    for cached in self._state.guilds:
+                        if cached.shard_id == shard_id and cached.id not in current_ids:
+                            gateway.feed("GUILD_DELETE", {"id": str(cached.id)})
+                gateway.feed(
+                    "READY",
+                    {
+                        "v": 10,
+                        "user": dict(serializers.user_payload(self._backend.bot_user)),
+                        "guilds": [
+                            {"id": str(guild_id), "unavailable": True}
+                            for guild_id in current
+                            if guild_id in self._backend.guilds
+                        ]
+                        if gateway.intents.guilds
+                        else [],
+                        "session_id": f"simcord-session-{shard_id}",
+                        "resume_gateway_url": "wss://simcord.invalid",
+                        "shard": [shard_id, self.shard_count],
+                        "application": {"id": str(self._backend.application_id), "flags": 0},
+                    },
+                )
+            for shard_id, current in guilds.items():
+                for guild_id in current:
+                    guild = self._backend.guilds.get(guild_id)
+                    if guild is not None:
+                        self._backend.emit(
+                            "GUILD_CREATE", serializers.guild_create_payload(self._backend, guild)
+                        )
+                self.gateways[shard_id]._flush_pending()
 
     def _reconnect(self, shard_id: int) -> None:
-        self.identify(shard_id, replay_guilds=True)
+        self._pending_reconnects.add(shard_id)
+        if self._reconnect_work is None:
+            # A connect handler can re-enter here before the READY parser has
+            # installed its tasks, including under an eager task factory.
+            self._reconnect_work = asyncio.get_running_loop().call_soon(self._start_reconnects)
+
+    def _start_reconnects(self) -> None:
+        task = asyncio.create_task(self._drain_reconnects())
+        if not task.done():
+            self._reconnect_work = task
+
+    async def _drain_reconnects(self) -> None:
+        try:
+            while self._pending_reconnects:
+                await _dpy_internals.wait_for_shard_backfill(self._state)
+                shard_ids = tuple(
+                    shard_id
+                    for shard_id in self.shard_ids
+                    if shard_id in self._pending_reconnects and self.websockets[shard_id].open
+                )
+                self._pending_reconnects.clear()
+                if shard_ids:
+                    self.identify(shard_ids, reconnecting=True)
+        finally:
+            self._reconnect_work = None
 
     def feed(self, event: str, payload: Mapping[str, Any]) -> None:
         shard_id = self._event_shard_id(event, payload)
         gateway = self.gateways.get(shard_id)
-        if gateway is not None and self.websockets[shard_id].open:
+        if (
+            gateway is not None
+            and shard_id not in self._pending_reconnects
+            and self.websockets[shard_id].open
+        ):
             gateway.feed(event, payload)
 
     def _event_shard_id(self, event: str, payload: Mapping[str, Any]) -> int:

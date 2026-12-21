@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 # Cap on virtual callbacks drained per settle turn so self-rescheduling
 # zero-delay chains cannot starve the settlement deadline check.
 _DUE_CALLBACK_BATCH = 64
+_HTTP_RETRY = "Discord HTTP retry backoff"
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +146,17 @@ def _timer_records_waking(
     return found
 
 
+def _waits_on_http_retry(self: _SettlementState, task: asyncio.Task[Any], seen: set[Any]) -> bool:
+    if task in seen:
+        return False
+    seen.add(task)
+    waiter = getattr(task, "_fut_waiter", None)
+    return waiter in self.work.http_retry_waits or any(
+        isinstance(child, asyncio.Task) and _waits_on_http_retry(self, child, seen)
+        for child in _dpy_internals.composed_tasks(task, waiter)
+    )
+
+
 def _recognized_wait(self: _SettlementState, task: asyncio.Task[Any], waiter: Any) -> bool:
     return (
         task in self.work.external_waits
@@ -153,6 +165,7 @@ def _recognized_wait(self: _SettlementState, task: asyncio.Task[Any], waiter: An
         or (waiter in self.views and not waiter.done())
         or _dpy_internals.view_expiry_task(self.bot, task, waiter, self.expiry_tasks)
         or _dpy_internals.tasks_loop_sleep(task, waiter)
+        or (bool(self.work.http_retry_waits) and _waits_on_http_retry(self, task, set()))
         or (
             (record := self.work.tasks.get(task)) is not None
             and record.generation == self.generation
@@ -251,6 +264,8 @@ def _compute_park_reason(self: _SettlementState, task: asyncio.Task[Any], deadli
     waiter = getattr(task, "_fut_waiter", None)
     if waiter is None or waiter.done():
         return None
+    if waiter in self.work.http_retry_waits:
+        return _HTTP_RETRY
     reason = self.work.external_waits.get(task)
     if reason:
         return reason
@@ -293,8 +308,7 @@ def _compute_park_reason(self: _SettlementState, task: asyncio.Task[Any], deadli
                 break
             reasons.append(reason)
         else:
-            if reasons and all(reason is not None for reason in reasons):
-                return "composed external wait"
+            return "composed external wait"
     if _sleep_waiter_beyond_deadline(self, waiter, deadline):
         return "sleep timer beyond settlement deadline"
 

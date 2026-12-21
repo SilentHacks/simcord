@@ -274,12 +274,15 @@ async def test_handles_send_failure(simcord_env):
     channel = guild.create_text_channel("general")
     alice = guild.add_member(simcord_env.create_user("alice"))
 
-    simcord_env.inject_error("POST", "/channels/*/messages", status=500, times=1)
+    simcord_env.inject_error("POST", f"/channels/{channel.id}/messages", status=500, times=5)
     await alice.send(channel, "!report")
 
-    # The bot caught the failure and didn't crash; assert your fallback behaviour.
-    assert simcord_env.errors == [] or "retry" in channel.last_message.content.lower()
+    await simcord_env.advance_time(25)  # exhaust discord.py's five attempts
+    assert simcord_env.errors == []
+    assert channel.last_message.content == "Report unavailable; try again later."
 ```
+
+Use five failures so discord.py reaches your bot's error handler. With one failure, the retry succeeds.
 
 ## A welcome listener fires on join
 

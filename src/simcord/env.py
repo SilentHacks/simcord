@@ -23,6 +23,7 @@ from ._runtime import (
     _CLOCK_SCOPE,
     _LIVE_LOOPS,
     _attach_bot,
+    _CallbackRecord,
     _current_task,
     _restore_loop,
     _Runtime,
@@ -47,7 +48,6 @@ from .types import HttpLogEntry
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from ._runtime import _CallbackRecord
     from .actors import MemberActor
     from .builders import ChannelHandle
     from .preview import Preview
@@ -93,6 +93,7 @@ class Env:
         self._runtime: _Runtime | None = None
         self._advancing = False
         self._advance_task: asyncio.Task[Any] | None = None
+        self._advance_completion: asyncio.Future[None] | None = None
         self._real_advance_task: asyncio.Task[None] | None = None
         self._real_due_target: float | None = None
         self._pre_shutdown_hooks: list[Callable[[], Any]] = []
@@ -364,50 +365,7 @@ class Env:
                         run_real,
                         context=schedule_context,
                     )
-                previous = self._real_advance_task
-                if (
-                    previous is not None
-                    and not previous.done()
-                    and (self._real_due_target is None or when > self._real_due_target)
-                ):
-                    # Repeated fallback wakes at the same horizon are not new
-                    # progress: notifying again could starve zero-delay timers.
-                    self._real_due_target = when
-                    self._work.changed()
-                if self._advancing or (
-                    previous is not None
-                    and (
-                        not previous.done() or (not previous.cancelled() and previous.exception() is not None)
-                    )
-                ):
-                    return
-
-                async def advance_real() -> None:
-                    assert self._loop is not None
-                    try:
-                        await self._advance_to(
-                            max(self._virtual_time, when), self._loop.time() + self.settle_timeout
-                        )
-                    except TimeoutError:
-                        # Retain settlement failure until a public operation receives it.
-                        raise
-                    except Exception as error:
-                        if self._operation_task is None:
-                            self._record_error(error)
-                        raise
-                    finally:
-                        self._real_due_target = None
-
-                self._real_due_target = max(self._virtual_time, when)
-                assert self._runtime is not None
-                task = self._real_advance_task = self._runtime.create_task(
-                    advance_real(), context=contextvars.Context()
-                )
-                # The waiting public operation receives the original failure via
-                # result(); otherwise the catch above records asynchronous errors.
-                task.add_done_callback(
-                    lambda finished: None if finished.cancelled() else finished.exception()
-                )
+                self._request_automatic_advance(when)
 
         assert real_call_at is not None and real_monotonic is not None
         remaining = max(when - self._virtual_time, 0.0)
@@ -428,6 +386,93 @@ class Env:
             record.real_handle = real_call_at(
                 real_monotonic() + remaining, run_real, context=schedule_context
             )
+
+    def _request_automatic_advance(self, when: float) -> asyncio.Task[None] | None:
+        previous = self._real_advance_task
+        if previous is not None:
+            if not previous.done():
+                if self._real_due_target is None or when > self._real_due_target:
+                    # Repeated wakes at the same horizon are not new progress.
+                    self._real_due_target = when
+                    self._work.changed()
+                return previous
+            if not previous.cancelled() and previous.exception() is not None:
+                return previous
+        if self._advancing:
+            return None
+
+        async def advance() -> None:
+            assert self._loop is not None
+            try:
+                await self._advance_to(max(self._virtual_time, when), self._loop.time() + self.settle_timeout)
+            except TimeoutError:
+                # Retain settlement failure until a public operation receives it.
+                raise
+            except Exception as error:
+                if self._operation_task is None:
+                    self._record_error(error)
+                raise
+            finally:
+                self._real_due_target = None
+
+        self._real_due_target = max(self._virtual_time, when)
+        assert self._runtime is not None
+        task = self._real_advance_task = self._runtime.create_task(advance(), context=contextvars.Context())
+        # A waiting operation receives the original failure via result().
+        task.add_done_callback(lambda finished: None if finished.cancelled() else finished.exception())
+        return task
+
+    async def _http_retry_delay(self, seconds: int) -> None:
+        """Park SDK retries on the Env clock, independent of the transport's generation."""
+        runtime = self._runtime
+        if runtime is None:
+            raise SetupError("HTTP retry requires a running Env")
+        loop = asyncio.get_running_loop()
+        waiter = loop.create_future()
+        when = self._virtual_time + seconds
+        record = _CallbackRecord(None, when, "Discord HTTP retry backoff")
+
+        def wake() -> None:
+            self._work.retire(record)
+            if not waiter.done():
+                waiter.set_result(None)
+
+        handle = record.handle = asyncio.TimerHandle(when, wake, (), loop)
+        self._work.register(record, waiter.set_result, ())
+        self._work.http_retry_waits.add(waiter)
+
+        def propagate_failure(task: asyncio.Task[None]) -> None:
+            if not waiter.done():
+                if task.cancelled():
+                    waiter.cancel()
+                elif (error := task.exception()) is not None:
+                    waiter.set_exception(error)
+
+        automatic = None
+        try:
+            # Login and driver calls have no test driver to progress while
+            # awaiting the request. Reuse the same clock coordinator for them.
+            if runtime.logging_in or _BOT_SCOPE.get() != (self, self._generation):
+                while not waiter.done():
+                    manual = self._advance_task
+                    if manual is None or manual is self._real_advance_task:
+                        break
+                    if self._advance_completion is None:
+                        self._advance_completion = loop.create_future()
+                    await asyncio.wait(
+                        (waiter, self._advance_completion), return_when=asyncio.FIRST_COMPLETED
+                    )
+                if not waiter.done():
+                    automatic = self._request_automatic_advance(when)
+                    assert automatic is not None
+                    automatic.add_done_callback(propagate_failure, context=contextvars.Context())
+            await waiter
+        finally:
+            if automatic is not None:
+                automatic.remove_done_callback(propagate_failure)
+            handle.cancel()
+            self._work.retire(record)
+            self._work.http_retry_waits.discard(waiter)
 
     async def shutdown(self) -> None:
         await self._run_pre_shutdown()
@@ -450,6 +495,8 @@ class Env:
             await asyncio.gather(self._real_advance_task, return_exceptions=True)
             self._real_advance_task = None
         self._real_due_target = None
+        for waiter in self._work.http_retry_waits:
+            waiter.cancel()
         while True:
             to_cancel = [task for task in self._work.tasks if task is not current and not task.done()]
             for executor_record in self._work.executors.values():
@@ -711,6 +758,9 @@ class Env:
         finally:
             self._advancing = False
             self._advance_task = None
+            if (completion := self._advance_completion) is not None:
+                self._advance_completion = None
+                completion.set_result(None)
 
     async def advance_time(self, seconds: float) -> None:
         amount = self._validate_timeout(seconds, "seconds")
@@ -1196,11 +1246,12 @@ class Env:
         message: str = "Internal Server Error (injected by test)",
         times: int | None = 1,
     ) -> None:
-        """Make matching REST calls fail, to test the bot's error handling.
+        """Inject failures into matching REST or webhook request attempts.
 
         ``path`` is an fnmatch pattern against the API path, e.g.
-        ``"/channels/*/messages"``; ``method`` may be ``"*"``. ``times=None``
-        keeps the fault active for the rest of the test.
+        ``"/channels/*/messages"``; ``method`` may be ``"*"``. Each retry
+        consumes one attempt. ``times=None`` keeps the fault active for the
+        rest of the test.
         """
         self.backend.faults.append(
             {

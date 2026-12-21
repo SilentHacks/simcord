@@ -19,12 +19,12 @@ def create_guild(ctx: RequestContext) -> Any:
     backend = ctx.backend
     body = ctx.fields("name", ignore=("icon",))
     guild = backend.create_guild(body.get("name") or "Guild", owner_id=backend.bot_user.id)
-    return dict(serializers.guild_create_payload(backend, guild))
+    return dict(serializers.guild_payload(backend, guild))
 
 
 @route("GET", "/guilds/{guild_id}")
 def get_guild(ctx: RequestContext) -> Any:
-    return dict(serializers.guild_create_payload(ctx.backend, ctx.backend.get_guild(ctx.int_arg("guild_id"))))
+    return dict(serializers.guild_payload(ctx.backend, ctx.backend.get_guild(ctx.int_arg("guild_id"))))
 
 
 @route("DELETE", "/guilds/{guild_id}")
@@ -90,7 +90,7 @@ def edit_guild(ctx: RequestContext) -> Any:
             changes=audit_changes,
             reason=ctx.reason,
         )
-    return dict(serializers.guild_create_payload(backend, guild))
+    return dict(serializers.guild_payload(backend, guild))
 
 
 @route("GET", "/guilds/{guild_id}/threads/active")

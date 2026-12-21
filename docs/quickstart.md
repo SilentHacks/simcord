@@ -134,7 +134,7 @@ Make Discord's REST API misbehave on demand to exercise your error handling:
 
 ```python
 async def test_handles_api_outage(simcord_env):
-    simcord_env.inject_error("POST", "/channels/*/messages", status=500)
+    simcord_env.inject_error("POST", "/channels/*/messages", status=503)  # REST does not retry 503
     ...   # assert your bot degrades gracefully
 ```
 

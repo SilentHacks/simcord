@@ -27,6 +27,121 @@ async def test_ready_and_cache_population():
         assert cached.me is not None  # the bot is a member of its guilds
 
 
+async def test_live_builder_and_rest_creation_dispatch_guild_join():
+    bot = discord.Client(intents=discord.Intents(guilds=True))
+    joined: list[int] = []
+    available: list[int] = []
+
+    @bot.event
+    async def on_guild_join(guild: discord.Guild) -> None:
+        joined.append(guild.id)
+
+    @bot.event
+    async def on_guild_available(guild: discord.Guild) -> None:
+        available.append(guild.id)
+
+    async with simcord.run(bot) as env:
+        built = env.create_guild("builder")
+        with pytest.warns(DeprecationWarning):
+            created = await bot.create_guild(name="REST")
+        await env.settle()
+
+        assert joined == [built.id, created.id]
+        assert available == []
+        assert not created.unavailable
+        assert bot.get_guild(created.id) is not created
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+@pytest.mark.parametrize("eager", [False, True])
+async def test_start_and_restart_dispatch_available_with_chunked_members_before_ready(sharded, eager):
+    eager_factory = getattr(asyncio, "eager_task_factory", None)
+    if eager and eager_factory is None:
+        pytest.skip("Python 3.11 has no eager task factory")
+    client = discord.AutoShardedClient if sharded else discord.Client
+    options = {"shard_count": 2} if sharded else {}
+    bot = client(intents=discord.Intents(guilds=True, members=True), guild_ready_timeout=0, **options)
+    observations: list[tuple[str, int, set[int]]] = []
+
+    @bot.event
+    async def on_guild_available(guild: discord.Guild) -> None:
+        assert guild.chunked
+        assert not guild.unavailable
+        observations.append(("available", guild.id, {member.id for member in guild.members}))
+
+    @bot.event
+    async def on_guild_join(guild: discord.Guild) -> None:
+        observations.append(("join", guild.id, set()))
+
+    @bot.event
+    async def on_ready() -> None:
+        observations.append(("ready", 0, {guild.id for guild in bot.guilds}))
+
+    env = simcord.Env(bot)
+    first = env.create_guild("first", shard_id=0)
+    second = env.create_guild("second", shard_id=int(sharded))
+    alice = first.add_member(env.create_user("alice"))
+    bob = second.add_member(env.create_user("bob"))
+    now = env.now()
+    loop = asyncio.get_running_loop()
+    original = loop.get_task_factory()
+    if eager:
+        loop.set_task_factory(eager_factory)
+    try:
+        await env.start()
+        for restart in (False, True):
+            if restart:
+                observations.clear()
+                await env.restart_bot()
+
+            assert [event for event, *_ in observations] == ["available", "available", "ready"]
+            members = {guild_id: members for _, guild_id, members in observations[:2]}
+            assert alice.id in members[first.id]
+            assert bob.id in members[second.id]
+            assert observations[-1] == ("ready", 0, {first.id, second.id})
+            assert env.now() == now
+    finally:
+        loop.set_task_factory(original)
+        await env.shutdown()
+
+
+async def test_preseeded_guilds_do_not_populate_cache_without_guilds_intent():
+    bot = discord.Client(intents=discord.Intents.none())
+    env = simcord.Env(bot)
+    guild = env.create_guild()
+    await env.start()
+    try:
+        assert bot.is_ready()
+        assert bot.get_guild(guild.id) is None
+    finally:
+        await env.shutdown()
+
+
+async def test_eager_connect_handler_can_leave_guild_before_backfill():
+    eager_factory = getattr(asyncio, "eager_task_factory", None)
+    if eager_factory is None:
+        pytest.skip("Python 3.11 has no eager task factory")
+    bot = discord.Client(intents=discord.Intents(guilds=True))
+    env = simcord.Env(bot)
+    guild = env.create_guild("leave on connect")
+    guild.create_text_channel("general")
+
+    @bot.event
+    async def on_connect() -> None:
+        await (await bot.fetch_guild(guild.id)).leave()
+
+    loop = asyncio.get_running_loop()
+    original = loop.get_task_factory()
+    loop.set_task_factory(eager_factory)
+    try:
+        await env.start()
+        assert bot.get_guild(guild.id) is None
+        assert bot.is_ready()
+    finally:
+        loop.set_task_factory(original)
+        await env.shutdown()
+
+
 async def test_persistent_view_survives_restart(env, channel, alice):
     result = await alice.slash(channel, "panel")
     panel = result.response.message
@@ -49,10 +164,29 @@ async def test_restart_preserves_world(env, channel, alice):
     assert channel.history()[-1].content == "before restart"
 
 
+async def test_bot_retries_requests_from_an_sdk_handle_kept_across_restart(env, channel, alice):
+    old_channel = env.bot.get_channel(channel.id)
+    replacement = discord.Client(
+        intents=discord.Intents(guilds=True, guild_messages=True, message_content=True)
+    )
+
+    @replacement.event
+    async def on_message(message: discord.Message) -> None:
+        if message.content == "go":
+            await old_channel.send("retried")
+
+    await env.restart_bot(replacement)
+    env.inject_error("POST", f"/channels/{channel.id}/messages", status=500)
+    await alice.send(channel, "go")
+    assert channel.last_message.content == "go"
+    await env.advance_time(1)
+    assert channel.last_message.content == "retried"
+
+
 async def test_restart_preserves_errors(env, channel, alice):
     # A bug the old bot hit must not be laundered away by a restart: the
     # un-inspected error has to still be there to fail the test at teardown.
-    env.inject_error("POST", "/channels/*/messages", status=500, message="boom")
+    env.inject_error("POST", "/channels/*/messages", status=503, message="boom")
     await alice.send(channel, "!ping")  # the reply fails and is captured
     assert env.errors
 

@@ -146,7 +146,7 @@ async def test_token_owned_webhook_roots_do_not_authorize_nested_or_unowned_mess
         channel, alice = _world(env)
         target = _rich(env, channel, alice.id)
         hook = env.backend.create_webhook(channel.id, "hook", env.backend.bot_user.id)
-        adapter = FakeWebhookAdapter(env.backend, message_content_access=False)
+        adapter = FakeWebhookAdapter(env.backend, env._http_retry_delay, message_content_access=False)
         hook_path = f"/webhooks/{hook.id}/{hook.token}"
 
         async def token_request(method, path, **kwargs):

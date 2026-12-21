@@ -12,7 +12,8 @@ import inspect
 import sys
 import threading
 import time as _time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
 from types import ModuleType
 from typing import Any
 
@@ -24,7 +25,7 @@ from discord.ext import tasks as _ext_tasks
 from discord.gateway import DiscordWebSocket
 from discord.http import HTTPClient
 from discord.interactions import _InteractionMessageState
-from discord.state import ChunkRequest, ConnectionState
+from discord.state import AutoShardedConnectionState, ChunkRequest, ConnectionState
 from discord.ui import view as _view
 from discord.webhook.async_ import AsyncWebhookAdapter, _WebhookState, async_context
 
@@ -167,6 +168,14 @@ def verify() -> None:
     run_event_code = getattr(discord.Client._run_event, "__code__", None)
     if run_event_code is None or "coro" not in run_event_code.co_varnames:  # pragma: no cover
         problems.append("discord.Client._run_event no longer exposes its handler coroutine")
+    for cls, delay, queue in (
+        (ConnectionState, "_delay_ready", "_ready_state"),
+        (AutoShardedConnectionState, "_delay_shard_ready", "_ready_states"),
+    ):
+        for method in (delay, "parse_ready"):
+            code = getattr(getattr(cls, method, None), "__code__", None)
+            if code is None or queue not in code.co_names:  # pragma: no cover - SDK drift
+                problems.append(f"{cls.__name__}.{method} no longer uses {queue}")
     client_probe = discord.Client(intents=discord.Intents.none())
     if not hasattr(client_probe, "_listeners"):  # pragma: no cover
         problems.append("discord.Client no longer exposes _listeners")
@@ -456,6 +465,7 @@ def composed_tasks(task: asyncio.Task[Any], waiter: Any) -> list[Any]:
         getattr(asyncio.TaskGroup.__aexit__, "__code__", None),
         getattr(getattr(asyncio.TaskGroup, "_aexit", None), "__code__", None),
     }
+    wait_for_code = getattr(asyncio.wait_for, "__code__", None)
     coroutine: Any = task.get_coro()
     seen: set[int] = set()
     while coroutine is not None and id(coroutine) not in seen:
@@ -467,6 +477,11 @@ def composed_tasks(task: asyncio.Task[Any], waiter: Any) -> list[Any]:
         elif frame is not None and code in group_codes:
             group = frame.f_locals.get("self")
             found.extend(child for child in getattr(group, "_tasks", ()) if isinstance(child, asyncio.Task))
+        elif frame is not None and code is wait_for_code and frame.f_locals.get("waiter") is waiter:
+            # CPython 3.11's wait_for waits on a relay Future, not its child task.
+            child = frame.f_locals.get("fut")
+            if isinstance(child, asyncio.Future):
+                found.append(child)
         coroutine = getattr(coroutine, "cr_await", None)
     return list(dict.fromkeys(found))
 
@@ -660,9 +675,63 @@ def clear_shards(client: discord.AutoShardedClient) -> None:
     _shards(client).clear()
 
 
-def set_guild_ready_timeout(client: discord.Client, timeout: float) -> None:
-    """No guilds arrive before our READY; don't wait for stragglers."""
-    get_state(client).guild_ready_timeout = timeout
+async def wait_for_shard_backfill(state: Any) -> None:
+    """Finish the current SDK drain before a new READY can cancel its aggregate."""
+    pending = [
+        task
+        for task in (*state._ready_tasks.values(), state._ready_task)
+        if task is not None and not task.done()
+    ]
+    if pending:
+        await asyncio.wait(pending)
+
+
+@contextmanager
+def ready_backfill(state: Any, shard_ids: tuple[int, ...]) -> Iterator[None]:
+    """Let discord.py drain the batch without waiting for more gateway packets."""
+    sharded = isinstance(state, AutoShardedConnectionState)
+    name = "_delay_shard_ready" if sharded else "_delay_ready"
+    original = getattr(state, name)
+    prior = vars(state).get(name)
+    backfilled = asyncio.Event()
+
+    if sharded:
+        for shard_id in shard_ids:
+            # The prior batch has drained. Do not let a completed task for a
+            # shard we are about to replace count toward the new aggregate.
+            if state._ready_tasks.pop(shard_id, None) is not None:
+                state.clear_chunk_requests(shard_id)
+
+    def drain(*shard: int) -> Any:
+        queue = state._ready_states[shard[0]] if sharded else state._ready_state
+
+        def get() -> asyncio.Future[discord.Guild]:
+            # wait_for accepts a completed Future even with timeout=0 on Python 3.11+.
+            # The SDK's timeout stays untouched.
+            item = asyncio.get_running_loop().create_future()
+            try:
+                item.set_result(queue.get_nowait())
+            except asyncio.QueueEmpty:
+                item.set_exception(TimeoutError())
+            return item
+
+        async def run() -> None:
+            # An eager task factory may start the consumer from inside parse_ready.
+            await backfilled.wait()
+            queue.get = get
+            await original(*shard)
+
+        return run()
+
+    setattr(state, name, drain)
+    try:
+        yield
+    finally:
+        if prior is None:
+            delattr(state, name)
+        else:
+            setattr(state, name, prior)
+        backfilled.set()
 
 
 def set_webhook_adapter(adapter: Any) -> Any:
