@@ -125,8 +125,7 @@ def test_channel_retirement_clears_mixed_membership_and_pending_deadlines(remove
         expected_events = ["GUILD_DELETE"]
     else:
         backend.delete_channel(channel.id)
-        backend.delete_channel(thread.id)
-        expected_events = ["CHANNEL_DELETE", "THREAD_DELETE"]
+        expected_events = ["CHANNEL_DELETE"]
     assert events == expected_events
     for channel_id in (channel.id, thread.id):
         assert channel_id not in backend.messages
@@ -145,6 +144,8 @@ def test_channel_retirement_clears_mixed_membership_and_pending_deadlines(remove
     assert backend.next_poll_deadline() is None
     with pytest.raises(BackendError):
         backend.delete_channel(channel.id)
+    with pytest.raises(BackendError):
+        backend.delete_channel(thread.id)
 
 
 def test_emit_detaches_canonical_and_history_but_shares_ordered_live_envelope():

@@ -47,6 +47,9 @@ def assert_no_dangling_ids(backend: Backend) -> None:
     - Historical ``Message`` metadata (``author_id``, ``webhook_id``, mentions,
       ``reference``/``reply_author_id``/``snapshots``/``system_metadata``, reaction/poll
       voter user IDs, sticker snapshots): messages preserve historical links.
+    - ``ScheduledEvent.user_ids``: Discord's ``Get Guild Scheduled Event Users`` docs
+      specify ``member`` is included "if it exists", so departed users' subscriber IDs
+      remain valid user references in ``backend.users``.
     - ``Channel.overwrites`` of type ``MEMBER``: keyed by user ID (persists in ``backend.users``).
     - ``Command`` permission entries of type ``2`` (user): keyed by user ID.
     - ``Backend.interactions``: short-lived/historical interaction records.
@@ -107,9 +110,9 @@ def assert_no_dangling_ids(backend: Backend) -> None:
                         f"guild {gid}.scheduled_events[{eid}].channel_id {event.channel_id} missing"
                     )
             for sub_uid in event.user_ids:
-                if sub_uid not in guild.members:
+                if sub_uid not in backend.users:
                     errors.append(
-                        f"guild {gid}.scheduled_events[{eid}].user_ids contains non-member {sub_uid}"
+                        f"guild {gid}.scheduled_events[{eid}].user_ids contains missing user {sub_uid}"
                     )
         for uid, vs in guild.voice_states.items():
             if vs.guild_id != gid or vs.user_id != uid:
@@ -612,7 +615,6 @@ async def _check_member_removal(
 
     assert alice.id not in guild.voice_states()
     assert alice.id not in env.backend.get_channel(thread.id).thread_members
-    assert alice.id not in env.backend.get_scheduled_event(guild.id, ev.id).user_ids
     with pytest.raises(discord.HTTPException) as exc:
         await env.bot.http.get_voice_state(guild.id, alice.id)
     assert exc.value.code == 40032

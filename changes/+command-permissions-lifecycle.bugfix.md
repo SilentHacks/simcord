@@ -1,0 +1,1 @@
+Deleting, renaming, or dropping an application command during bulk sync now purges its stored per-guild permission overrides. `GuildHandle.set_command_permissions` now accepts `discord.app_commands.AllChannels` (`guild.id - 1`) and enforces Discord's 100-entry cap (`400` / `50035`).

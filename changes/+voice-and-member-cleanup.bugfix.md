@@ -1,0 +1,1 @@
+Kicking, banning, pruning, or removing a member—and deleting a voice or stage channel—now disconnects affected voice states (emitting `VOICE_STATE_UPDATE` with `channel_id=None` before `GUILD_MEMBER_REMOVE` or `CHANNEL_DELETE`).

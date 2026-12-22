@@ -29,14 +29,14 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Pins | ✅ | Current paginated endpoints; `pin_messages`, not `manage_messages`, authorizes pin/unpin |
 | Typing | ✅ | Both directions |
 | Reactions | ✅ | Add/remove/list, clear-all & clear-emoji, gateway events |
-| DM channels | ✅ | User→bot and bot→user; `UserHandle.slash()` / `.autocomplete()` exercise bot-DM commands |
+| DM channels | ✅ | User→bot and bot→user; closing a DM clears lookup so reopening succeeds; `UserHandle.slash()` / `.autocomplete()` exercise bot-DM commands |
 | Threads | ✅ | Public, private and announcement threads; create (standalone & from message), messaging within; join/leave, add/remove member, `fetch_members`, `archived_threads`, `Guild.active_threads`, `edit(archived=/locked=)` |
 | Forum posts | ✅ | `ForumChannel.create_thread` (starter message + `applied_tags`); tag config via edit |
 | Prefix commands (`ext.commands`) | ✅ | Converters, checks, cooldowns, error handlers |
 | Permissions engine | ✅ | Overwrites, hierarchy, timeouts, owner/admin |
 | Bot channel visibility | ✅ | Hidden gateway channels are obfuscated, REST guild-channel listings are filtered, and role/overwrite changes refresh visibility. Authoritative setup state and interaction wire payloads stay unredacted; unspecified neutral fields remain docs-based simulator policy. |
 | Slash commands | ✅ | Option constraints and choices, resolved data, subcommand groups; `available_commands()` lists visible leaf invocations; actors enforce command visibility with reason codes. NSFW enabling is deliberately rejected atomically; false/omitted metadata remains sync-compatible. Pre-existing NSFW commands are excluded from enumeration and Preview with a generic incomplete diagnostic, without disclosing identity; direct invocation raises `NotImplementedError`. No age-gating model. |
-| App command permissions | ✅ | Fetch one command's overrides or list all overrides for the app in a guild; seed via `guild.set_command_permissions` |
+| App command permissions | ✅ | Fetch one command's overrides or list all overrides for the app in a guild; seed via `guild.set_command_permissions` (supports `AllChannels`, 100-entry cap, and purges overrides when commands are deleted, renamed, or dropped by sync) |
 | Context menus (user & message) | ✅ | |
 | Autocomplete | ✅ | Focused options must be declared and have autocomplete enabled |
 | Interaction lifecycle | ✅ | Three-second initial deadline (`10062`), fetchable thinking originals, stable-ID completion, first-followup visibility inheritance, distinct component-update defers, `@original` ops, `40060` double-ack, `10008` deleted messages and `10015` expired continuation tokens |
@@ -57,18 +57,18 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Preview fidelity boundary | ⚠️ | Packaged, pinned licensed Noto text/script/emoji faces substitute for proprietary Discord fonts; uncovered glyphs and platform-dependent codecs may fall back. Visible keyboard focus intentionally differs. Offline assets are explicit, premium/provider service actions stay external, and arbitrary captures remain uncalibrated. Browser playback is interactive; managed capture uses deterministic `media_time`. |
 | Bot restart / persistent views | ✅ | Fresh gateway backfill dispatches `on_guild_available` before `on_ready`, with startup chunking when requested by discord.py. Persistent views reattach; entitlement state/schedules survive without automatic event replay. |
 | Members (join/leave, kick/ban/unban, nick, roles, timeout) | ✅ | Hierarchy enforced; `fetch_members` listing; `bulk_ban`, `prune_members`/`estimate_pruned_members` (roleless = inactive; `days` is recorded but does not filter); the bot's own nick (`guild.me.edit`) |
-| Roles (create/edit/delete) | ✅ | `Guild.fetch_role`; reorder via `Guild.edit_role_positions` |
-| Guilds (create/edit/delete) | ✅ | `Client.create_guild`, `Guild.edit`, `Guild.delete` (owner-only); `on_guild_join` on live creation; `GUILD_UPDATE` audit; `Guild.leave`, `Client.fetch_guilds`, `ClientUser.edit` (bot username); `Guild.vanity_invite` (settable via `guild.set_vanity_url`). Gateway backfill treats guilds as small and does not include active stage instances. |
+| Roles (create/edit/delete) | ✅ | `Guild.fetch_role`; reorder via `Guild.edit_role_positions`; delete cleans members, overwrites, emojis, AutoMod exemptions and command permissions |
+| Guilds (create/edit/delete) | ✅ | `Client.create_guild`, `Guild.edit`, `Guild.delete` (owner-only); `on_guild_join` on live creation; `GUILD_UPDATE` audit; `Guild.leave` (cleans all guild resources and pending deadlines), `Client.fetch_guilds`, `ClientUser.edit` (bot username); `Guild.vanity_invite` (settable via `guild.set_vanity_url`). Gateway backfill treats guilds as small and does not include active stage instances. |
 | Guild availability and outages | ⚠️ | Docs-based startup stubs, outage/recovery events and shard routing. Event withholding and user-action rejection are simulator policies. Actual REST responses during outages are unmodeled; requests raise `UnavailableGuildRequest` by default. Tests can inject faults or opt into normal routing with `allow_requests=True`. See [guild outages](guides/moderation-and-guild.md#guild-outages). |
-| Channels (create/edit/delete, overwrites) | ✅ | Runtime create + list; text, voice, stage, category & forum kinds; reorder/move (`Channel.move`); announcement `TextChannel.follow` |
-| Webhooks | ✅ | Create, execute (with per-message `username` override), fetch/edit/delete (by id or token), guild listing |
+| Channels (create/edit/delete, overwrites) | ✅ | Runtime create + list; text, voice, stage, category & forum kinds; reorder/move (`Channel.move`); category delete detaches children (`CHANNEL_UPDATE`); channel delete cleans threads, webhooks, invites, stages, scheduled events, voice, guild settings, AutoMod and command permissions; announcement `TextChannel.follow` |
+| Webhooks | ✅ | Create, execute (with per-message `username` override), fetch/edit/delete (by id or token), guild listing; removed when parent channel or guild is deleted |
 | Fault injection / HTTP request log | ✅ | `env.inject_error`, optionally scoped to a guild; discord.py's REST and webhook server-error retries use virtual time; `env.http_requests` records every attempt, including faulted and unknown-route requests. |
 | Audit logs | ✅ | Recorded for ban/kick/role/member/channel/event actions; `guild.audit_logs()`, filtering |
 | Polls | ✅ | Message-level poll object; `actor.vote`, expiry (route + `advance_time`), vote events |
 | Scheduled events | ✅ | CRUD + subscribe/unsubscribe; auto status transitions via `advance_time` |
-| Voice state | ✅ | State only — never audio; join/leave/move/mute, request-to-speak, `VOICE_STATE_UPDATE`; `Member.fetch_voice` (requires `connect`) |
+| Voice state | ✅ | State only — never audio; join/leave/move/mute, request-to-speak, `VOICE_STATE_UPDATE`; disconnects on member kick/ban/prune/leave and deleted voice/stage channels; `Member.fetch_voice` (requires `connect`) |
 | Stage instances | ✅ | `StageChannel.create_instance`/`fetch_instance`, `StageInstance.edit`/`delete`, gateway events |
-| Invites | ✅ | Create/list/fetch/delete, gateway events |
+| Invites | ✅ | Create/list/fetch/delete, gateway events; expire on virtual clock (`max_age`) or `max_uses`, and drop on channel/guild delete |
 | Emojis & stickers | ✅ | Guild expression CRUD, update events; application-owned emojis (`Client.create_application_emoji`, `fetch_application_emojis`) |
 | Auto-moderation | ✅ | Rule CRUD (`enabled=False` default; timeout requires `moderate_members`) + keyword & mention-spam execution on send (`message_content` gates execution text) |
 | Time control (`advance_time`) | ✅ | Shared UTC/monotonic clock, chronological resource deadlines and bot timers, SDK expiry/sleep/calendar loops in selected contexts; allocation does not advance time; one live Env per loop |
@@ -90,6 +90,18 @@ fail loudly with `RouteNotImplemented` rather than guessing an undocumented Disc
 error code (monetization and guild command-permission routes retain `404` / `10002`).
 Discord documents that only administrators can set `MANAGE_ROLES` in overwrites when
 creating a channel; SimCord applies the same rule when editing one.
+Where Discord does not document secondary gateway events for parent-child clean-up
+(dropping webhooks, invites, threads, scheduled events, guild channel pointers, AutoMod
+channel references, or command-permission overrides on channel deletion; stripping role
+overwrites, emoji role lists, AutoMod exemptions, or command permissions on role deletion;
+dropping thread membership on member removal; expiring
+invites by `max_age` or `max_uses`; or clearing a stage instance's `scheduled_event_id`
+when the event is deleted), SimCord policy removes the dependent state silently without
+emitting extra undocumented events (`CHANNEL_DELETE` already lets discord.py evict child
+threads and voice/stage scheduled events; category deletion emits `CHANNEL_UPDATE` per
+child, stage channels emit `STAGE_INSTANCE_DELETE`, and voice disconnects emit
+`VOICE_STATE_UPDATE` before the parent removal event). Expired invites fail fetch with
+`404` / `10006` (`Unknown Invite`).
 
 <!-- inputs:begin (generated — do not edit by hand) -->
 

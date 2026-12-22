@@ -188,14 +188,12 @@ class GuildMixin(BackendBase):
             cast("Backend", self).set_voice_state(guild_id, user_id, None)
         del guild.members[user_id]
         self.project_permissions(guild_id)
-        # Leaving the guild leaves every thread and scheduled event subscription
-        # in it, so counts and listings stay consistent after kick/ban/prune/leave.
+        # Leaving the guild leaves every thread in it, so thread member_count and
+        # the thread-member listings stay correct after kick/ban/prune/leave.
         for thread_id in guild.thread_ids:
             thread = self.channels.get(thread_id)
             if thread is not None:
                 thread.thread_members.pop(user_id, None)
-        for event in guild.scheduled_events.values():
-            event.user_ids.discard(user_id)
         self.emit(
             "GUILD_MEMBER_REMOVE",
             {"guild_id": str(guild_id), "user": serializers.user_payload(self.get_user(user_id))},
