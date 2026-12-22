@@ -9,6 +9,7 @@ from .._inputs import boolean, int_choice, nullable, snowflake, text
 from ..router import RequestContext, route
 
 _STAGE_PRIVACY = int_choice(1, 2)
+_STAGE_MOD_PERMS = ("manage_channels", "mute_members", "move_members")
 
 
 @route("POST", "/stage-instances")
@@ -24,7 +25,7 @@ def create_stage_instance(ctx: RequestContext) -> Any:
         required=("channel_id", "topic"),
         ignore={"send_start_notification": boolean},
     )
-    channel = ctx.require_channel_permissions(body["channel_id"], "manage_channels")
+    channel = ctx.require_channel_permissions(body["channel_id"], *_STAGE_MOD_PERMS)
     event_id = body.get("guild_scheduled_event_id")
     if event_id is not None and channel.guild_id is not None:
         event = backend.get_scheduled_event(channel.guild_id, event_id)
@@ -41,14 +42,16 @@ def create_stage_instance(ctx: RequestContext) -> Any:
 
 @route("GET", "/stage-instances/{channel_id}")
 def get_stage_instance(ctx: RequestContext) -> Any:
-    return serializers.stage_instance_payload(ctx.backend.get_stage_instance(ctx.int_arg("channel_id")))
+    channel_id = ctx.int_arg("channel_id")
+    ctx.require_channel_permissions(channel_id)
+    return serializers.stage_instance_payload(ctx.backend.get_stage_instance(channel_id))
 
 
 @route("PATCH", "/stage-instances/{channel_id}")
 def edit_stage_instance(ctx: RequestContext) -> Any:
     backend = ctx.backend
     channel_id = ctx.int_arg("channel_id")
-    ctx.require_channel_permissions(channel_id, "manage_channels")
+    ctx.require_channel_permissions(channel_id, *_STAGE_MOD_PERMS)
     body = ctx.fields({"topic": text, "privacy_level": _STAGE_PRIVACY})
     changes: dict[str, Any] = {}
     if "topic" in body:
@@ -61,5 +64,5 @@ def edit_stage_instance(ctx: RequestContext) -> Any:
 @route("DELETE", "/stage-instances/{channel_id}")
 def delete_stage_instance(ctx: RequestContext) -> Any:
     channel_id = ctx.int_arg("channel_id")
-    ctx.require_channel_permissions(channel_id, "manage_channels")
+    ctx.require_channel_permissions(channel_id, *_STAGE_MOD_PERMS)
     ctx.backend.delete_stage_instance(channel_id)

@@ -387,8 +387,8 @@ class ChannelMixin(BackendBase):
         if channel.type != ChannelType.STAGE_VOICE:
             raise errors.cannot_execute_on_channel_type()
         if channel_id in self.stage_instances:
-            # One live instance per stage channel; real Discord 400s a second open.
-            raise errors.invalid_form_body("A stage instance already exists for this channel")
+            # One live instance per stage channel; real Discord returns 400 / 150006.
+            raise errors.BackendError(400, 150006, "The Stage is already open")
         instance = StageInstance(
             id=self.snowflake(),
             guild_id=channel.guild_id,  # type: ignore[arg-type]

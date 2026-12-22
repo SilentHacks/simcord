@@ -5,11 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 from ...backend import errors, serializers
+from ...backend.access import channel_accessible
 from ...enums import AuditLogAction
 from .._inputs import int_choice, nullable, object_value, snowflake, text, timestamp
 from ..router import RequestContext, route
 
 _VOICE_ENTITY_TYPES = (1, 2)  # STAGE_INSTANCE, VOICE
+_STAGE_MOD_PERMS = ("manage_channels", "mute_members", "move_members")
 _EVENT_CREATE_FIELDS = {
     "name": text,
     "description": nullable(text),
@@ -49,17 +51,66 @@ def _validate_entity(body: dict[str, Any]) -> None:
             raise errors.invalid_form_body("scheduled_end_time is required for external events")
 
 
+def _require_event_view(ctx: RequestContext, event: Any) -> None:
+    if event.channel_id is not None:
+        ctx.require_channel_permissions(event.channel_id)
+
+
+def _require_event_create_permissions(
+    ctx: RequestContext, guild_id: int, entity_type: int, channel_id: int | None
+) -> None:
+    if entity_type == 3:
+        ctx.require_guild_permissions(guild_id, "create_events")
+        return
+    assert channel_id is not None
+    channel = ctx.backend.get_channel(channel_id)
+    if channel.guild_id != guild_id:
+        raise errors.unknown_channel()
+    if entity_type == 1:
+        ctx.require_channel_permissions(channel_id, "create_events", *_STAGE_MOD_PERMS)
+    else:
+        ctx.require_channel_permissions(channel_id, "create_events", "connect")
+
+
+def _require_event_mutate_permissions(
+    ctx: RequestContext, guild_id: int, entity_type: int, channel_id: int | None, creator_id: int | None
+) -> None:
+    own = creator_id == ctx.backend.bot_user.id
+    if entity_type == 3:
+        if own:
+            ctx.require_guild_permissions(guild_id, "create_events", "manage_events", any_of=True)
+        else:
+            ctx.require_guild_permissions(guild_id, "manage_events")
+        return
+    assert channel_id is not None
+    channel = ctx.backend.get_channel(channel_id)
+    if channel.guild_id != guild_id:
+        raise errors.unknown_channel()
+    extra = _STAGE_MOD_PERMS if entity_type == 1 else ("connect",)
+    ctx.require_channel_permissions(channel_id, *extra)
+    if own:
+        ctx.require_channel_permissions(channel_id, "create_events", "manage_events", any_of=True)
+    else:
+        ctx.require_channel_permissions(channel_id, "manage_events")
+
+
 @route("GET", "/guilds/{guild_id}/scheduled-events")
 def list_scheduled_events(ctx: RequestContext) -> Any:
-    guild = ctx.backend.get_guild(ctx.int_arg("guild_id"))
-    return [_event_payload(ctx, e) for e in guild.scheduled_events.values()]
+    backend = ctx.backend
+    guild = backend.get_guild(ctx.int_arg("guild_id"))
+    bot_id = backend.bot_user.id
+    return [
+        _event_payload(ctx, e)
+        for e in guild.scheduled_events.values()
+        if e.channel_id is None or channel_accessible(backend, e.channel_id, bot_id)
+    ]
 
 
 @route("POST", "/guilds/{guild_id}/scheduled-events")
 def create_scheduled_event(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
-    ctx.require_guild_permissions(guild_id, "manage_events")
+    backend.get_guild(guild_id)
     # Event cover images are not stored offline.
     body = ctx.fields(
         _EVENT_CREATE_FIELDS,
@@ -71,6 +122,7 @@ def create_scheduled_event(ctx: RequestContext) -> Any:
     if "entity_metadata" in body:
         body["entity_metadata"] = _entity_metadata(ctx, body["entity_metadata"])
     _validate_entity(body)
+    _require_event_create_permissions(ctx, guild_id, body["entity_type"], body.get("channel_id"))
     event = backend.create_scheduled_event(
         guild_id,
         name=body["name"],
@@ -92,6 +144,7 @@ def create_scheduled_event(ctx: RequestContext) -> Any:
 def get_scheduled_event(ctx: RequestContext) -> Any:
     backend = ctx.backend
     event = backend.get_scheduled_event(ctx.int_arg("guild_id"), ctx.int_arg("event_id"))
+    _require_event_view(ctx, event)
     return _event_payload(ctx, event)
 
 
@@ -100,8 +153,13 @@ def edit_scheduled_event(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     event_id = ctx.int_arg("event_id")
-    ctx.require_guild_permissions(guild_id, "manage_events")
-    backend.get_scheduled_event(guild_id, event_id)
+    existing = backend.get_guild(guild_id).scheduled_events.get(event_id)
+    if existing is None:
+        ctx.require_guild_permissions(guild_id, "create_events", "manage_events", any_of=True)
+        raise errors.unknown_scheduled_event()
+    _require_event_mutate_permissions(
+        ctx, guild_id, existing.entity_type, existing.channel_id, existing.creator_id
+    )
     body = ctx.fields(_EVENT_EDIT_FIELDS)
     field_map = {
         "name": "name",
@@ -117,6 +175,10 @@ def edit_scheduled_event(ctx: RequestContext) -> Any:
         changes["channel_id"] = body["channel_id"]
     if "entity_metadata" in body:
         changes["entity_metadata"] = _entity_metadata(ctx, body["entity_metadata"])
+    new_type = changes.get("entity_type", existing.entity_type)
+    new_channel = changes.get("channel_id", existing.channel_id)
+    if new_type != existing.entity_type or new_channel != existing.channel_id:
+        _require_event_mutate_permissions(ctx, guild_id, new_type, new_channel, existing.creator_id)
     event = backend.edit_scheduled_event(guild_id, event_id, changes)
     backend.record_audit_log(
         guild_id, AuditLogAction.SCHEDULED_EVENT_UPDATE, target_id=event_id, reason=ctx.reason
@@ -129,7 +191,13 @@ def delete_scheduled_event(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     event_id = ctx.int_arg("event_id")
-    ctx.require_guild_permissions(guild_id, "manage_events")
+    existing = backend.get_guild(guild_id).scheduled_events.get(event_id)
+    if existing is None:
+        ctx.require_guild_permissions(guild_id, "create_events", "manage_events", any_of=True)
+        raise errors.unknown_scheduled_event()
+    _require_event_mutate_permissions(
+        ctx, guild_id, existing.entity_type, existing.channel_id, existing.creator_id
+    )
     backend.delete_scheduled_event(guild_id, event_id)
     backend.record_audit_log(
         guild_id, AuditLogAction.SCHEDULED_EVENT_DELETE, target_id=event_id, reason=ctx.reason
@@ -141,6 +209,7 @@ def get_scheduled_event_users(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     event = backend.get_scheduled_event(guild_id, ctx.int_arg("event_id"))
+    _require_event_view(ctx, event)
     guild = backend.get_guild(guild_id)
     before = ctx.query.get("before")
     after = ctx.query.get("after", 0)

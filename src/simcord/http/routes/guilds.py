@@ -510,7 +510,7 @@ def get_ban(ctx: RequestContext) -> Any:
     return _ban_payload(ctx, user_id, guild.bans[user_id])
 
 
-def _edit_voice_state(ctx: RequestContext, guild_id: int, user_id: int) -> None:
+def _edit_voice_state(ctx: RequestContext, guild_id: int, user_id: int, *, self_update: bool) -> None:
     backend = ctx.backend
     body = ctx.fields(
         {
@@ -520,13 +520,31 @@ def _edit_voice_state(ctx: RequestContext, guild_id: int, user_id: int) -> None:
         }
     )
     state = backend.get_guild(guild_id).voice_states.get(user_id)
-    if state is None:
+    if state is None or state.channel_id is None:
+        if not self_update:
+            ctx.require_guild_permissions(guild_id, "mute_members")
         raise errors.target_not_connected_to_voice()
+    channel = backend.get_channel(state.channel_id)
+    if channel.type != ChannelType.STAGE_VOICE:
+        raise errors.cannot_execute_on_channel_type()
     if "channel_id" in body and body["channel_id"] != state.channel_id:
         raise errors.invalid_form_body("channel_id must match the user's connected channel")
+    if self_update:
+        if body.get("suppress") is False:
+            ctx.require_channel_permissions(channel.id, "mute_members")
+        if body.get("request_to_speak_timestamp") is not None:
+            ctx.require_channel_permissions(channel.id, "request_to_speak")
+    else:
+        ctx.require_channel_permissions(channel.id, "mute_members")
     flags: dict[str, Any] = {}
     if "suppress" in body:
-        flags["suppress"] = bool(body["suppress"])
+        suppress = bool(body["suppress"])
+        flags["suppress"] = suppress
+        if not self_update:
+            if suppress:
+                flags["request_to_speak_timestamp"] = None
+            elif not backend.get_user(user_id).bot:
+                flags["request_to_speak_timestamp"] = backend.now_iso()
     if "request_to_speak_timestamp" in body:
         flags["request_to_speak_timestamp"] = body["request_to_speak_timestamp"]
     backend.set_voice_state(guild_id, user_id, state.channel_id, **flags)
@@ -535,32 +553,32 @@ def _edit_voice_state(ctx: RequestContext, guild_id: int, user_id: int) -> None:
 @route("PATCH", "/guilds/{guild_id}/voice-states/@me")
 def edit_my_voice_state(ctx: RequestContext) -> Any:
     # The bot's own stage voice state (request-to-speak / un-suppress).
-    _edit_voice_state(ctx, ctx.int_arg("guild_id"), ctx.backend.bot_user.id)
+    _edit_voice_state(ctx, ctx.int_arg("guild_id"), ctx.backend.bot_user.id, self_update=True)
 
 
 @route("PATCH", "/guilds/{guild_id}/voice-states/{user_id}")
 def edit_voice_state(ctx: RequestContext) -> Any:
-    # Inviting another member to speak / suppressing them needs mute_members.
-    guild_id = ctx.int_arg("guild_id")
-    ctx.require_guild_permissions(guild_id, "mute_members")
-    _edit_voice_state(ctx, guild_id, ctx.int_arg("user_id"))
+    # Inviting another member to speak / suppressing them needs mute_members on the stage channel.
+    _edit_voice_state(ctx, ctx.int_arg("guild_id"), ctx.int_arg("user_id"), self_update=False)
 
 
-def _voice_state(ctx: RequestContext, guild_id: int, user_id: int) -> Any:
+def _voice_state(ctx: RequestContext, guild_id: int, user_id: int, *, require_connect: bool) -> Any:
     state = ctx.backend.get_guild(guild_id).voice_states.get(user_id)
     if state is None:
         raise errors.target_not_connected_to_voice()
+    if require_connect and state.channel_id is not None:
+        ctx.require_channel_permissions(state.channel_id, "connect")
     return serializers.voice_state_payload(ctx.backend, state)
 
 
 @route("GET", "/guilds/{guild_id}/voice-states/@me")
 def get_my_voice_state(ctx: RequestContext) -> Any:
-    return _voice_state(ctx, ctx.int_arg("guild_id"), ctx.backend.bot_user.id)
+    return _voice_state(ctx, ctx.int_arg("guild_id"), ctx.backend.bot_user.id, require_connect=False)
 
 
 @route("GET", "/guilds/{guild_id}/voice-states/{user_id}")
 def get_voice_state(ctx: RequestContext) -> Any:
-    return _voice_state(ctx, ctx.int_arg("guild_id"), ctx.int_arg("user_id"))
+    return _voice_state(ctx, ctx.int_arg("guild_id"), ctx.int_arg("user_id"), require_connect=True)
 
 
 @route("GET", "/guilds/{guild_id}/vanity-url")

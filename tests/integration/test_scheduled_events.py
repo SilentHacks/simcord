@@ -24,9 +24,10 @@ async def test_create_external_event(env, channel):
     assert [e.name for e in fetched] == ["Community Meetup"]
 
 
-async def test_create_event_requires_manage_events(env, channel):
+async def test_create_event_requires_create_events(env, channel):
+    """Creating an external event requires CREATE_EVENTS (guild-scheduled-event.mdx 495-497)."""
     guild = env.bot.get_guild(env.guild.id)
-    mask = ~discord.Permissions(manage_events=True).value
+    mask = ~discord.Permissions(create_events=True).value
     for role in env.backend.get_guild(env.guild.id).roles.values():
         role.permissions &= mask
     with pytest.raises(discord.Forbidden):
@@ -107,3 +108,117 @@ async def test_event_auto_completes_after_end(env):
     await env.advance_time(300)
 
     assert env.backend.get_guild(env.guild.id).scheduled_events[event.id].status == 3
+
+
+def _set_bot_perms(env, **bits: bool) -> None:
+    guild = env.backend.get_guild(env.guild.id)
+    for role in guild.roles.values():
+        role.permissions = 0
+    role_ids = guild.members[env.bot.user.id].role_ids
+    guild.roles[role_ids[0]].permissions = discord.Permissions(**bits).value
+
+
+async def test_scheduled_event_create_list_fetch_edit_delete_permissions(env):
+    """S23: create_events vs manage_events, own vs others' events, and hidden channel filtering."""
+    guild = env.bot.get_guild(env.guild.id)
+    alice = env.guild.add_member(env.create_user("alice"))
+    visible_vc = env.guild.create_voice_channel("Public Voice")
+    hidden_vc = env.guild.create_voice_channel("Hidden Voice")
+    stage = env.guild.create_stage_channel("Stage")
+    await env.settle()
+
+    # Hide hidden_vc from the bot.
+    await env.bot.get_channel(hidden_vc.id).set_permissions(guild.me, view_channel=False)
+    hidden_event = env.guild.create_scheduled_event(
+        "Private", channel=hidden_vc, start_time=START.isoformat()
+    )
+    visible_event = env.guild.create_scheduled_event("Open", channel=visible_vc, start_time=START.isoformat())
+    other_ext = env.backend.create_scheduled_event(
+        env.guild.id,
+        name="Alice Event",
+        entity_type=3,
+        scheduled_start_time=START.isoformat(),
+        scheduled_end_time=END.isoformat(),
+        creator_id=alice.id,
+        entity_metadata={"location": "Hall"},
+    )
+
+    # List filters out hidden-channel events while keeping visible and external events.
+    listed_ids = {e.id for e in await guild.fetch_scheduled_events()}
+    assert listed_ids == {visible_event.id, other_ext.id}
+    with pytest.raises(discord.Forbidden) as exc:
+        await guild.fetch_scheduled_event(hidden_event.id)
+    assert exc.value.code == 50001
+
+    # Create Events alone can create, edit, and delete the bot's own external event,
+    # but cannot edit or delete someone else's event.
+    _set_bot_perms(env, create_events=True)
+    own = await guild.create_scheduled_event(
+        name="Own",
+        start_time=START,
+        end_time=END,
+        entity_type=discord.EntityType.external,
+        location="Somewhere",
+    )
+    await own.edit(name="Own Renamed")
+    with pytest.raises(discord.Forbidden):
+        await (await guild.fetch_scheduled_event(other_ext.id)).edit(name="Blocked")
+    with pytest.raises(discord.Forbidden):
+        await (await guild.fetch_scheduled_event(other_ext.id)).delete()
+    await own.delete()
+
+    # Manage Events alone cannot create, but can edit/delete another user's external event.
+    _set_bot_perms(env, manage_events=True)
+    with pytest.raises(discord.Forbidden):
+        await guild.create_scheduled_event(
+            name="Blocked",
+            start_time=START,
+            end_time=END,
+            entity_type=discord.EntityType.external,
+            location="Somewhere",
+        )
+    await (await guild.fetch_scheduled_event(other_ext.id)).edit(name="Moderated")
+    await (await guild.fetch_scheduled_event(other_ext.id)).delete()
+
+    # Voice event creation requires create_events + view_channel + connect.
+    _set_bot_perms(env, create_events=True, view_channel=True)
+    with pytest.raises(discord.Forbidden):
+        await guild.create_scheduled_event(
+            name="No Connect",
+            start_time=START,
+            entity_type=discord.EntityType.voice,
+            channel=guild.get_channel(visible_vc.id),
+        )
+    _set_bot_perms(env, create_events=True, view_channel=True, connect=True)
+    vc_ev = await guild.create_scheduled_event(
+        name="With Connect",
+        start_time=START,
+        entity_type=discord.EntityType.voice,
+        channel=guild.get_channel(visible_vc.id),
+    )
+    await vc_ev.delete()
+
+    # Stage event creation requires create_events + stage moderator permissions.
+    _set_bot_perms(env, create_events=True, view_channel=True, manage_channels=True, move_members=True)
+    with pytest.raises(discord.Forbidden):
+        await guild.create_scheduled_event(
+            name="No Mute",
+            start_time=START,
+            entity_type=discord.EntityType.stage_instance,
+            channel=guild.get_channel(stage.id),
+        )
+    _set_bot_perms(
+        env,
+        create_events=True,
+        view_channel=True,
+        manage_channels=True,
+        mute_members=True,
+        move_members=True,
+    )
+    st_ev = await guild.create_scheduled_event(
+        name="Stage Event",
+        start_time=START,
+        entity_type=discord.EntityType.stage_instance,
+        channel=guild.get_channel(stage.id),
+    )
+    await st_ev.delete()

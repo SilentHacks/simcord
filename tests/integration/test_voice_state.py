@@ -148,3 +148,40 @@ async def test_edit_others_voice_state_requires_mute_members(env, alice):
     with pytest.raises(discord.Forbidden) as exc:
         await guild.get_member(alice.id).edit(suppress=False)
     assert exc.value.code == 50013
+
+
+async def test_fetch_other_voice_state_requires_connect_and_stage_suppress_requires_stage_channel(env, alice):
+    """S50 & S51: fetching another member's voice state requires CONNECT; suppress edits require a stage channel."""
+    from discord.http import Route
+
+    voice = env.guild.create_voice_channel("Voice")
+    await env.settle()
+    await alice.join_voice(voice)
+
+    # S51: cannot apply stage suppression to a user in an ordinary voice channel.
+    with pytest.raises(discord.HTTPException) as exc:
+        await env.bot.http.request(
+            Route(
+                "PATCH", "/guilds/{guild_id}/voice-states/{user_id}", guild_id=env.guild.id, user_id=alice.id
+            ),
+            json={"channel_id": str(voice.id), "suppress": True},
+        )
+    assert exc.value.code == 50024
+
+    # S50: fetching another member's voice state requires connect on their voice channel.
+    fetched = await env.bot.http.get_voice_state(env.guild.id, alice.id)
+    assert fetched["channel_id"] == str(voice.id)
+
+    mask = ~discord.Permissions(connect=True).value
+    for role in env.backend.get_guild(env.guild.id).roles.values():
+        role.permissions &= mask
+    with pytest.raises(discord.Forbidden) as exc:
+        await env.bot.http.get_voice_state(env.guild.id, alice.id)
+    assert exc.value.code == 50013
+
+    # Self voice state (@me) stays readable without connect.
+    env.backend.set_voice_state(env.guild.id, env.bot.user.id, voice.id)
+    own = await env.bot.http.request(
+        Route("GET", "/guilds/{guild_id}/voice-states/@me", guild_id=env.guild.id)
+    )
+    assert own["channel_id"] == str(voice.id)

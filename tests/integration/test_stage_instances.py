@@ -37,7 +37,7 @@ async def test_duplicate_stage_instance_rejected(env):
 
     with pytest.raises(discord.HTTPException) as exc:
         await cached.create_instance(topic="second")
-    assert exc.value.code == 50035
+    assert exc.value.code == 150006
 
 
 async def test_deleting_stage_channel_closes_instance(env):
@@ -84,3 +84,27 @@ async def test_stage_instance_links_matching_scheduled_event_and_rejects_mismatc
     )
     assert created["guild_scheduled_event_id"] == str(matching.id)
     assert (await cached.fetch_instance()).topic == "Linked"
+
+
+@pytest.mark.parametrize("missing", ["manage_channels", "mute_members", "move_members"])
+async def test_stage_moderator_permissions_enforced_individually(env, missing):
+    """S52: stage create/edit/delete require all three stage moderator permissions."""
+    stage = env.guild.create_stage_channel("Town Hall")
+    await env.settle()
+    cached = env.bot.get_channel(stage.id)
+    mask = ~getattr(discord.Permissions, missing).flag
+    for role in env.backend.get_guild(env.guild.id).roles.values():
+        role.permissions &= mask
+
+    with pytest.raises(discord.Forbidden) as exc:
+        await cached.create_instance(topic="Blocked")
+    assert exc.value.code == 50013
+
+    env.backend.create_stage_instance(stage.id, "Seeded")
+    instance = await cached.fetch_instance()
+    with pytest.raises(discord.Forbidden) as exc:
+        await instance.edit(topic="Blocked Edit")
+    assert exc.value.code == 50013
+    with pytest.raises(discord.Forbidden) as exc:
+        await instance.delete()
+    assert exc.value.code == 50013

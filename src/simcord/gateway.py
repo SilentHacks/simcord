@@ -305,6 +305,13 @@ class FakeGateway:
             if event == "THREAD_DELETE":
                 return channel_id in self._visible_threads.get(int(guild_id), set())
             return self._visible(channel_id)
+        if event in {"GUILD_SCHEDULED_EVENT_USER_ADD", "GUILD_SCHEDULED_EVENT_USER_REMOVE"}:
+            event_id_raw = payload.get("guild_scheduled_event_id")
+            if event_id_raw is not None:
+                guild = self._backend.guilds.get(int(guild_id))
+                sched = guild.scheduled_events.get(int(event_id_raw)) if guild is not None else None
+                if sched is not None and sched.channel_id is not None:
+                    return self._visible(sched.channel_id)
         channel_id = payload.get("channel_id")
         return channel_id is None or self._visible(int(channel_id))
 
