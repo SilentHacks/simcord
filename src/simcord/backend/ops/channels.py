@@ -67,6 +67,13 @@ class ChannelMixin(BackendBase):
         # STAGE_INSTANCE_DELETE) so it does not outlive its channel.
         if channel_id in self.stage_instances:
             self.delete_stage_instance(channel_id)
+        # Disconnect any voice occupants before removing the channel so
+        # VOICE_STATE_UPDATE (channel_id=None) clears discord.py's cache first.
+        backend = cast("Backend", self)
+        if guild is not None:
+            for user_id, state in list(guild.voice_states.items()):
+                if state.channel_id == channel_id:
+                    backend.set_voice_state(guild.id, user_id, None)
         payload = serializers.channel_payload(self, channel)
         removed_ids = {channel_id}
         if guild is not None and not channel.is_thread:
@@ -94,7 +101,6 @@ class ChannelMixin(BackendBase):
             if webhook.channel_id in removed_ids:
                 del self.webhooks[webhook_id]
                 self.webhook_tokens.pop(webhook.token, None)
-        backend = cast("Backend", self)
         for code, invite in list(self.invites.items()):
             if invite.channel_id in removed_ids:
                 backend._drop_invite(code, emit=False)
