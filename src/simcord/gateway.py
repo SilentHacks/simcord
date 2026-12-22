@@ -30,6 +30,7 @@ from ._payload import detach
 from .backend import serializers
 from .backend.access import channel_viewable
 from .backend.errors import UnavailableGuildRequest
+from .backend.models import EPHEMERAL_FLAG
 
 if TYPE_CHECKING:
     from .backend import Backend
@@ -99,12 +100,17 @@ class FakeGateway:
             parser(payload)
 
     def _feed(self, event: str, payload: Mapping[str, Any]) -> None:
-        gate = _intents.required_intent(event, payload)
+        bot_id = self._backend.bot_user.id
+        gate = _intents.required_intent(event, payload, bot_id=bot_id)
         if gate is not None and not getattr(self.intents, gate):
             # Real Discord never sends events outside the declared intents.
             # Record the drop so a confused test can explain itself.
             self._backend.transcript.append(("DROPPED", event, f"requires the {gate} intent"))
             _log.debug("Dropping %s: bot lacks the %s intent", event, gate)
+            return
+        if (reason := _intents.missing_event_permission(self._backend, event, payload, bot_id)) is not None:
+            self._backend.transcript.append(("DROPPED", event, reason))
+            _log.debug("Dropping %s: %s", event, reason)
             return
         try:
             parser = self._state.parsers[event]
@@ -115,14 +121,20 @@ class FakeGateway:
         # backend state shared with other subscribers — and the intent
         # shaping below must not leak back into the backend either.
         mutable: dict[str, Any] = detach(dict(payload))
+        if event == "THREAD_MEMBERS_UPDATE" and not self.intents.members:
+            if not _intents.filter_thread_members_update(mutable, bot_id):
+                self._backend.transcript.append(("DROPPED", event, "requires the members intent"))
+                _log.debug("Dropping %s: other-member update requires the members intent", event)
+                return
         if not self._project(event, mutable):
             self._backend.transcript.append(("DROPPED", event, "channel not visible to bot"))
             return
-        bot_id = self._backend.bot_user.id
         if not self.intents.message_content:
             censored = False
             if event in ("MESSAGE_CREATE", "MESSAGE_UPDATE"):
                 censored = _intents.censor_message(mutable, bot_id, backend=self._backend)
+            elif event == "AUTO_MODERATION_ACTION_EXECUTION":
+                censored = _intents.censor_auto_mod_action(mutable)
             elif event == "INTERACTION_CREATE":
                 data = mutable.get("data") or {}
                 if mutable.get("type") in (3, 5) and isinstance(mutable.get("message"), dict):
@@ -227,6 +239,36 @@ class FakeGateway:
                 if v.get("channel_id") is None or self._visible(int(v["channel_id"]))
             ]
             return True
+        if event in {"MESSAGE_CREATE", "MESSAGE_UPDATE"}:
+            if int(payload.get("flags") or 0) & EPHEMERAL_FLAG:
+                author = payload.get("author")
+                if not isinstance(author, Mapping) or str(author.get("id")) != str(self._backend.bot_user.id):
+                    return False
+                payload.pop("guild_id", None)
+                payload.pop("member", None)
+                return True
+            referenced = payload.get("referenced_message")
+            if isinstance(referenced, Mapping) and int(referenced.get("flags") or 0) & EPHEMERAL_FLAG:
+                payload.pop("referenced_message", None)
+        if event == "MESSAGE_DELETE":
+            channel_id_raw = payload.get("channel_id")
+            message_id_raw = payload.get("id")
+            if channel_id_raw is not None and message_id_raw is not None:
+                stored = self._backend.messages.get(int(channel_id_raw), {}).get(int(message_id_raw))
+                if stored is not None and stored.is_ephemeral:
+                    return False
+        if event == "MESSAGE_DELETE_BULK":
+            channel_id_raw = payload.get("channel_id")
+            if channel_id_raw is not None and isinstance(payload.get("ids"), list):
+                store = self._backend.messages.get(int(channel_id_raw), {})
+                kept = [
+                    mid
+                    for mid in payload["ids"]
+                    if not ((msg := store.get(int(mid))) is not None and msg.is_ephemeral)
+                ]
+                if not kept:
+                    return False
+                payload["ids"] = kept
         guild_id = payload.get("guild_id")
         if guild_id is None:
             return True

@@ -257,3 +257,250 @@ async def test_chunk_apis_keep_their_real_client_side_guards():
         await env.settle()
         with pytest.raises(discord.ClientException):
             await env.bot.get_guild(guild.id).chunk()
+
+
+# ----------------------------------------- self-updates, threads, permissions
+
+
+def _revoke_guild_permissions(env: simcord.Env, guild_id: int, **bits: bool) -> None:
+    mask = discord.Permissions(**bits).value
+    for role in env.backend.get_guild(guild_id).roles.values():
+        role.permissions &= ~mask
+
+
+async def test_self_member_update_delivered_without_members_intent():
+    """S12: current-user GUILD_MEMBER_UPDATE arrives even without the members intent."""
+    bot = make_bot()
+    updated_ids: list[int] = []
+
+    @bot.listen("on_member_update")
+    async def capture(before, after):
+        updated_ids.append(after.id)
+
+    async with simcord.run(bot) as env:
+        guild = env.create_guild()
+        alice = guild.add_member(env.create_user("alice"))
+        cached_guild = bot.get_guild(guild.id)
+
+        await cached_guild.me.edit(nick="helper")
+        await env.settle()
+        assert not bot.intents.members
+        assert cached_guild.me.nick == "helper"
+        assert updated_ids == [bot.user.id]
+
+        # Other members' updates stay gated behind the members intent.
+        env.backend.edit_member(guild.id, alice.id, {"nick": "ali"})
+        await env.settle()
+        assert updated_ids == [bot.user.id]
+        assert "DROPPED  GUILD_MEMBER_UPDATE" in env.transcript()
+
+
+async def test_thread_members_update_filters_other_users_without_members_intent():
+    """S13: THREAD_MEMBERS_UPDATE omits other users without members, but keeps self."""
+    bot = make_bot()
+    other_joins: list[int] = []
+    self_leaves: list[int] = []
+
+    @bot.listen("on_thread_member_join")
+    async def on_join(member):
+        other_joins.append(member.id)
+
+    @bot.listen("on_thread_remove")
+    async def on_self_leave(thread):
+        self_leaves.append(thread.id)
+
+    async with simcord.run(bot) as env:
+        guild = env.create_guild()
+        channel = guild.create_text_channel("general")
+        alice = guild.add_member(env.create_user("alice"))
+        thread = await bot.get_channel(channel.id).create_thread(
+            name="discussion", type=discord.ChannelType.public_thread
+        )
+
+        await thread.add_user(discord.Object(alice.id))
+        await env.settle()
+        assert other_joins == []
+
+        await thread.leave()
+        await env.settle()
+        assert self_leaves == [thread.id]
+
+    bot_with_members = make_bot(members=True)
+    member_joins: list[int] = []
+
+    @bot_with_members.listen("on_thread_member_join")
+    async def on_join_with_intent(member):
+        member_joins.append(member.id)
+
+    async with simcord.run(bot_with_members) as env:
+        guild = env.create_guild()
+        channel = guild.create_text_channel("general")
+        alice = guild.add_member(env.create_user("alice"))
+        thread = await bot_with_members.get_channel(channel.id).create_thread(
+            name="discussion", type=discord.ChannelType.public_thread
+        )
+        await thread.add_user(discord.Object(alice.id))
+        await env.settle()
+        assert member_joins == [alice.id]
+
+
+async def test_gateway_permission_gates_for_invites_audit_bans_and_automod():
+    """S14: invite, audit, ban, and AutoMod events require their documented permissions."""
+    bot = make_bot(invites=True, moderation=True, auto_moderation=True)
+    seen: list[str] = []
+
+    @bot.listen("on_invite_create")
+    async def on_inv_create(invite):
+        seen.append("invite_create")
+
+    @bot.listen("on_invite_delete")
+    async def on_inv_delete(invite):
+        seen.append("invite_delete")
+
+    @bot.listen("on_audit_log_entry_create")
+    async def on_audit(entry):
+        seen.append("audit")
+
+    @bot.listen("on_member_ban")
+    async def on_ban(guild, user):
+        seen.append("ban")
+
+    @bot.listen("on_automod_rule_create")
+    async def on_rule(rule):
+        seen.append("automod_rule")
+
+    async with simcord.run(bot) as env:
+        guild = env.create_guild()
+        channel = guild.create_text_channel("general")
+        alice = guild.add_member(env.create_user("alice"))
+        bob = guild.add_member(env.create_user("bob"))
+        cached_guild = bot.get_guild(guild.id)
+        cached_channel = bot.get_channel(channel.id)
+
+        # Revoke view_audit_log, manage_channels, ban_members, manage_guild.
+        _revoke_guild_permissions(
+            env,
+            guild.id,
+            view_audit_log=True,
+            manage_channels=True,
+            ban_members=True,
+            manage_guild=True,
+        )
+        inv = await cached_channel.create_invite()
+        env.backend.delete_invite(inv.code)
+        await cached_guild.create_role(name="helper")
+        env.backend.apply_ban(guild.id, alice.id, None)
+        env.backend.create_auto_mod_rule(
+            guild.id,
+            bot.user.id,
+            {
+                "name": "Block",
+                "event_type": 1,
+                "trigger_type": 1,
+                "trigger_metadata": {"keyword_filter": ["bad"]},
+                "actions": [{"type": 1}],
+                "enabled": True,
+            },
+        )
+        await env.settle()
+        assert seen == []
+
+        # Grant view_audit_log alone: unlocks audit AND ban events (ban_members OR view_audit_log).
+        auditor = guild.create_role("Auditor", permissions=discord.Permissions(view_audit_log=True))
+        env.backend.edit_member(
+            guild.id,
+            bot.user.id,
+            {"role_ids": [*env.backend.get_guild(guild.id).members[bot.user.id].role_ids, auditor.id]},
+        )
+        env.backend.apply_ban(guild.id, bob.id, None)
+        await cached_guild.create_role(name="helper2")
+        await env.settle()
+        assert "ban" in seen and "audit" in seen
+        assert "invite_create" not in seen and "automod_rule" not in seen
+
+
+async def test_automod_execution_content_gated_by_message_content_intent():
+    """S20: AUTO_MODERATION_ACTION_EXECUTION strips content and matched_content without message_content."""
+    from discord.http import Route
+
+    async def run_case(*, message_content: bool) -> list[tuple[str, str | None, str | None]]:
+        bot = make_bot(message_content=message_content)
+        seen: list[tuple[str, str | None, str | None]] = []
+
+        @bot.listen("on_automod_action")
+        async def capture(execution):
+            seen.append((execution.content, execution.matched_content, execution.matched_keyword))
+
+        async with simcord.run(bot) as env:
+            guild = env.create_guild()
+            channel = guild.create_text_channel("general")
+            alice = guild.add_member(env.create_user("alice"))
+            await bot.http.request(
+                Route("POST", f"/guilds/{guild.id}/auto-moderation/rules"),
+                json={
+                    "name": "No spam",
+                    "event_type": 1,
+                    "trigger_type": 1,
+                    "trigger_metadata": {"keyword_filter": ["spam"]},
+                    "actions": [{"type": 1}],
+                    "enabled": True,
+                },
+            )
+            await alice.send(channel, "secret spam")
+            await env.settle()
+        return seen
+
+    assert await run_case(message_content=False) == [("", None, "spam")]
+    with_intent = await run_case(message_content=True)
+    assert len(with_intent) == 1
+    assert with_intent[0][0].strip() == "secret spam"
+    assert with_intent[0][1:] == ("spam", "spam")
+
+
+async def test_ephemeral_gateway_events_follow_dm_intent_and_strip_guild_context():
+    """S01 (event half): ephemeral messages require dm_messages and omit guild/member context."""
+    from types import SimpleNamespace
+
+    from simcord.gateway import FakeGateway
+
+    bot = make_bot(dm_messages=False)
+    async with simcord.run(bot) as env:
+        guild = env.create_guild()
+        channel = guild.create_text_channel("general")
+        alice = guild.add_member(env.create_user("alice"))
+
+        delivered_no_dm: list[dict] = []
+        gw_no_dm = FakeGateway(
+            env.backend,
+            SimpleNamespace(
+                intents=discord.Intents(guild_messages=True, dm_messages=False),
+                parsers={"MESSAGE_CREATE": delivered_no_dm.append},
+            ),
+        )
+        ephemeral_payload = {
+            "id": "1",
+            "channel_id": str(channel.id),
+            "guild_id": str(guild.id),
+            "member": {"roles": []},
+            "author": {"id": str(bot.user.id)},
+            "content": "private",
+            "flags": 64,
+        }
+        gw_no_dm.feed("MESSAGE_CREATE", ephemeral_payload)
+        assert delivered_no_dm == []
+
+        delivered_dm: list[dict] = []
+        gw_dm = FakeGateway(
+            env.backend,
+            SimpleNamespace(
+                intents=discord.Intents(dm_messages=True), parsers={"MESSAGE_CREATE": delivered_dm.append}
+            ),
+        )
+        gw_dm.feed("MESSAGE_CREATE", ephemeral_payload)
+        assert len(delivered_dm) == 1
+        assert "guild_id" not in delivered_dm[0] and "member" not in delivered_dm[0]
+
+        # Another user's ephemeral message never reaches this bot.
+        other_ephemeral = {**ephemeral_payload, "author": {"id": str(alice.id)}}
+        gw_dm.feed("MESSAGE_CREATE", other_ephemeral)
+        assert len(delivered_dm) == 1

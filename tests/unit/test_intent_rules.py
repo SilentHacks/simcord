@@ -20,17 +20,50 @@ def test_every_table_entry_is_a_real_intents_flag():
             assert dm_intent in valid, f"{event}: {dm_intent} is not an Intents flag"
 
 
+def test_every_event_permission_entry_is_a_real_permission():
+    valid = set(discord.Permissions.VALID_FLAGS)
+    for event, (scope, alternatives) in intents.EVENT_PERMISSIONS.items():
+        assert scope in {"guild", "channel"}, f"{event}: invalid scope {scope!r}"
+        assert alternatives, f"{event}: empty permission alternatives"
+        for name in alternatives:
+            assert name in valid, f"{event}: {name} is not a Permissions flag"
+
+
 def test_required_intent_guild_vs_dm_context():
     assert intents.required_intent("MESSAGE_CREATE", {"guild_id": "1"}) == "guild_messages"
     assert intents.required_intent("MESSAGE_CREATE", {}) == "dm_messages"
+    assert intents.required_intent("MESSAGE_CREATE", {"guild_id": "1", "flags": 64}) == "dm_messages"
     assert intents.required_intent("TYPING_START", {"guild_id": "1"}) == "guild_typing"
     assert intents.required_intent("TYPING_START", {}) == "dm_typing"
     # Guild-only events use the guild intent regardless of payload shape.
     assert intents.required_intent("GUILD_MEMBER_ADD", {"guild_id": "1"}) == "members"
+    # Current-user GUILD_MEMBER_UPDATE bypasses members; other members still require it.
+    assert intents.required_intent("GUILD_MEMBER_UPDATE", {"user": {"id": "999"}}, bot_id=999) is None
+    assert intents.required_intent("GUILD_MEMBER_UPDATE", {"user": {"id": "100"}}, bot_id=999) == "members"
     # Ungated events are always delivered.
     assert intents.required_intent("READY", {}) is None
     assert intents.required_intent("INTERACTION_CREATE", {"guild_id": "1"}) is None
     assert intents.required_intent("GUILD_MEMBERS_CHUNK", {"guild_id": "1"}) is None
+
+
+def test_filter_thread_members_update_keeps_only_self():
+    other_only = {"added_members": [{"user_id": "100"}], "removed_member_ids": ["200"]}
+    assert not intents.filter_thread_members_update(other_only, bot_id=999)
+    assert "added_members" not in other_only and "removed_member_ids" not in other_only
+
+    mixed = {
+        "added_members": [{"user_id": "100"}, {"user_id": "999"}],
+        "removed_member_ids": ["200"],
+    }
+    assert intents.filter_thread_members_update(mixed, bot_id=999)
+    assert mixed == {"added_members": [{"user_id": "999"}]}
+
+
+def test_censor_auto_mod_action_strips_content_and_keeps_keyword():
+    payload = {"content": "secret spam", "matched_keyword": "spam", "matched_content": "spam"}
+    assert intents.censor_auto_mod_action(payload)
+    assert payload == {"content": "", "matched_keyword": "spam", "matched_content": None}
+    assert not intents.censor_auto_mod_action(payload)
 
 
 def test_missing_privileged_intents():
