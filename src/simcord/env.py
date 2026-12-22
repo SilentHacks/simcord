@@ -938,6 +938,8 @@ class Env:
         self,
         name: str,
         *,
+        id: int | None = None,
+        created_at: datetime | None = None,
         bot: bool = False,
         system: bool = False,
         global_name: str | None = None,
@@ -948,6 +950,8 @@ class Env:
     ) -> UserHandle:
         """Create a virtual user.
 
+        Pass ``id`` to pin an exact snowflake or ``created_at`` (aware UTC datetime)
+        to set ``user.created_at`` for account-age checks (mutually exclusive).
         ``bot=True`` makes messages this user posts arrive with
         ``message.author.bot`` set — the way a bot/application account, or a
         webhook (see :meth:`GuildHandle.create_webhook`), appears to the bot
@@ -964,6 +968,8 @@ class Env:
             self,
             self.backend.make_user(
                 name,
+                id=id,
+                created_at=created_at,
                 bot=bot,
                 system=system,
                 global_name=global_name,
@@ -1084,6 +1090,7 @@ class Env:
         name: str = "Test Guild",
         *,
         id: int | None = None,
+        created_at: datetime | None = None,
         shard_id: int | None = None,
         owner: UserHandle | None = None,
         description: str | None = None,
@@ -1099,6 +1106,8 @@ class Env:
 
         Pass ``id`` to pin a known id — e.g. to match a bot that syncs its
         commands to a hardcoded guild id, so ``strict_sync`` can stay on.
+        Pass an aware ``created_at`` datetime to generate a snowflake encoding
+        that creation timestamp (mutually exclusive with ``id``).
         ``shard_id`` creates a snowflake owned by that shard; when both are
         provided they must agree. Pass ``owner`` to make a specific user the
         guild owner (owners bypass every permission check); by default a fresh
@@ -1149,6 +1158,7 @@ class Env:
             self.backend.create_guild(
                 name,
                 id=id,
+                created_at=created_at,
                 owner_id=owner.id if owner is not None else None,
                 shard_id=shard_id,
                 shard_count=self._shard_count,

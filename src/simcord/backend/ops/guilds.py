@@ -43,17 +43,20 @@ class GuildMixin(BackendBase):
         name: str,
         *,
         id: int | None = None,
+        created_at: datetime | None = None,
         owner_id: int | None = None,
         shard_id: int | None = None,
         shard_count: int = 1,
         **settings: Any,
     ) -> Guild:
+        if id is not None and created_at is not None:
+            raise errors.SetupError("pass id or created_at, not both")
         guild_id = (
             self.reserve_id(id)
             if id is not None
-            else self.snowflake_for_shard(shard_id, shard_count)
+            else self.snowflake_for_shard(shard_id, shard_count, at=created_at)
             if shard_id is not None
-            else self.snowflake()
+            else self.snowflake(at=created_at)
         )
         if owner_id is None:
             # A synthetic owner: the bot must never own guilds by default,

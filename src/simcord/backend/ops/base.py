@@ -129,14 +129,24 @@ class BackendBase:
                 return value
         raise errors.SetupError("snowflake sequence exhausted at the current millisecond")
 
-    def snowflake(self) -> int:
-        """Allocate at current UTC, using all 22 low bits without advancing time."""
-        milliseconds = (self.clock.now() - _DISCORD_EPOCH) // _MILLISECOND
-        return self._allocate_at(milliseconds)
+    def _timestamp_ms(self, at: datetime.datetime | None) -> int:
+        if at is None:
+            moment = self.clock.now()
+        else:
+            if not isinstance(at, datetime.datetime) or at.tzinfo is None or at.utcoffset() is None:
+                raise errors.SetupError("created_at must be a timezone-aware datetime")
+            moment = at.astimezone(datetime.UTC)
+        return (moment - _DISCORD_EPOCH) // _MILLISECOND
 
-    def snowflake_for_shard(self, shard_id: int, shard_count: int) -> int:
-        """Allocate at the latest historical millisecond belonging to this shard."""
-        milliseconds = (self.clock.now() - _DISCORD_EPOCH) // _MILLISECOND
+    def snowflake(self, *, at: datetime.datetime | None = None) -> int:
+        """Allocate at ``at`` (or current UTC), using all 22 low bits without advancing time."""
+        return self._allocate_at(self._timestamp_ms(at))
+
+    def snowflake_for_shard(
+        self, shard_id: int, shard_count: int, *, at: datetime.datetime | None = None
+    ) -> int:
+        """Allocate at the latest millisecond <= ``at`` (or current UTC) belonging to this shard."""
+        milliseconds = self._timestamp_ms(at)
         milliseconds -= (milliseconds - shard_id) % shard_count
         return self._allocate_at(milliseconds)
 
@@ -187,11 +197,21 @@ class BackendBase:
 
     # ----------------------------------------------------------------- users
 
-    def make_user(self, name: str, **fields: Any) -> User:
+    def make_user(
+        self,
+        name: str,
+        *,
+        id: int | None = None,
+        created_at: datetime.datetime | None = None,
+        **fields: Any,
+    ) -> User:
         """Create and register a user. ``fields`` are :class:`User` attributes
         (``bot``, ``system``, ``global_name``, ``discriminator``,
         ``public_flags``, ``avatar``); their defaults live on the model, not here."""
-        user = User(id=self.snowflake(), name=name, **fields)
+        if id is not None and created_at is not None:
+            raise errors.SetupError("pass id or created_at, not both")
+        user_id = self.reserve_id(id) if id is not None else self.snowflake(at=created_at)
+        user = User(id=user_id, name=name, **fields)
         self.users[user.id] = user
         return user
 

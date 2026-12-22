@@ -302,7 +302,8 @@ have to drive an edit just to arrange state:
 ```python
 guild = env.create_guild(
     "My Server",
-    owner=env.create_user("Boss"),          # owners bypass permission checks
+    owner=env.create_user("Boss", created_at=env.now() - timedelta(days=90)),
+    created_at=env.now() - timedelta(days=60),
     description="a community",
     verification_level=discord.VerificationLevel.high,
     notifications=discord.NotificationLevel.only_mentions,
@@ -311,6 +312,10 @@ guild = env.create_guild(
     afk_timeout=900,
 )
 ```
+
+Pass `created_at=` (a timezone-aware `datetime`) or `id=` (mutually exclusive) to
+`create_user()` or `create_guild()` to control `user.created_at` / `guild.created_at`
+for account-age and server-age checks without shifting `env.now()`.
 
 ## Stage request-to-speak
 
