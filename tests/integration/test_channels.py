@@ -389,3 +389,81 @@ async def test_channel_move_sync_permissions_limits_and_atomicity(env, channel):
         )
     assert exc.value.code == 50013
     assert env.backend.get_channel(a.id).parent_id is None
+
+
+async def test_category_deletion_detaches_children_and_keeps_overwrites(env):
+    """S08: deleting a category clears child parent_id, fires CHANNEL_UPDATE, and keeps overwrites."""
+    role = env.guild.create_role("Restricted")
+    cat = env.guild.create_category("parent")
+    child = env.guild.create_text_channel(
+        "child",
+        category=cat,
+        overwrites={role: discord.PermissionOverwrite(send_messages=False)},
+    )
+    sibling = env.guild.create_text_channel("sibling")
+    await env.settle()
+
+    observed: list[tuple[str, int, int | None]] = []
+
+    @env.bot.listen()
+    async def on_guild_channel_update(before, after):
+        observed.append(("update", after.id, after.category_id))
+
+    @env.bot.listen()
+    async def on_guild_channel_delete(deleted):
+        cached_child = env.bot.get_channel(child.id)
+        observed.append(("delete", deleted.id, cached_child.category_id if cached_child else -1))
+
+    await env.bot.get_channel(cat.id).delete()
+    await env.settle()
+
+    fetched = await env.bot.fetch_channel(child.id)
+    assert fetched.category_id is None
+    assert fetched.overwrites_for(env.bot.get_guild(env.guild.id).get_role(role.id)).send_messages is False
+    assert observed == [("update", child.id, None), ("delete", cat.id, None)]
+    # Unrelated sibling receives no spurious update.
+    assert env.bot.get_channel(sibling.id).category_id is None
+
+
+async def test_parent_channel_deletion_evicts_threads_and_scheduled_events(env, channel):
+    """S09: deleting a parent evicts threads and scheduled events across cache, REST, and restart."""
+    from datetime import timedelta
+
+    from discord.ext import commands
+
+    thread = await env.bot.get_channel(channel.id).create_thread(
+        name="child", type=discord.ChannelType.public_thread
+    )
+    vc = env.guild.create_voice_channel("vc")
+    event = env.guild.create_scheduled_event(
+        "chat", channel=vc, start_time=(env.now() + timedelta(hours=1)).isoformat()
+    )
+    await env.settle()
+
+    thread_deletes: list[int] = []
+    event_deletes: list[int] = []
+
+    @env.bot.listen()
+    async def on_thread_delete(t):
+        thread_deletes.append(t.id)
+
+    @env.bot.listen()
+    async def on_scheduled_event_delete(e):
+        event_deletes.append(e.id)
+
+    await env.bot.get_channel(channel.id).delete()
+    await env.bot.get_channel(vc.id).delete()
+    await env.settle()
+
+    # discord.py dispatches each delete once from CHANNEL_DELETE; no duplicates.
+    assert thread_deletes == [thread.id]
+    assert event_deletes == [event.id]
+    assert env.bot.get_channel(thread.id) is None
+    assert env.bot.get_guild(env.guild.id).get_scheduled_event(event.id) is None
+
+    fresh = commands.Bot(command_prefix="!", intents=discord.Intents.default())
+    await env.restart_bot(fresh)
+    guild = env.bot.get_guild(env.guild.id)
+    assert thread.id not in env.backend.channels
+    assert list(guild.scheduled_events) == []
+    assert list(guild.threads) == []

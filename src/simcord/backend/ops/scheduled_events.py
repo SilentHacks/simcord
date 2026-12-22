@@ -83,6 +83,9 @@ class ScheduledEventMixin(BackendBase):
         del guild.scheduled_events[event_id]
         self._event_deadlines.set((guild_id, event_id), None, ())
         self._event_order.pop(event_id, None)
+        for instance in self.stage_instances.values():
+            if instance.guild_id == guild_id and instance.scheduled_event_id == event_id:
+                instance.scheduled_event_id = None
         self.emit("GUILD_SCHEDULED_EVENT_DELETE", serializers.scheduled_event_payload(self, event))
 
     def next_scheduled_event_deadline(self) -> datetime.datetime | None:

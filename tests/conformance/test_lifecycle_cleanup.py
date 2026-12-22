@@ -372,7 +372,7 @@ async def _row_channel_deleted_threads(env: simcord.Env) -> None:
     await env.advance_time(60)
     await env.restart_bot(_make_bot())
     assert env.bot.get_channel(thread.id) is None
-    assert env.bot.get_guild(guild.id).threads == []
+    assert list(env.bot.get_guild(guild.id).threads) == []
 
 
 async def _row_channel_deleted_webhooks(env: simcord.Env) -> None:
@@ -543,11 +543,11 @@ async def _row_channel_deleted_guild_settings_and_automod(env: simcord.Env) -> N
     await env.bot.get_channel(afk_ch.id).delete()
     await env.settle()
 
-    fetched_guild = await env.bot.fetch_guild(guild.id)
-    assert fetched_guild.system_channel_id is None
-    assert fetched_guild.afk_channel_id is None
-    assert fetched_guild.rules_channel_id is None
-    assert fetched_guild.public_updates_channel_id is None
+    raw_guild = await _api(env.bot, "GET", f"/guilds/{guild.id}")
+    assert raw_guild["system_channel_id"] is None
+    assert raw_guild["afk_channel_id"] is None
+    assert raw_guild["rules_channel_id"] is None
+    assert raw_guild["public_updates_channel_id"] is None
 
     fetched_rule = await _api(env.bot, "GET", f"/guilds/{guild.id}/auto-moderation/rules/{rule['id']}")
     assert fetched_rule["exempt_channels"] == []
@@ -558,7 +558,8 @@ async def _row_channel_deleted_guild_settings_and_automod(env: simcord.Env) -> N
 
     await env.restart_bot(_make_bot())
     g = env.bot.get_guild(guild.id)
-    assert g.system_channel_id is None and g.afk_channel_id is None
+    assert g.system_channel is None and g.afk_channel is None
+    assert g.rules_channel is None and g.public_updates_channel is None
 
 
 async def _row_thread_deleted(env: simcord.Env) -> None:
@@ -920,14 +921,8 @@ async def _row_scheduled_event_deleted_clears_stage_link(env: simcord.Env) -> No
 _XF = lambda reason: pytest.mark.xfail(strict=True, reason=reason)  # noqa: E731
 
 LIFECYCLE_ROWS = [
-    pytest.param(
-        "category_deleted", _row_category_deleted, marks=_XF("Step 3 group 2: channels & categories")
-    ),
-    pytest.param(
-        "channel_deleted_threads",
-        _row_channel_deleted_threads,
-        marks=_XF("Step 3 group 2: channels & categories"),
-    ),
+    pytest.param("category_deleted", _row_category_deleted),
+    pytest.param("channel_deleted_threads", _row_channel_deleted_threads),
     pytest.param(
         "channel_deleted_webhooks",
         _row_channel_deleted_webhooks,
@@ -939,11 +934,7 @@ LIFECYCLE_ROWS = [
         marks=_XF("Step 3 group 3: webhooks & invites"),
     ),
     pytest.param("channel_deleted_stage_instance", _row_channel_deleted_stage_instance),
-    pytest.param(
-        "channel_deleted_scheduled_events",
-        _row_channel_deleted_scheduled_events,
-        marks=_XF("Step 3 group 2: channels & categories"),
-    ),
+    pytest.param("channel_deleted_scheduled_events", _row_channel_deleted_scheduled_events),
     pytest.param(
         "channel_deleted_voice_occupants",
         _row_channel_deleted_voice_occupants,
@@ -951,9 +942,7 @@ LIFECYCLE_ROWS = [
     ),
     pytest.param("channel_deleted_messages_and_polls", _row_channel_deleted_messages_and_polls),
     pytest.param(
-        "channel_deleted_guild_settings_and_automod",
-        _row_channel_deleted_guild_settings_and_automod,
-        marks=_XF("Step 3 group 2: channels & categories"),
+        "channel_deleted_guild_settings_and_automod", _row_channel_deleted_guild_settings_and_automod
     ),
     pytest.param("thread_deleted", _row_thread_deleted),
     pytest.param("member_kicked", _row_member_kicked, marks=_XF("Step 3 group 4: members & voice")),
@@ -976,11 +965,7 @@ LIFECYCLE_ROWS = [
     pytest.param(
         "invite_expires_by_uses", _row_invite_expires_by_uses, marks=_XF("Step 3 group 3: webhooks & invites")
     ),
-    pytest.param(
-        "scheduled_event_deleted_clears_stage_link",
-        _row_scheduled_event_deleted_clears_stage_link,
-        marks=_XF("Step 3 group 2: channels & categories"),
-    ),
+    pytest.param("scheduled_event_deleted_clears_stage_link", _row_scheduled_event_deleted_clears_stage_link),
 ]
 
 

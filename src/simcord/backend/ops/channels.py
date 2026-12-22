@@ -54,19 +54,81 @@ class ChannelMixin(BackendBase):
 
     def delete_channel(self, channel_id: int) -> None:
         channel = self.get_channel(channel_id)
+        guild = self.get_guild(channel.guild_id) if channel.guild_id is not None else None
+        # Deleting a category detaches its children first so listeners on both
+        # CHANNEL_UPDATE and CHANNEL_DELETE observe consistent cache state.
+        if guild is not None and channel.type == ChannelType.CATEGORY:
+            for cid in list(guild.channel_ids):
+                child = self.channels.get(cid)
+                if child is not None and child.parent_id == channel_id:
+                    child.parent_id = None
+                    self.announce_channel_update(child.id)
         # Deleting a stage channel closes any live stage instance on it (firing
         # STAGE_INSTANCE_DELETE) so it does not outlive its channel.
         if channel_id in self.stage_instances:
             self.delete_stage_instance(channel_id)
         payload = serializers.channel_payload(self, channel)
+        removed_ids = {channel_id}
+        if guild is not None and not channel.is_thread:
+            # Drop child threads without emitting extra THREAD_DELETE events:
+            # discord.py's parse_channel_delete already evicts them on CHANNEL_DELETE.
+            for tid in list(guild.thread_ids):
+                thread = self.channels.get(tid)
+                if thread is not None and thread.parent_id == channel_id:
+                    removed_ids.add(tid)
+                    del self.channels[tid]
+                    self._drop_channel_messages(tid)
+                    guild.thread_ids.remove(tid)
+            # Drop scheduled events bound to this channel (discord.py evicts them
+            # on CHANNEL_DELETE for voice/stage channels).
+            for event in list(guild.scheduled_events.values()):
+                if event.channel_id == channel_id:
+                    del guild.scheduled_events[event.id]
+                    self._event_deadlines.set((guild.id, event.id), None, ())
+                    self._event_order.pop(event.id, None)
         del self.channels[channel_id]
         self._drop_channel_messages(channel_id)
-        if channel.guild_id is not None:
-            guild = self.get_guild(channel.guild_id)
+        if guild is not None:
             if channel.id in guild.channel_ids:
                 guild.channel_ids.remove(channel.id)
             if channel.id in guild.thread_ids:
                 guild.thread_ids.remove(channel.id)
+            for attr in (
+                "afk_channel_id",
+                "system_channel_id",
+                "rules_channel_id",
+                "public_updates_channel_id",
+            ):
+                if getattr(guild, attr) == channel_id:
+                    setattr(guild, attr, None)
+            for rule in guild.auto_mod_rules.values():
+                if any(cid in removed_ids for cid in rule.exempt_channels):
+                    rule.exempt_channels = [cid for cid in rule.exempt_channels if cid not in removed_ids]
+                if any(
+                    int(action["metadata"]["channel_id"]) in removed_ids
+                    for action in rule.actions
+                    if (action.get("metadata") or {}).get("channel_id") is not None
+                ):
+                    rule.actions = [
+                        action
+                        for action in rule.actions
+                        if (action.get("metadata") or {}).get("channel_id") is None
+                        or int(action["metadata"]["channel_id"]) not in removed_ids
+                    ]
+            for key in [k for k in self.command_permissions if k[0] == guild.id]:
+                entries = self.command_permissions[key]
+                if not entries:
+                    continue
+                filtered = [
+                    entry
+                    for entry in entries
+                    if not (int(entry["type"]) == 3 and int(entry["id"]) in removed_ids)
+                ]
+                if len(filtered) != len(entries):
+                    if filtered:
+                        self.command_permissions[key] = filtered
+                    else:
+                        del self.command_permissions[key]
         self.emit("THREAD_DELETE" if channel.is_thread else "CHANNEL_DELETE", dict(payload))
 
     def announce_channel_update(self, channel_id: int) -> None:
