@@ -73,10 +73,12 @@ async def test_estimate_and_prune_members(env):
     guild = env.bot.get_guild(env.guild.id)
     assert await guild.estimate_pruned_members(days=7) == 1
 
-    pruned = await guild.prune_members(days=7, reason="cleanup")
+    pruned = await guild.prune_members(days=3, reason="cleanup")
     await env.settle()
     assert pruned == 1
     assert "idle" not in {m.name for m in guild.members}
+    entry = await anext(guild.audit_logs(action=discord.AuditLogAction.member_prune))
+    assert (entry.extra.delete_member_days, entry.extra.members_removed) == (3, 1)
 
 
 async def test_estimate_rejects_role_filter_like_prune(env):

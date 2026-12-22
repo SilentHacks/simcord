@@ -447,8 +447,7 @@ def prune_members(ctx: RequestContext) -> Any:
     ctx.require_guild_permissions(guild_id, "kick_members")
     guild = backend.get_guild(guild_id)
     body = ctx.fields(
-        {"compute_prune_count": boolean},
-        ignore={"days": partial(integer, minimum=1, maximum=30)},
+        {"compute_prune_count": boolean, "days": partial(integer, minimum=1, maximum=30)},
         reject={"include_roles": PRUNE_ROLES_REASON},
     )
     targets = _prunable(backend, guild)
@@ -458,7 +457,7 @@ def prune_members(ctx: RequestContext) -> Any:
         guild_id,
         AuditLogAction.MEMBER_PRUNE,
         target_id=guild_id,
-        options={"delete_member_days": "7", "members_removed": str(len(targets))},
+        options={"delete_member_days": str(body.get("days", 7)), "members_removed": str(len(targets))},
         reason=ctx.reason,
     )
     # discord.py serialises compute_prune_count as the string "true"/"false".

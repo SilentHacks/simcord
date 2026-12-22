@@ -56,7 +56,7 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Preview presentation limits | ✅ | 16 pages, 128 MiB retained media, bounded multipart/raster decoding, 30-second capture deadline; see the [preview guide](guides/preview.md) |
 | Preview fidelity boundary | ⚠️ | Packaged, pinned licensed Noto text/script/emoji faces substitute for proprietary Discord fonts; uncovered glyphs and platform-dependent codecs may fall back. Visible keyboard focus intentionally differs. Offline assets are explicit, premium/provider service actions stay external, and arbitrary captures remain uncalibrated. Browser playback is interactive; managed capture uses deterministic `media_time`. |
 | Bot restart / persistent views | ✅ | Fresh gateway backfill dispatches `on_guild_available` before `on_ready`, with startup chunking when requested by discord.py. Persistent views reattach; entitlement state/schedules survive without automatic event replay. |
-| Members (join/leave, kick/ban/unban, nick, roles, timeout) | ✅ | Hierarchy enforced; `fetch_members` listing; `bulk_ban`, `prune_members`/`estimate_pruned_members` (roleless = inactive); the bot's own nick (`guild.me.edit`) |
+| Members (join/leave, kick/ban/unban, nick, roles, timeout) | ✅ | Hierarchy enforced; `fetch_members` listing; `bulk_ban`, `prune_members`/`estimate_pruned_members` (roleless = inactive; `days` is recorded but does not filter); the bot's own nick (`guild.me.edit`) |
 | Roles (create/edit/delete) | ✅ | `Guild.fetch_role`; reorder via `Guild.edit_role_positions` |
 | Guilds (create/edit/delete) | ✅ | `Client.create_guild`, `Guild.edit`, `Guild.delete` (owner-only); `on_guild_join` on live creation; `GUILD_UPDATE` audit; `Guild.leave`, `Client.fetch_guilds`, `ClientUser.edit` (bot username); `Guild.vanity_invite` (settable via `guild.set_vanity_url`). Gateway backfill treats guilds as small and does not include active stage instances. |
 | Guild availability and outages | ⚠️ | Docs-based startup stubs, outage/recovery events and shard routing. Event withholding and user-action rejection are simulator policies. Actual REST responses during outages are unmodeled; requests raise `UnavailableGuildRequest` by default. Tests can inject faults or opt into normal routing with `allow_requests=True`. See [guild outages](guides/moderation-and-guild.md#guild-outages). |
@@ -179,7 +179,6 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | `POST /guilds` | `icon` | Guild images are not stored. |
 | `POST /guilds/{guild_id}/bulk-ban` | `delete_message_seconds` | Pending S11. |
 | `POST /guilds/{guild_id}/emojis` | `image` | Emoji images are not stored. |
-| `POST /guilds/{guild_id}/prune` | `days` | Offline prunes use role membership, not activity history. |
 | `POST /guilds/{guild_id}/scheduled-events` | `image` | Event cover images are not stored. |
 | `POST /interactions/{interaction_id}/{token}/callback` | `attachments` | New attachments use the uploaded files. |
 | `POST /interactions/{interaction_id}/{token}/callback` | `enforce_nonce` | Pending S29. |
