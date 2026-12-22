@@ -85,20 +85,24 @@ def _honesty_probe(captured: dict[str, object]) -> Iterator[None]:
     """
     orig_fields, orig_list = RequestContext.fields, RequestContext.list_fields
 
-    def probe_fields(self, *handled, ignore=(), reject=None, body=None, required=(), validate=None):
+    def probe_fields(self, schema=None, *, ignore=None, reject=None, body=None, required=()):
+        schema = schema or {}
+        ignore = ignore or {}
         captured["c"] = (
             "object",
-            frozenset(handled) | frozenset(required),
+            frozenset(schema) | frozenset(required),
             frozenset(ignore),
             tuple((reject or {}).items()),
             frozenset(required),
         )
         raise _Probe
 
-    def probe_list(self, *handled, ignore=(), required=(), validate=None):
+    def probe_list(self, schema=None, *, ignore=None, required=()):
+        schema = schema or {}
+        ignore = ignore or {}
         captured["c"] = (
             "array",
-            frozenset(handled) | frozenset(required),
+            frozenset(schema) | frozenset(required),
             frozenset(ignore),
             (),
             frozenset(required),
@@ -405,6 +409,8 @@ def _sample_value(route: tuple[str, str], key: str, w: World) -> Any:
         return 2
     if key == "entity_type":
         return 2
+    if key == "bitrate":
+        return 64000
     if key == "flags":
         return 0
     return "1"
@@ -590,10 +596,8 @@ def test_declared_body_fields_are_read(monkeypatch: pytest.MonkeyPatch, route: t
     consumed: set[str] = set()
     original = RequestContext._fields
 
-    def observe(self, body, handled, ignore=(), reject=None, required=(), validate=None):
-        result = original(
-            self, body, handled, ignore=ignore, reject=reject, required=required, validate=validate
-        )
+    def observe(self, body, schema, ignore=None, reject=None, required=()):
+        result = original(self, body, schema, ignore=ignore, reject=reject, required=required)
         return _ObservedMapping(result, consumed)
 
     monkeypatch.setattr(RequestContext, "_fields", observe)
@@ -620,9 +624,9 @@ def test_discarded_inputs_are_in_public_inventory(monkeypatch):
     ignored = {(c.method, c.template, "body", name) for c in _contracts().values() for name in c.ignore}
     original = RequestContext.fields
 
-    def observe(ctx, *handled, ignore=(), **kwargs):
-        ignored.update((ctx.method, ctx.template, "body", name) for name in ignore)
-        return original(ctx, *handled, ignore=ignore, **kwargs)
+    def observe(ctx, schema=None, *, ignore=None, **kwargs):
+        ignored.update((ctx.method, ctx.template, "body", name) for name in (ignore or ()))
+        return original(ctx, schema, ignore=ignore, **kwargs)
 
     monkeypatch.setattr(RequestContext, "fields", observe)
     world = build_world()

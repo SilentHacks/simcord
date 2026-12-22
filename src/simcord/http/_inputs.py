@@ -86,6 +86,35 @@ def boolean(value: Any, name: str) -> bool:
     raise errors.invalid_form_body(f"{name} must be a boolean")
 
 
+def strict_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise errors.invalid_form_body(f"{name} must be a boolean")
+    return value
+
+
+def int_choice(*choices: int) -> Validator:
+    allowed = frozenset(choices)
+
+    def parse(value: Any, name: str) -> int:
+        parsed = integer(value, name)
+        if parsed not in allowed:
+            raise errors.invalid_form_body(f"{name} must be one of {sorted(allowed)}")
+        return parsed
+
+    return parse
+
+
+def nonce_value(value: Any, name: str) -> str | int:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise errors.invalid_form_body(f"{name} must be a string or integer")
+    return value
+
+
+def string_map(value: Any, name: str) -> dict[str, str]:
+    mapping = object_value(value, name)
+    return {text(k, f"{name}.key"): text(v, f"{name}.{k}") for k, v in mapping.items()}
+
+
 def timestamp(value: Any, name: str) -> str:
     if isinstance(value, str):
         try:

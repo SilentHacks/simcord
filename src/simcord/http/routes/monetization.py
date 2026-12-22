@@ -6,6 +6,7 @@ from itertools import islice
 from typing import Any
 
 from ...backend import errors, serializers
+from ...backend.ops.monetization import _owner_field
 from .._inputs import snowflake
 from ..router import RequestContext, route
 
@@ -57,8 +58,8 @@ def get_entitlement(ctx: RequestContext) -> Any:
 def create_test_entitlement(ctx: RequestContext) -> Any:
     _application(ctx)
     body = ctx.fields(
+        {"sku_id": snowflake, "owner_id": _owner_field, "owner_type": _owner_field},
         required=("sku_id", "owner_id", "owner_type"),
-        validate={"sku_id": snowflake},
     )
     entitlement = ctx.backend.create_test_entitlement(
         body["sku_id"],

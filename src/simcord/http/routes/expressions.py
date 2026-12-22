@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from ...backend import errors, serializers
-from .._inputs import array_of, snowflake, text
+from .._inputs import array_of, nullable, snowflake, text
 from ..router import RequestContext, route
 
 _EXPRESSION_PERM = "manage_expressions"
@@ -23,7 +23,9 @@ def create_emoji(ctx: RequestContext) -> Any:
     ctx.require_guild_permissions(guild_id, _EXPRESSION_PERM)
     # image (CDN bytes) is accepted and discarded — no image storage offline.
     body = ctx.fields(
-        "roles", required=("name",), ignore=("image",), validate={"name": text, "roles": array_of(snowflake)}
+        {"name": text, "roles": array_of(snowflake)},
+        required=("name",),
+        ignore={"image": nullable(text)},
     )
     emoji = backend.create_emoji(
         guild_id,
@@ -47,12 +49,12 @@ def edit_emoji(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, _EXPRESSION_PERM)
-    body = ctx.fields("name", "roles", validate={"roles": array_of(snowflake)})
+    body = ctx.fields({"name": text, "roles": nullable(array_of(snowflake))})
     changes: dict[str, Any] = {}
     if "name" in body:
         changes["name"] = body["name"]
     if "roles" in body:
-        changes["role_ids"] = body["roles"]
+        changes["role_ids"] = body["roles"] or []
     emoji = backend.edit_emoji(guild_id, ctx.int_arg("emoji_id"), changes)
     return serializers.guild_emoji_payload(backend, emoji)
 
@@ -75,7 +77,10 @@ def create_sticker(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, _EXPRESSION_PERM)
-    body = ctx.fields("description", required=("name", "tags"), validate={"name": text, "tags": text})
+    body = ctx.fields(
+        {"name": text, "tags": text, "description": nullable(text)},
+        required=("name", "tags"),
+    )
     if len(ctx.files) != 1:
         raise errors.invalid_form_body("sticker creation requires exactly one uploaded file")
     file = ctx.files[0]
@@ -134,7 +139,7 @@ def edit_sticker(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, _EXPRESSION_PERM)
-    changes = ctx.fields("name", "description", "tags")
+    changes = ctx.fields({"name": text, "description": nullable(text), "tags": text})
     sticker = backend.edit_sticker(guild_id, ctx.int_arg("sticker_id"), changes)
     return serializers.sticker_payload(backend, sticker)
 

@@ -110,7 +110,7 @@ def bulk_delete_messages(ctx: RequestContext) -> Any:
     require_text_access(ctx, ctx.int_arg("channel_id"))
     backend.require_thread_mutable(ctx.int_arg("channel_id"), backend.bot_user.id)
     channel = ctx.require_channel_permissions(ctx.int_arg("channel_id"), "manage_messages")
-    ids = ctx.fields(required=("messages",), validate={"messages": array_of(snowflake)})["messages"]
+    ids = ctx.fields({"messages": array_of(snowflake)}, required=("messages",))["messages"]
     # Discord's bulk-delete endpoint only accepts 2-100 messages; discord.py
     # uses single delete below that, so a route hit outside this range is a
     # malformed call.

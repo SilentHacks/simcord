@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from functools import partial
 from typing import Any
 
 from .. import intents
@@ -24,7 +25,7 @@ from ..components import (
 )
 from ..enums import AppCommandType, MessageType
 from ._access import require_text_access
-from ._inputs import array_of, integer, number, object_value
+from ._inputs import array_of, boolean, integer, nonce_value, nullable, number, object_value, strict_bool
 from ._inputs import text as text_value
 from .router import RequestContext
 
@@ -115,19 +116,34 @@ def poll_from_wire(backend: Any, wire: dict[str, Any]) -> Poll:
 
 # Message bodies have one strict source of truth: all modelled fields are
 # validated and persisted; upload attachment metadata is rebuilt from files.
-_MESSAGE_HANDLED = (
-    "content",
-    "embed",
-    "embeds",
-    "components",
-    "flags",
-    "message_reference",
-    "poll",
-    "sticker_ids",
-    "tts",
-    "allowed_mentions",
-)
-_MESSAGE_IGNORED = ("nonce", "enforce_nonce", "attachments")
+_STICKER_ID = partial(integer, minimum=1, maximum=(1 << 64) - 1)
+_MESSAGE_SCHEMA = {
+    "content": nullable(text_value),
+    "embed": nullable(object_value),
+    "embeds": nullable(array_of(object_value)),
+    "components": nullable(array_of(object_value)),
+    "flags": nullable(integer),
+    "message_reference": nullable(object_value),
+    "poll": nullable(object_value),
+    "sticker_ids": array_of(_STICKER_ID),
+    "tts": strict_bool,
+    "allowed_mentions": nullable(object_value),
+}
+_MESSAGE_IGNORED = {
+    "nonce": nullable(nonce_value),
+    "enforce_nonce": boolean,
+    "attachments": nullable(array_of(object_value)),
+}
+_EDIT_MESSAGE_SCHEMA = {
+    "content": nullable(text_value),
+    "embeds": nullable(array_of(object_value)),
+    "components": nullable(array_of(object_value)),
+    "attachments": nullable(array_of(object_value)),
+    "flags": nullable(integer),
+    "allowed_mentions": nullable(object_value),
+    "poll": nullable(object_value),
+}
+_IDENTITY_SCHEMA = {"username": nullable(text_value), "avatar_url": nullable(text_value)}
 
 # ``Webhook.send`` adds fields that a plain channel send never carries, so the
 # webhook-execute route classifies them explicitly rather than letting them fall
@@ -294,18 +310,20 @@ def prepare_bot_message(
     backend = ctx.backend
     channel = backend.get_channel(channel_id)
     degradation_kinds: list[str] = []
-    handled = _MESSAGE_HANDLED
-    ignore = _MESSAGE_IGNORED
+    schema = dict(_MESSAGE_SCHEMA)
+    ignore = dict(_MESSAGE_IGNORED)
     reject: dict[str, str] = {}
     apply_identity = webhook_execute and webhook_id is not None
     if webhook_execute:
         reject = {**_WEBHOOK_REJECTED, "sticker_ids": "Webhook.send does not support stickers offline."}
-        handled = tuple(field for field in _MESSAGE_HANDLED if field not in reject)
+        for refused in reject:
+            schema.pop(refused, None)
         if apply_identity:
-            handled = (*handled, "username", "avatar_url")
-        ignore = _MESSAGE_IGNORED + (() if apply_identity else ("username", "avatar_url"))
+            schema.update(_IDENTITY_SCHEMA)
+        else:
+            ignore.update(_IDENTITY_SCHEMA)
     body = ctx.fields(
-        *handled,
+        schema,
         ignore=ignore,
         reject=reject,
         body=body,
@@ -519,14 +537,8 @@ def edit_bot_message(
 ) -> Message:
     """Prepare all ingress and uploads, then commit an existing message edit."""
     fields = ctx.fields(
-        "content",
-        "embeds",
-        "components",
-        "attachments",
-        "flags",
-        "allowed_mentions",
-        "poll",
-        ignore=("tts", "username", "avatar_url") if followup else ("tts",),
+        _EDIT_MESSAGE_SCHEMA,
+        ignore={"tts": boolean, **(_IDENTITY_SCHEMA if followup else {})},
         body=body,
     )
     if "allowed_mentions" in fields or "content" in fields:

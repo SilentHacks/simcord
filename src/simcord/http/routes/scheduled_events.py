@@ -6,20 +6,21 @@ from typing import Any
 
 from ...backend import errors, serializers
 from ...enums import AuditLogAction
-from .._inputs import integer, nullable, object_value, snowflake, text, timestamp
+from .._inputs import int_choice, nullable, object_value, snowflake, text, timestamp
 from ..router import RequestContext, route
 
 _VOICE_ENTITY_TYPES = (1, 2)  # STAGE_INSTANCE, VOICE
-_EVENT_VALIDATORS = {
+_EVENT_CREATE_FIELDS = {
     "name": text,
-    "entity_type": integer,
+    "description": nullable(text),
+    "entity_type": int_choice(1, 2, 3),
     "scheduled_start_time": timestamp,
     "scheduled_end_time": nullable(timestamp),
     "channel_id": nullable(snowflake),
     "entity_metadata": nullable(object_value),
-    "privacy_level": integer,
-    "status": integer,
+    "privacy_level": int_choice(2),
 }
+_EVENT_EDIT_FIELDS = {**_EVENT_CREATE_FIELDS, "status": int_choice(1, 2, 3, 4)}
 
 
 def _event_payload(ctx: RequestContext, event: Any) -> dict[str, Any]:
@@ -54,14 +55,9 @@ def create_scheduled_event(ctx: RequestContext) -> Any:
     ctx.require_guild_permissions(guild_id, "manage_events")
     # Event cover images are not stored offline.
     body = ctx.fields(
-        "privacy_level",
-        "scheduled_end_time",
-        "channel_id",
-        "description",
-        "entity_metadata",
-        ignore=("image",),
+        _EVENT_CREATE_FIELDS,
+        ignore={"image": nullable(text)},
         required=("name", "entity_type", "scheduled_start_time"),
-        validate=_EVENT_VALIDATORS,
     )
     if body.get("privacy_level", 2) != 2:
         raise errors.invalid_form_body("privacy_level must be GUILD_ONLY")
@@ -97,18 +93,7 @@ def edit_scheduled_event(ctx: RequestContext) -> Any:
     event_id = ctx.int_arg("event_id")
     ctx.require_guild_permissions(guild_id, "manage_events")
     backend.get_scheduled_event(guild_id, event_id)
-    body = ctx.fields(
-        "name",
-        "description",
-        "scheduled_start_time",
-        "scheduled_end_time",
-        "status",
-        "entity_type",
-        "privacy_level",
-        "channel_id",
-        "entity_metadata",
-        validate=_EVENT_VALIDATORS,
-    )
+    body = ctx.fields(_EVENT_EDIT_FIELDS)
     field_map = {
         "name": "name",
         "description": "description",

@@ -18,15 +18,12 @@ def create_invite(ctx: RequestContext) -> Any:
     # accepted and discarded. target_type/target_*/flags are unmodelled and so
     # fail loudly rather than being silently dropped.
     body = ctx.fields(
-        "max_uses",
-        "max_age",
-        "temporary",
-        ignore=("unique",),
-        validate={
+        {
             "max_uses": partial(integer, minimum=0),
             "max_age": partial(integer, minimum=0, maximum=604800),
             "temporary": boolean,
         },
+        ignore={"unique": boolean},
     )
     invite = backend.create_invite(
         channel.id,

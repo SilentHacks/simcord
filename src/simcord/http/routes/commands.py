@@ -7,8 +7,33 @@ from typing import Any
 
 from ...backend import errors
 from ...backend.ops.commands import COMMAND_FIELDS
-from .._inputs import array_of, integer, object_value, text
+from .._inputs import (
+    array_of,
+    boolean,
+    int_choice,
+    integer,
+    nullable,
+    object_value,
+    snowflake,
+    string_map,
+    text,
+)
 from ..router import RequestContext, route
+
+_COMMAND_SCHEMA = {
+    "name": text,
+    "description": nullable(text),
+    "type": int_choice(1, 2, 3, 4),
+    "nsfw": boolean,
+    "options": nullable(array_of(object_value)),
+    "default_member_permissions": nullable(snowflake),
+    "dm_permission": nullable(boolean),
+    "contexts": nullable(array_of(integer)),
+    "integration_types": nullable(array_of(integer)),
+    "name_localizations": nullable(string_map),
+    "description_localizations": nullable(string_map),
+}
+assert set(_COMMAND_SCHEMA) == set(COMMAND_FIELDS)
 
 
 def _command_fields(ctx: RequestContext, payload: Any, *, creating: bool = True) -> dict[str, Any]:
@@ -20,11 +45,10 @@ def _command_fields(ctx: RequestContext, payload: Any, *, creating: bool = True)
         else {}
     )
     return ctx.fields(
-        *COMMAND_FIELDS,
+        _COMMAND_SCHEMA,
         required=("name",) if creating else (),
         reject=unsupported,
         body=payload,
-        validate={"name": text, "type": integer, "options": array_of(object_value)},
     )
 
 

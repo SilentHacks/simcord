@@ -5,16 +5,17 @@ from __future__ import annotations
 from typing import Any
 
 from ...backend import serializers
-from .._inputs import array_of, integer, object_value, snowflake, text
+from .._inputs import array_of, boolean, int_choice, object_value, snowflake, text
 from ..router import RequestContext, route
 
 _AUTOMOD_PERM = "manage_guild"
-_RULE_VALIDATORS = {
+_RULE_FIELDS = {
     "name": text,
-    "event_type": integer,
-    "trigger_type": integer,
+    "event_type": int_choice(1, 2),
+    "trigger_type": int_choice(1, 3, 4, 5, 6),
     "trigger_metadata": object_value,
     "actions": array_of(object_value),
+    "enabled": boolean,
     "exempt_roles": array_of(snowflake),
     "exempt_channels": array_of(snowflake),
 }
@@ -33,14 +34,7 @@ def create_rule(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, _AUTOMOD_PERM)
-    body = ctx.fields(
-        "trigger_metadata",
-        "enabled",
-        "exempt_roles",
-        "exempt_channels",
-        required=("name", "event_type", "trigger_type", "actions"),
-        validate=_RULE_VALIDATORS,
-    )
+    body = ctx.fields(_RULE_FIELDS, required=("name", "event_type", "trigger_type", "actions"))
     rule = backend.create_auto_mod_rule(guild_id, backend.bot_user.id, body)
     return serializers.auto_mod_rule_payload(backend, rule)
 
@@ -60,17 +54,7 @@ def edit_rule(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, _AUTOMOD_PERM)
-    body = ctx.fields(
-        "name",
-        "event_type",
-        "trigger_type",
-        "trigger_metadata",
-        "actions",
-        "enabled",
-        "exempt_roles",
-        "exempt_channels",
-        validate=_RULE_VALIDATORS,
-    )
+    body = ctx.fields(_RULE_FIELDS)
     field_map = {
         "name": "name",
         "event_type": "event_type",

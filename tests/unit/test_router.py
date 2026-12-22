@@ -123,12 +123,27 @@ def test_query_map_forbids_reading_undeclared_or_pending_options():
 
 
 def test_fields_rejects_undocumented_ignore_even_when_key_absent():
+    from simcord.http._inputs import text
+
     backend = Backend()
     ctx = router.RequestContext(
         backend, {}, json={}, method="PATCH", path="/guilds/1", template="/guilds/{guild_id}"
     )
     with pytest.raises(AssertionError, match="Undocumented ignored input"):
-        ctx.fields("name", ignore=("undocumented_field",))
+        ctx.fields({"name": text}, ignore={"undocumented_field": text})
+
+
+def test_fields_requires_callable_validator_for_every_declared_field():
+    from simcord.http._inputs import text
+
+    backend = Backend()
+    ctx = router.RequestContext(
+        backend, {}, json={}, method="PATCH", path="/guilds/1", template="/guilds/{guild_id}"
+    )
+    with pytest.raises(AssertionError, match="Required fields missing from schema"):
+        ctx.fields({"name": text}, required=("missing",))
+    with pytest.raises(AssertionError, match="validator is not callable"):
+        ctx.fields({"name": None})  # type: ignore[dict-item]
 
 
 def test_repeated_query_options_raise_discord_400():

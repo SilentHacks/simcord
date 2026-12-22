@@ -32,7 +32,7 @@ def interaction_callback(ctx: RequestContext) -> Any:
         raise errors.unknown_interaction()
     if record.responded:
         raise errors.already_acknowledged()
-    body = ctx.fields("data", required=("type",), validate={"type": integer, "data": object_value})
+    body = ctx.fields({"type": integer, "data": object_value}, required=("type",))
     callback_type = body["type"]
     data = body.get("data", {})
     message = None
@@ -45,7 +45,7 @@ def interaction_callback(ctx: RequestContext) -> Any:
         message = bot_message(ctx, record.channel_id, interaction=record, body=data)
         record.respond_with_message(message.id, ephemeral=message.is_ephemeral)
     elif callback_type == CallbackType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE:
-        deferred = ctx.fields("flags", body=data, validate={"flags": integer})
+        deferred = ctx.fields({"flags": integer}, body=data)
         flags = deferred.get("flags", 0)
         if flags & ~EPHEMERAL_FLAG:
             raise UnsupportedField(
@@ -80,7 +80,7 @@ def interaction_callback(ctx: RequestContext) -> Any:
             raise errors.invalid_form_body(str(detail)) from exc
         record.show_modal(modal)
     elif callback_type == CallbackType.APPLICATION_COMMAND_AUTOCOMPLETE_RESULT:
-        choices = ctx.fields("choices", body=data, validate={"choices": array_of(object_value)})
+        choices = ctx.fields({"choices": array_of(object_value)}, body=data)
         record.complete_autocomplete(choices.get("choices", []))
     elif callback_type == CallbackType.PONG:
         ctx.fields(body=data)

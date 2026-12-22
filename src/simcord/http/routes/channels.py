@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 from ...backend import errors, serializers
@@ -48,6 +49,9 @@ CHANNEL_VALIDATORS = {
     "rate_limit_per_user": nullable(integer),
     "flags": integer,
     "type": integer,
+    "bitrate": nullable(partial(integer, minimum=8000)),
+    "user_limit": nullable(partial(integer, minimum=0)),
+    "rtc_region": nullable(text),
 }
 
 
@@ -64,6 +68,10 @@ _THREAD_VALIDATORS = {
     "locked": boolean,
     "invitable": boolean,
 }
+
+
+def _pick(schema: dict[str, Any], *names: str) -> dict[str, Any]:
+    return {name: schema[name] for name in names}
 
 
 def _reject_nsfw(ctx: RequestContext) -> None:
@@ -202,11 +210,8 @@ def edit_channel(ctx: RequestContext) -> Any:
         else ()
     )
     changes = ctx.fields(
-        *editable,
-        *extra,
-        "permission_overwrites",
+        _pick(_THREAD_VALIDATORS, *editable, *extra, "permission_overwrites"),
         reject={"nsfw": "NSFW channels are not supported."},
-        validate=_THREAD_VALIDATORS,
     )
     # Discord treats an empty thread rename as retaining the current name.
     if channel.is_thread and changes.get("name") == "":
@@ -255,11 +260,9 @@ def bulk_update_channels(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, "manage_channels")
     updates = ctx.list_fields(
-        "position",
-        "parent_id",
+        {"id": snowflake, "position": nullable(integer), "parent_id": nullable(snowflake)},
         required=("id",),
-        ignore=("lock_permissions",),
-        validate={"id": snowflake, "position": nullable(integer), "parent_id": nullable(snowflake)},
+        ignore={"lock_permissions": nullable(boolean)},
     )
     ctx.backend.reorder_channels(guild_id, updates)
 
@@ -286,11 +289,8 @@ def delete_channel(ctx: RequestContext) -> Any:
 def edit_overwrite(ctx: RequestContext) -> Any:
     channel = ctx.require_channel_permissions(ctx.int_arg("channel_id"), "manage_roles")
     body = ctx.fields(
-        "id",
-        "allow",
-        "deny",
+        {"id": snowflake, "type": _overwrite_type, "allow": snowflake, "deny": snowflake},
         required=("type",),
-        validate={"id": snowflake, "type": _overwrite_type, "allow": snowflake, "deny": snowflake},
     )
     target_id = ctx.int_arg("target_id")
     if body.get("id", target_id) != target_id:
@@ -340,12 +340,16 @@ def create_thread(ctx: RequestContext) -> Any:
         # A forum post is gated on send_messages in its parent.
         ctx.require_channel_permissions(channel.id, "send_messages", denied_code=50001)
         body = ctx.fields(
-            "applied_tags",
-            "auto_archive_duration",
-            "rate_limit_per_user",
-            "type",
+            _pick(
+                _THREAD_VALIDATORS,
+                "name",
+                "message",
+                "applied_tags",
+                "auto_archive_duration",
+                "rate_limit_per_user",
+                "type",
+            ),
             required=("name", "message"),
-            validate=_THREAD_VALIDATORS,
             reject={"nsfw": "NSFW channels are not supported."},
         )
         if body.get("type", ChannelType.PUBLIC_THREAD) != ChannelType.PUBLIC_THREAD:
@@ -359,12 +363,9 @@ def create_thread(ctx: RequestContext) -> Any:
     )
     ctx.require_channel_permissions(channel.id, permission)
     body = ctx.fields(
-        "type",
-        "auto_archive_duration",
-        "rate_limit_per_user",
-        ignore=("invitable",),
+        _pick(_THREAD_VALIDATORS, "name", "type", "auto_archive_duration", "rate_limit_per_user"),
+        ignore={"invitable": boolean},
         required=("name",),
-        validate=_THREAD_VALIDATORS,
         reject={"nsfw": "NSFW channels are not supported."},
     )
     thread_type = body.get("type", ChannelType.PUBLIC_THREAD)
@@ -416,10 +417,8 @@ def create_thread_from_message(ctx: RequestContext) -> Any:
     validate_channel_fields(ctx.body(), ChannelType.PUBLIC_THREAD)
     message = ctx.require_message(channel.id, ctx.int_arg("message_id"), "read_message_history")
     body = ctx.fields(
-        "auto_archive_duration",
-        "rate_limit_per_user",
+        _pick(_THREAD_VALIDATORS, "name", "auto_archive_duration", "rate_limit_per_user"),
         required=("name",),
-        validate=_THREAD_VALIDATORS,
         reject={"nsfw": "NSFW channels are not supported."},
     )
     thread = backend.create_thread(
@@ -515,7 +514,7 @@ def follow_channel(ctx: RequestContext) -> Any:
     source = ctx.require_channel_permissions(ctx.int_arg("channel_id"))
     if source.type != ChannelType.NEWS:
         raise errors.cannot_execute_on_channel_type()
-    body = ctx.fields(required=("webhook_channel_id",), validate={"webhook_channel_id": snowflake})
+    body = ctx.fields({"webhook_channel_id": snowflake}, required=("webhook_channel_id",))
     destination = ctx.require_channel_permissions(body["webhook_channel_id"], "manage_webhooks")
     webhook = backend.create_webhook(destination.id, source.name or "Webhook", backend.bot_user.id)
     return {"channel_id": str(source.id), "webhook_id": str(webhook.id)}
@@ -526,7 +525,7 @@ def create_webhook(ctx: RequestContext) -> Any:
     backend = ctx.backend
     channel = ctx.require_channel_permissions(ctx.int_arg("channel_id"), "manage_webhooks")
     # avatar (CDN image) is accepted and discarded.
-    body = ctx.fields(required=("name",), ignore=("avatar",), validate={"name": text})
+    body = ctx.fields({"name": text}, required=("name",), ignore={"avatar": nullable(text)})
     webhook = backend.create_webhook(channel.id, body["name"], backend.bot_user.id)
     return serializers.webhook_payload(backend, webhook)
 
@@ -581,7 +580,7 @@ def edit_webhook(ctx: RequestContext) -> Any:
     backend = ctx.backend
     webhook = backend.get_webhook(ctx.int_arg("webhook_id"))
     ctx.require_channel_permissions(webhook.channel_id, "manage_webhooks")
-    changes = ctx.fields("name", "channel_id", validate={"channel_id": snowflake})
+    changes = ctx.fields({"name": text, "channel_id": snowflake})
     if "channel_id" in changes:
         destination = ctx.require_channel_permissions(changes["channel_id"], "manage_webhooks")
         if destination.guild_id != webhook.guild_id:
@@ -594,7 +593,9 @@ def edit_webhook_with_token(ctx: RequestContext) -> Any:
     backend = ctx.backend
     webhook = backend.get_webhook(ctx.int_arg("webhook_id"))
     _require_token(webhook, ctx.args["token"])
-    changes = ctx.fields("name", reject={"channel_id": "Moving a webhook requires bot authentication."})
+    changes = ctx.fields(
+        {"name": text}, reject={"channel_id": "Moving a webhook requires bot authentication."}
+    )
     return serializers.webhook_payload(
         backend, backend.edit_webhook(webhook.id, changes), include_token=False
     )

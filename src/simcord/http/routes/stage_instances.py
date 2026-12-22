@@ -5,24 +5,24 @@ from __future__ import annotations
 from typing import Any
 
 from ...backend import errors, serializers
-from .._inputs import integer, snowflake, text
+from .._inputs import boolean, int_choice, nullable, snowflake, text
 from ..router import RequestContext, route
+
+_STAGE_PRIVACY = int_choice(1, 2)
 
 
 @route("POST", "/stage-instances")
 def create_stage_instance(ctx: RequestContext) -> Any:
     backend = ctx.backend
     body = ctx.fields(
-        "privacy_level",
-        "guild_scheduled_event_id",
-        required=("channel_id", "topic"),
-        ignore=("send_start_notification",),
-        validate={
+        {
             "channel_id": snowflake,
             "topic": text,
-            "privacy_level": integer,
-            "guild_scheduled_event_id": snowflake,
+            "privacy_level": _STAGE_PRIVACY,
+            "guild_scheduled_event_id": nullable(snowflake),
         },
+        required=("channel_id", "topic"),
+        ignore={"send_start_notification": boolean},
     )
     channel = ctx.require_channel_permissions(body["channel_id"], "manage_channels")
     event_id = body.get("guild_scheduled_event_id")
@@ -49,7 +49,7 @@ def edit_stage_instance(ctx: RequestContext) -> Any:
     backend = ctx.backend
     channel_id = ctx.int_arg("channel_id")
     ctx.require_channel_permissions(channel_id, "manage_channels")
-    body = ctx.fields("topic", "privacy_level", validate={"topic": text, "privacy_level": integer})
+    body = ctx.fields({"topic": text, "privacy_level": _STAGE_PRIVACY})
     changes: dict[str, Any] = {}
     if "topic" in body:
         changes["topic"] = body["topic"]

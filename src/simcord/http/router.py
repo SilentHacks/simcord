@@ -21,7 +21,7 @@ from ..backend.errors import BackendError, UnavailableGuildRequest
 from ..backend.models import Channel, Message
 from ..enums import CallbackType
 from ..types import HttpLogEntry
-from ._inputs import NO_EFFECT, PENDING_INPUTS, QUERY, QUERY_REFUSED, snowflake
+from ._inputs import NO_EFFECT, PENDING_INPUTS, QUERY, QUERY_REFUSED, Validator, snowflake
 
 
 class RouteNotImplemented(BackendError):
@@ -95,24 +95,27 @@ class RequestContext:
 
     def fields(
         self,
-        *handled: str,
-        ignore: tuple[str, ...] = (),
+        schema: Mapping[str, Validator] | None = None,
+        *,
+        ignore: Mapping[str, Validator] | None = None,
         reject: Mapping[str, str] | None = None,
         body: Any = None,
         required: tuple[str, ...] = (),
-        validate: Mapping[str, Callable[[Any, str], Any]] | None = None,
     ) -> dict[str, Any]:
-        """Pull the recognised ``handled`` keys out of the JSON body, failing
-        loudly on any other key.
+        """Pull the recognised ``schema`` keys out of the JSON body, failing
+        loudly on any other key and validating every accepted value.
 
         Replaces the ``{k: body[k] for k in editable if k in body}`` idiom that
-        silently dropped unrecognised edit fields. ``ignore`` names keys we
-        deliberately accept-and-discard (e.g. a field Discord lets you send but
-        that has no meaning for an offline test). ``reject`` maps a real discord.py
-        field simcord deliberately will *not* model onto the reason why; sending one
-        raises :class:`UnsupportedField` carrying that reason, so the refusal reads
-        as a considered gap rather than an unfinished route. Anything neither
-        handled, ignored nor rejected also raises — a parity gap must be loud.
+        silently dropped unrecognised edit fields. Every accepted field in
+        ``schema`` and ``ignore`` is paired with its validator, mirroring the
+        ``QUERY`` table so a missing validator cannot go unnoticed. ``ignore``
+        names keys we deliberately accept-and-discard (e.g. a field Discord lets
+        you send but that has no meaning for an offline test). ``reject`` maps a
+        real discord.py field simcord deliberately will *not* model onto the
+        reason why; sending one raises :class:`UnsupportedField` carrying that
+        reason, so the refusal reads as a considered gap rather than an
+        unfinished route. Anything neither handled, ignored nor rejected also
+        raises — a parity gap must be loud.
 
         ``body`` defaults to the request's JSON body but may be an explicit dict for
         handlers whose payload is nested (e.g. an interaction callback's ``data`` or
@@ -123,58 +126,58 @@ class RequestContext:
             body = {} if self.json is None else self.json
         if not isinstance(body, Mapping):
             raise errors.invalid_form_body("Expected a JSON object")
+        schema = schema or {}
+        ignore = ignore or {}
         key = (self.method, self.template, "body")
         for name in ignore:
             if name not in NO_EFFECT.get(key, {}) and name not in PENDING_INPUTS.get(key, {}):
                 raise AssertionError(f"Undocumented ignored input: {key}: {name}")
-        return self._fields(body, (*handled, *required), ignore, reject, required, validate)
+        return self._fields(body, schema, ignore, reject, required)
 
     def _fields(
         self,
         body: Mapping[str, Any],
-        handled: tuple[str, ...],
-        ignore: tuple[str, ...] = (),
+        schema: Mapping[str, Validator],
+        ignore: Mapping[str, Validator] | None = None,
         reject: Mapping[str, str] | None = None,
         required: tuple[str, ...] = (),
-        validate: Mapping[str, Callable[[Any, str], Any]] | None = None,
     ) -> dict[str, Any]:
+        ignore = ignore or {}
         reject = reject or {}
+        missing_validators = [key for key in required if key not in schema]
+        if missing_validators:
+            raise AssertionError(f"Required fields missing from schema: {missing_validators}")
+        for name, validator in (*schema.items(), *ignore.items()):
+            if not callable(validator):
+                raise AssertionError(f"Field {name!r} validator is not callable")
         refused = sorted(key for key in reject if key in body)
         if refused:
             raise UnsupportedField(
                 self.method, self.path, refused, note=" ".join(reject[key] for key in refused)
             )
-        allowed = set(handled) | set(ignore)
+        allowed = set(schema) | set(ignore)
         unsupported = sorted(key for key in body if key not in allowed)
         if unsupported:
             raise UnsupportedField(self.method, self.path, unsupported)
         missing = [key for key in required if key not in body]
         if missing:
             raise errors.invalid_form_body(f"Required fields: {', '.join(missing)}")
-        if validate is not None:
-            for key in ignore:
-                if key in body and key in validate:
-                    validate[key](body[key], key)
-        return {
-            key: validate[key](body[key], key) if validate is not None and key in validate else body[key]
-            for key in handled
-            if key in body
-        }
+        for key, validator in ignore.items():
+            if key in body:
+                validator(body[key], key)
+        return {key: validator(body[key], key) for key, validator in schema.items() if key in body}
 
     def list_fields(
         self,
-        *handled: str,
-        ignore: tuple[str, ...] = (),
+        schema: Mapping[str, Validator] | None = None,
+        *,
+        ignore: Mapping[str, Validator] | None = None,
         required: tuple[str, ...] = (),
-        validate: Mapping[str, Callable[[Any, str], Any]] | None = None,
     ) -> list[dict[str, Any]]:
         """Validate every item of a JSON array before the handler changes state."""
         if not isinstance(self.json, list) or not all(isinstance(item, Mapping) for item in self.json):
             raise errors.invalid_form_body("Expected an array of JSON objects")
-        return [
-            self.fields(*handled, ignore=ignore, body=item, required=required, validate=validate)
-            for item in self.json
-        ]
+        return [self.fields(schema, ignore=ignore, body=item, required=required) for item in self.json]
 
     def require_channel_permissions(self, channel_id: int, *names: str, denied_code: int = 50013) -> Channel:
         """Check the bot has ``names`` in a channel; return the channel.
@@ -391,11 +394,7 @@ def _query_fields(ctx: RequestContext, supplied: Mapping[str, Any]) -> _QueryMap
     route_key = (ctx.method, ctx.template)
     key = (*route_key, "query")
     schema = QUERY.get(route_key, {})
-    options = (
-        ctx._fields(supplied, tuple(schema), reject=QUERY_REFUSED.get(route_key), validate=schema)
-        if supplied
-        else {}
-    )
+    options = ctx._fields(supplied, schema, reject=QUERY_REFUSED.get(route_key)) if supplied else {}
     if route_key in {
         ("GET", "/channels/{channel_id}/messages"),
         ("GET", "/applications/{application_id}/entitlements"),
