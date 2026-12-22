@@ -939,13 +939,9 @@ LIFECYCLE_ROWS = [
     pytest.param("member_left", _row_member_left),
     pytest.param("role_deleted", _row_role_deleted),
     pytest.param("guild_left", _row_guild_left),
-    pytest.param("command_deleted", _row_command_deleted, marks=_XF("Step 3 group 6: commands")),
-    pytest.param(
-        "command_renamed_bulk_sync", _row_command_renamed_bulk_sync, marks=_XF("Step 3 group 6: commands")
-    ),
-    pytest.param(
-        "command_dropped_bulk_sync", _row_command_dropped_bulk_sync, marks=_XF("Step 3 group 6: commands")
-    ),
+    pytest.param("command_deleted", _row_command_deleted),
+    pytest.param("command_renamed_bulk_sync", _row_command_renamed_bulk_sync),
+    pytest.param("command_dropped_bulk_sync", _row_command_dropped_bulk_sync),
     pytest.param("dm_closed_and_reopened", _row_dm_closed_and_reopened, marks=_XF("Step 3 group 7: DMs")),
     pytest.param("invite_expires_by_time", _row_invite_expires_by_time),
     pytest.param("invite_expires_by_uses", _row_invite_expires_by_uses),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from ...enums import AppCommandType
@@ -130,7 +131,9 @@ class CommandsMixin(BackendBase):
         for cmd in prepared:
             key = (cmd["name"], cmd["type"])
             registered[key] = self._store_command(guild_id, cmd, existing.get(key))
+        removed_ids = {int(c["id"]) for c in existing.values()} - {int(c["id"]) for c in registered.values()}
         self.commands[guild_id] = registered
+        self._drop_command_permissions(guild_id, removed_ids)
         return list(registered.values())
 
     def get_command(self, guild_id: int | None, command_id: int) -> dict[str, Any]:
@@ -153,12 +156,27 @@ class CommandsMixin(BackendBase):
         cmd = self._store_command(guild_id, cmd, previous)
         if previous is not None:
             commands.pop((previous["name"], previous["type"]))
+        displaced = commands.get(key)
+        if displaced is not None and int(displaced["id"]) != int(cmd["id"]):
+            self._drop_command_permissions(guild_id, (int(displaced["id"]),))
         commands[key] = cmd
         return cmd
+
+    def _drop_command_permissions(self, guild_id: int | None, command_ids: Iterable[int]) -> None:
+        removed = set(command_ids)
+        if not removed:
+            return
+        if guild_id is not None:
+            for command_id in removed:
+                self.command_permissions.pop((guild_id, command_id), None)
+            return
+        for key in [k for k in self.command_permissions if k[1] in removed]:
+            del self.command_permissions[key]
 
     def delete_command(self, guild_id: int | None, command_id: int) -> None:
         command = self.get_command(guild_id, command_id)
         del self.commands[guild_id][(command["name"], command["type"])]
+        self._drop_command_permissions(guild_id, (command_id,))
 
     def set_command_permissions(
         self, guild_id: int, command_id: int, permissions: list[dict[str, Any]]
@@ -169,6 +187,20 @@ class CommandsMixin(BackendBase):
         bot-driven route — tests arrange them, then the bot reads them back via
         ``AppCommand.fetch_permissions``.
         """
+        self.get_guild(guild_id)
+        if len(permissions) > 100:
+            raise errors.invalid_form_body(
+                errors={
+                    "permissions": {
+                        "_errors": [
+                            {
+                                "code": "BASE_TYPE_MAX_LENGTH",
+                                "message": "Must be 100 or fewer in length.",
+                            }
+                        ]
+                    }
+                }
+            )
         self.command_permissions[(guild_id, command_id)] = list(permissions)
 
     def get_command_permissions(self, guild_id: int, command_id: int) -> list[dict[str, Any]] | None:

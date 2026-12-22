@@ -576,35 +576,54 @@ class GuildHandle:
         return to_discord_message(self._env, stored)
 
     def set_command_permissions(
-        self, command: Any, permissions: dict[RoleHandle | ChannelHandle | UserHandle | MemberActor, bool]
+        self,
+        command: Any,
+        permissions: dict[
+            RoleHandle | ChannelHandle | UserHandle | MemberActor | discord.app_commands.AllChannels, bool
+        ],
     ) -> None:
         """Set an app command's per-guild permission overrides (omnipotent setup).
 
         ``command`` is a command id or any object with an ``id`` (e.g. a fetched
         ``discord.app_commands.AppCommand``); ``permissions`` maps role/user/
-        channel handles to allow (``True``) / deny (``False``). The bot then
-        reads these back via ``AppCommand.fetch_permissions``.
+        channel handles (or ``discord.app_commands.AllChannels``) to allow
+        (``True``) / deny (``False``). The bot then reads these back via
+        ``AppCommand.fetch_permissions``.
         """
         if isinstance(command, discord.app_commands.AppCommand):
             if not resource_belongs_to_states(command, self._env._message_states):
                 raise SetupError("That command must belong to this environment")
             if command.guild_id is not None and command.guild_id != self.id:
                 raise SetupError("That command must belong to this guild")
-        for target in permissions:
+        entries: list[dict[str, Any]] = []
+        for target, allowed in permissions.items():
+            if isinstance(target, discord.app_commands.AllChannels):
+                if isinstance(target.guild, GuildHandle):
+                    _require_handle(self._env, target.guild)
+                    if target.guild.id != self.id:
+                        raise SetupError("That target must belong to this guild")
+                elif isinstance(target.guild, discord.Guild):
+                    if not resource_belongs_to_states(target.guild, self._env._message_states):
+                        raise SetupError("That target must belong to this environment")
+                    if target.guild.id != self.id:
+                        raise SetupError("That target must belong to this guild")
+                else:
+                    raise SetupError("AllChannels target must belong to this guild")
+                entries.append({"id": str(self.id - 1), "type": 3, "permission": bool(allowed)})
+                continue
             _require_handle(self._env, target, guild_id=self.id)
+            entries.append(
+                {
+                    "id": str(target.id),
+                    "type": 1
+                    if isinstance(target, RoleHandle)
+                    else 3
+                    if isinstance(target, ChannelHandle)
+                    else 2,
+                    "permission": bool(allowed),
+                }
+            )
         command_id = command if isinstance(command, int) else command.id
-        entries = [
-            {
-                "id": str(target.id),
-                "type": 1
-                if isinstance(target, RoleHandle)
-                else 3
-                if isinstance(target, ChannelHandle)
-                else 2,
-                "permission": bool(allowed),
-            }
-            for target, allowed in permissions.items()
-        ]
         self._env.backend.set_command_permissions(self.id, command_id, entries)
 
     def audit_log(self) -> list[AuditLogEntry]:
