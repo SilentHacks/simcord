@@ -24,6 +24,8 @@ from ..components import (
 )
 from ..enums import AppCommandType, MessageType
 from ._access import require_text_access
+from ._inputs import array_of, integer, number, object_value
+from ._inputs import text as text_value
 from .router import RequestContext
 
 _CUSTOM_EMOJI = re.compile(r"<a?:([A-Za-z0-9_]+):(\d+)>")
@@ -31,7 +33,9 @@ _CUSTOM_EMOJI = re.compile(r"<a?:([A-Za-z0-9_]+):(\d+)>")
 
 def poll_from_wire(backend: Any, wire: dict[str, Any]) -> Poll:
     """Build a :class:`Poll` from the create payload discord.py sends."""
-    question = (wire.get("question") or {}).get("text") or ""
+    question = text_value(
+        object_value(wire.get("question", {}), "poll.question").get("text", ""), "poll.question.text"
+    )
     if not 1 <= len(question) <= 300:
         raise errors.invalid_form_body(
             errors={
@@ -49,7 +53,7 @@ def poll_from_wire(backend: Any, wire: dict[str, Any]) -> Poll:
                 }
             }
         )
-    duration_hours = float(wire.get("duration", 24))
+    duration_hours = number(wire.get("duration", 24), "poll.duration")
     if not 1 <= duration_hours <= 768:
         maximum = duration_hours > 768
         raise errors.invalid_form_body(
@@ -71,9 +75,11 @@ def poll_from_wire(backend: Any, wire: dict[str, Any]) -> Poll:
             }
         )
     answers = []
-    for index, answer in enumerate(wire.get("answers") or [], start=1):
-        media = answer.get("poll_media") or {}
+    for index, answer in enumerate(array_of(object_value)(wire.get("answers", []), "poll.answers"), start=1):
+        media = object_value(answer.get("poll_media", {}), "poll.answers.poll_media")
         text = media.get("text")
+        if text is not None:
+            text_value(text, "poll.answers.poll_media.text")
         if isinstance(text, str) and len(text) > 55:
             raise errors.invalid_form_body(
                 errors={
@@ -103,7 +109,7 @@ def poll_from_wire(backend: Any, wire: dict[str, Any]) -> Poll:
         answers=answers,
         expiry=backend.iso_after(duration_hours * 3600),
         allow_multiselect=bool(wire.get("allow_multiselect")),
-        layout_type=int(wire.get("layout_type", 1)),
+        layout_type=integer(wire.get("layout_type", 1), "poll.layout_type"),
     )
 
 
@@ -128,7 +134,6 @@ _MESSAGE_IGNORED = ("nonce", "enforce_nonce", "attachments")
 # through to the bare "unmodelled key" path:
 #   * ``avatar_url`` — an incoming webhook's per-message avatar override is
 #     modelled when supplied through the incoming-webhook execute route.
-_WEBHOOK_IGNORED: tuple[str, ...] = ()
 _WEBHOOK_REJECTED = {
     "thread_name": "simcord does not model creating a forum thread via webhook offline.",
     "applied_tags": "simcord does not model creating a forum thread via webhook offline.",
@@ -298,14 +303,12 @@ def prepare_bot_message(
         handled = tuple(field for field in _MESSAGE_HANDLED if field not in reject)
         if apply_identity:
             handled = (*handled, "username", "avatar_url")
-        ignore = (*_MESSAGE_IGNORED, *_WEBHOOK_IGNORED) + (
-            () if apply_identity else ("username", "avatar_url")
-        )
+        ignore = _MESSAGE_IGNORED + (() if apply_identity else ("username", "avatar_url"))
     body = ctx.fields(
         *handled,
         ignore=ignore,
         reject=reject,
-        body=ctx.body() if body is None else body,
+        body=body,
     )
     if ordinary_send and isinstance(body.get("content"), str) and len(body["content"]) > 2000:
         raise errors.invalid_form_body(
@@ -344,10 +347,7 @@ def prepare_bot_message(
                 degradation_kinds.append("external_emoji_permission_stripped")
     author_name = body.get("username") if apply_identity else None
     author_avatar = body.get("avatar_url") if apply_identity else None
-    try:
-        flags = int(body.get("flags") or 0)
-    except (TypeError, ValueError) as exc:
-        raise errors.invalid_form_body("flags must be an integer") from exc
+    flags = integer(body["flags"], "flags") if body.get("flags") is not None else 0
     tts = body.get("tts", False)
     if not isinstance(tts, bool):
         raise errors.invalid_form_body("tts must be a boolean")
@@ -408,7 +408,9 @@ def prepare_bot_message(
     embeds = body.get("embeds") if "embeds" in body else ([body["embed"]] if body.get("embed") else [])
     if embeds is None:
         embeds = []
-    poll = poll_from_wire(backend, body["poll"]) if body.get("poll") else None
+    poll = (
+        poll_from_wire(backend, object_value(body["poll"], "poll")) if body.get("poll") is not None else None
+    )
     uploads = _preview_uploads(ctx)
     if ordinary_send:
         for present, permission in (
@@ -508,7 +510,13 @@ def _preview_uploads(ctx: RequestContext) -> list[dict[str, Any]]:
     ]
 
 
-def edit_bot_message(ctx: RequestContext, message: Message, *, body: dict[str, Any] | None = None) -> Message:
+def edit_bot_message(
+    ctx: RequestContext,
+    message: Message,
+    *,
+    body: dict[str, Any] | None = None,
+    followup: bool = False,
+) -> Message:
     """Prepare all ingress and uploads, then commit an existing message edit."""
     fields = ctx.fields(
         "content",
@@ -518,20 +526,15 @@ def edit_bot_message(ctx: RequestContext, message: Message, *, body: dict[str, A
         "flags",
         "allowed_mentions",
         "poll",
-        ignore=("tts",),
-        body=ctx.body() if body is None else body,
+        ignore=("tts", "username", "avatar_url") if followup else ("tts",),
+        body=body,
     )
     if "allowed_mentions" in fields or "content" in fields:
         fields["allowed_mentions"] = _allowed_mentions(fields.get("allowed_mentions"))
     if "poll" in fields:
         if not message.flags & (1 << 7) or message.interaction_metadata is None:
             raise errors.invalid_form_body("polls can only be added when completing a deferred response")
-        if not isinstance(fields["poll"], dict):
-            raise errors.invalid_form_body("poll must be an object")
-        try:
-            fields["poll"] = poll_from_wire(ctx.backend, fields["poll"])
-        except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
-            raise errors.invalid_form_body("invalid poll") from exc
+        fields["poll"] = poll_from_wire(ctx.backend, object_value(fields["poll"], "poll"))
     current_attachments = message.attachments
     preview_uploads = _preview_uploads(ctx)
     upload_indices: list[int] = []

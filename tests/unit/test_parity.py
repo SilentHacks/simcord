@@ -29,3 +29,10 @@ def test_parity_matrix_out_of_scope_section_in_sync():
     begin = text.index(parity.OOS_BEGIN_MARKER)
     end = text.index(parity.OOS_END_MARKER) + len(parity.OOS_END_MARKER)
     assert text[begin:end] == parity.out_of_scope_section()
+
+
+def test_parity_matrix_inputs_section_in_sync():
+    text = MATRIX.read_text()
+    begin = text.index(parity.INPUTS_BEGIN_MARKER)
+    end = text.index(parity.INPUTS_END_MARKER) + len(parity.INPUTS_END_MARKER)
+    assert text[begin:end] == parity.inputs_section()

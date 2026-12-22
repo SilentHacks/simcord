@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ...backend import serializers
+from .._inputs import snowflake, text
 from ..router import RequestContext, route
 
 
@@ -24,7 +25,7 @@ def edit_profile(ctx: RequestContext) -> Any:
     # username. avatar/banner are CDN images simcord does not model, so they fail
     # loudly via ctx.fields rather than being silently dropped.
     backend = ctx.backend
-    body = ctx.fields("username")
+    body = ctx.fields("username", validate={"username": text})
     if "username" in body:
         backend.edit_bot_profile(body["username"])
     return dict(serializers.user_payload(backend.bot_user))
@@ -37,13 +38,14 @@ def get_guilds(ctx: RequestContext) -> Any:
     # the before-strategy walks ``data[0]`` downward — both consume ascending
     # order). simcord worlds are small, so one batch usually returns them all.
     backend = ctx.backend
-    limit = int(ctx.params.get("limit", 200))
+    limit = ctx.query.get("limit", 200)
     guilds = sorted(backend.guilds.values(), key=lambda g: g.id)
-    if "before" in ctx.params:
-        guilds = [g for g in guilds if g.id < int(ctx.params["before"])]
-    if "after" in ctx.params:
-        guilds = [g for g in guilds if g.id > int(ctx.params["after"])]
-    return [dict(serializers.guild_payload(backend, g)) for g in guilds[:limit]]
+    if "before" in ctx.query:
+        guilds = [g for g in guilds if g.id < ctx.query["before"]]
+    if "after" in ctx.query:
+        guilds = [g for g in guilds if g.id > ctx.query["after"]]
+    page = guilds[-limit:] if "before" in ctx.query and "after" not in ctx.query else guilds[:limit]
+    return [dict(serializers.guild_payload(backend, g)) for g in page]
 
 
 @route("DELETE", "/users/@me/guilds/{guild_id}")
@@ -83,7 +85,7 @@ def list_application_emojis(ctx: RequestContext) -> Any:
 def create_application_emoji(ctx: RequestContext) -> Any:
     backend = ctx.backend
     # image (CDN bytes) is accepted and discarded.
-    body = ctx.fields("name", ignore=("image",))
+    body = ctx.fields(required=("name",), ignore=("image",), validate={"name": text})
     emoji = backend.create_application_emoji(body["name"])
     return serializers.guild_emoji_payload(backend, emoji)
 
@@ -97,7 +99,9 @@ def get_application_emoji(ctx: RequestContext) -> Any:
 @route("PATCH", "/applications/{application_id}/emojis/{emoji_id}")
 def edit_application_emoji(ctx: RequestContext) -> Any:
     backend = ctx.backend
-    emoji = backend.edit_application_emoji(ctx.int_arg("emoji_id"), ctx.fields("name").get("name"))
+    emoji = backend.edit_application_emoji(
+        ctx.int_arg("emoji_id"), ctx.fields("name", validate={"name": text}).get("name")
+    )
     return serializers.guild_emoji_payload(backend, emoji)
 
 
@@ -110,7 +114,9 @@ def delete_application_emoji(ctx: RequestContext) -> Any:
 def create_dm(ctx: RequestContext) -> Any:
     # Real Discord happily opens the DM channel even for a bot recipient; the
     # 50007 only surfaces when a message is actually sent (see send_message).
-    recipient_id = int(ctx.fields("recipient_id")["recipient_id"])
+    recipient_id = ctx.fields(required=("recipient_id",), validate={"recipient_id": snowflake})[
+        "recipient_id"
+    ]
     ctx.backend.get_user(recipient_id)
     channel = ctx.backend.get_dm_channel(recipient_id)
     return dict(serializers.channel_payload(ctx.backend, channel))

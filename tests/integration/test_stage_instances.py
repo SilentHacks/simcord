@@ -50,3 +50,37 @@ async def test_deleting_stage_channel_closes_instance(env):
     await cached.delete()
     await env.settle()
     assert stage.id not in env.backend.stage_instances
+
+
+async def test_stage_instance_links_matching_scheduled_event_and_rejects_mismatch(env):
+    stage = env.guild.create_stage_channel("Town Hall")
+    other_stage = env.guild.create_stage_channel("Side Room")
+    matching = env.guild.create_scheduled_event(
+        "Town Hall Live",
+        start_time="2030-01-01T12:00:00+00:00",
+        channel=stage,
+        entity_type=1,
+    )
+    wrong = env.guild.create_scheduled_event(
+        "Side Room Live",
+        start_time="2030-01-01T12:00:00+00:00",
+        channel=other_stage,
+        entity_type=1,
+    )
+    await env.settle()
+
+    cached = env.bot.get_channel(stage.id)
+    with pytest.raises(discord.HTTPException) as mismatch:
+        await env.bot.http.request(
+            discord.http.Route("POST", "/stage-instances"),
+            json={"channel_id": stage.id, "topic": "Mismatch", "guild_scheduled_event_id": wrong.id},
+        )
+    assert (mismatch.value.status, mismatch.value.code) == (400, 50035)
+    assert stage.id not in env.backend.stage_instances
+
+    created = await env.bot.http.request(
+        discord.http.Route("POST", "/stage-instances"),
+        json={"channel_id": stage.id, "topic": "Linked", "guild_scheduled_event_id": matching.id},
+    )
+    assert created["guild_scheduled_event_id"] == str(matching.id)
+    assert (await cached.fetch_instance()).topic == "Linked"

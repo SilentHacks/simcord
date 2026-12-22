@@ -365,7 +365,14 @@ class ChannelMixin(BackendBase):
 
     # ------------------------------------------------------- stage instances
 
-    def create_stage_instance(self, channel_id: int, topic: str, *, privacy_level: int = 2) -> StageInstance:
+    def create_stage_instance(
+        self,
+        channel_id: int,
+        topic: str,
+        *,
+        privacy_level: int = 2,
+        scheduled_event_id: int | None = None,
+    ) -> StageInstance:
         channel = self.get_channel(channel_id)
         if channel.type != ChannelType.STAGE_VOICE:
             raise errors.cannot_execute_on_channel_type()
@@ -378,6 +385,7 @@ class ChannelMixin(BackendBase):
             channel_id=channel_id,
             topic=topic,
             privacy_level=privacy_level,
+            scheduled_event_id=scheduled_event_id,
         )
         self.stage_instances[channel_id] = instance
         self.emit("STAGE_INSTANCE_CREATE", serializers.stage_instance_payload(instance))

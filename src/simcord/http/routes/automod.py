@@ -5,9 +5,19 @@ from __future__ import annotations
 from typing import Any
 
 from ...backend import serializers
+from .._inputs import array_of, integer, object_value, snowflake, text
 from ..router import RequestContext, route
 
 _AUTOMOD_PERM = "manage_guild"
+_RULE_VALIDATORS = {
+    "name": text,
+    "event_type": integer,
+    "trigger_type": integer,
+    "trigger_metadata": object_value,
+    "actions": array_of(object_value),
+    "exempt_roles": array_of(snowflake),
+    "exempt_channels": array_of(snowflake),
+}
 
 
 @route("GET", "/guilds/{guild_id}/auto-moderation/rules")
@@ -24,14 +34,12 @@ def create_rule(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, _AUTOMOD_PERM)
     body = ctx.fields(
-        "name",
-        "event_type",
-        "trigger_type",
         "trigger_metadata",
-        "actions",
         "enabled",
         "exempt_roles",
         "exempt_channels",
+        required=("name", "event_type", "trigger_type", "actions"),
+        validate=_RULE_VALIDATORS,
     )
     rule = backend.create_auto_mod_rule(guild_id, backend.bot_user.id, body)
     return serializers.auto_mod_rule_payload(backend, rule)
@@ -61,6 +69,7 @@ def edit_rule(ctx: RequestContext) -> Any:
         "enabled",
         "exempt_roles",
         "exempt_channels",
+        validate=_RULE_VALIDATORS,
     )
     field_map = {
         "name": "name",
@@ -72,9 +81,9 @@ def edit_rule(ctx: RequestContext) -> Any:
     }
     changes: dict[str, Any] = {attr: body[key] for key, attr in field_map.items() if key in body}
     if "exempt_roles" in body:
-        changes["exempt_roles"] = [int(r) for r in body["exempt_roles"] or []]
+        changes["exempt_roles"] = body["exempt_roles"]
     if "exempt_channels" in body:
-        changes["exempt_channels"] = [int(c) for c in body["exempt_channels"] or []]
+        changes["exempt_channels"] = body["exempt_channels"]
     rule = backend.edit_auto_mod_rule(guild_id, ctx.int_arg("rule_id"), changes)
     return serializers.auto_mod_rule_payload(backend, rule)
 

@@ -4,22 +4,37 @@ from __future__ import annotations
 
 from typing import Any
 
-from ...backend import serializers
+from ...backend import errors, serializers
+from .._inputs import integer, snowflake, text
 from ..router import RequestContext, route
 
 
 @route("POST", "/stage-instances")
 def create_stage_instance(ctx: RequestContext) -> Any:
     backend = ctx.backend
-    # send_start_notification and guild_scheduled_event_id have no offline effect
-    # and are accepted and discarded.
     body = ctx.fields(
-        "channel_id", "topic", "privacy_level", ignore=("send_start_notification", "guild_scheduled_event_id")
+        "privacy_level",
+        "guild_scheduled_event_id",
+        required=("channel_id", "topic"),
+        ignore=("send_start_notification",),
+        validate={
+            "channel_id": snowflake,
+            "topic": text,
+            "privacy_level": integer,
+            "guild_scheduled_event_id": snowflake,
+        },
     )
-    channel_id = int(body["channel_id"])
-    ctx.require_channel_permissions(channel_id, "manage_channels")
+    channel = ctx.require_channel_permissions(body["channel_id"], "manage_channels")
+    event_id = body.get("guild_scheduled_event_id")
+    if event_id is not None and channel.guild_id is not None:
+        event = backend.get_scheduled_event(channel.guild_id, event_id)
+        if event.channel_id != channel.id:
+            raise errors.invalid_form_body("The scheduled event must use this stage channel")
     instance = backend.create_stage_instance(
-        channel_id, body.get("topic") or "", privacy_level=int(body.get("privacy_level", 2))
+        channel.id,
+        body["topic"],
+        privacy_level=body.get("privacy_level", 2),
+        scheduled_event_id=event_id,
     )
     return serializers.stage_instance_payload(instance)
 
@@ -34,7 +49,7 @@ def edit_stage_instance(ctx: RequestContext) -> Any:
     backend = ctx.backend
     channel_id = ctx.int_arg("channel_id")
     ctx.require_channel_permissions(channel_id, "manage_channels")
-    body = ctx.fields("topic", "privacy_level")
+    body = ctx.fields("topic", "privacy_level", validate={"topic": text, "privacy_level": integer})
     changes: dict[str, Any] = {}
     if "topic" in body:
         changes["topic"] = body["topic"]

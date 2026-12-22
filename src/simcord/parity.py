@@ -1,15 +1,14 @@
 """Auto-generated route inventory for the parity matrix.
 
 The route table is the source of truth for what is implemented; the docs page
-embeds the generated sections between markers so they cannot rot. Two sections
-are generated:
+embeds the generated sections between markers so they cannot rot.
 
-* the **implemented** routes (from simcord's own route table), and
-* the **not-yet-implemented** discord.py REST methods, derived by reading the
-  ``Route(...)`` literals out of ``discord.http.HTTPClient`` and subtracting the
-  ones simcord serves — so a discord.py upgrade that adds or renames a route
-  changes this list, making the committed matrix stale until it is regenerated
-  (``tests/unit/test_parity.py`` enforces sync). That is the parity drift guard.
+* implemented routes from simcord's route table;
+* gaps derived from `Route(...)` literals in `discord.http.HTTPClient`, plus
+  documented literal routes outside that SDK surface;
+* classified REST query options and body inputs that are accepted without effect.
+
+`tests/unit/test_parity.py` enforces sync.
 
 Regenerate with ``python -m simcord.parity docs/parity-matrix.md``.
 """
@@ -24,7 +23,12 @@ from pathlib import Path
 from typing import TypeVar
 
 from .http import routes as _routes  # noqa: F401  — importing registers every route handler
+from .http._inputs import NO_EFFECT, PENDING_INPUTS, QUERY, QUERY_REFUSED
 from .http.router import _ROUTES
+
+# Documented Discord literal routes absent from discord.py's HTTPClient that
+# collide with implemented ID wildcards if routing ever regresses.
+EXTRA_GAPS = (("GET", "/guilds/{guild_id}/members/search"),)
 
 BEGIN_MARKER = "<!-- routes:begin (generated — do not edit by hand) -->"
 END_MARKER = "<!-- routes:end -->"
@@ -32,6 +36,8 @@ GAPS_BEGIN_MARKER = "<!-- gaps:begin (generated — do not edit by hand) -->"
 GAPS_END_MARKER = "<!-- gaps:end -->"
 OOS_BEGIN_MARKER = "<!-- out-of-scope:begin (generated — do not edit by hand) -->"
 OOS_END_MARKER = "<!-- out-of-scope:end -->"
+INPUTS_BEGIN_MARKER = "<!-- inputs:begin (generated — do not edit by hand) -->"
+INPUTS_END_MARKER = "<!-- inputs:end -->"
 
 _R = TypeVar("_R", bound=tuple[str, ...])
 
@@ -141,8 +147,8 @@ def implemented_routes() -> list[tuple[str, str]]:
     """Every implemented (method, path template), sorted by path then method."""
     out = []
     for method, handlers in _ROUTES.items():
-        for segments, _handler in handlers:
-            out.append((method, "/" + "/".join(segments)))
+        for _segments, _handler, template in handlers:
+            out.append((method, template))
     return sorted(out, key=lambda r: (r[1], _METHOD_ORDER.get(r[0], 9)))
 
 
@@ -185,6 +191,11 @@ def unimplemented_routes() -> list[tuple[str, str, str]]:
         for verb, path in built:
             if (verb, path) not in implemented:
                 gaps.add((name, verb, path))
+    seen = {(verb, path) for _, verb, path in gaps}
+    for verb, path in EXTRA_GAPS:
+        normalized = _normalize(path)
+        if (verb, normalized) not in implemented and (verb, normalized) not in seen:
+            gaps.add(("—", verb, normalized))
     return sorted(gaps, key=lambda g: (g[2], _METHOD_ORDER.get(g[1], 9), g[0]))
 
 
@@ -230,7 +241,7 @@ def gaps_section() -> str:
     lines = [
         GAPS_BEGIN_MARKER,
         "",
-        f"**{len(gaps)} discord.py REST routes are not yet implemented**, grouped by resource "
+        f"**{len(gaps)} Discord REST routes are not yet implemented**, grouped by resource "
         "below; calling one fails loudly with `RouteNotImplemented` (path parameters shown as "
         "`{}`). Open an issue if your bot needs one.",
         "",
@@ -264,6 +275,47 @@ def out_of_scope_section() -> str:
     return "\n".join(lines)
 
 
+def inputs_section() -> str:
+    """Render the query inventory and public list of discarded body inputs."""
+    lines = [
+        INPUTS_BEGIN_MARKER,
+        "",
+        "Routes not listed for query options accept none. Unknown query options raise `UnsupportedField`.",
+        "",
+        "| Route | Query option | Behavior |",
+        "| --- | --- | --- |",
+    ]
+    for method, path in sorted(QUERY.keys() | QUERY_REFUSED.keys()):
+        key = (method, path, "query")
+        for name in sorted(
+            QUERY.get((method, path), {}).keys() | QUERY_REFUSED.get((method, path), {}).keys()
+        ):
+            refused = QUERY_REFUSED.get((method, path), {}).get(name)
+            pending = PENDING_INPUTS.get(key, {}).get(name)
+            ignored = NO_EFFECT.get(key, {}).get(name)
+            if refused is not None:
+                status = f"Refused: {refused}"
+            elif pending is not None:
+                status = f"Pending {pending}; currently has no effect."
+            elif ignored is not None:
+                status = f"No effect: {ignored}"
+            else:
+                status = "Implemented"
+            lines.append(f"| `{method} {path}` | `{name}` | {status} |")
+    lines += ["", "| Route | Body input accepted without effect | Reason |", "| --- | --- | --- |"]
+    for key in sorted(NO_EFFECT.keys() | PENDING_INPUTS.keys()):
+        method, path, location = key
+        if location == "body":
+            entries = {
+                **NO_EFFECT.get(key, {}),
+                **{name: f"Pending {item}." for name, item in PENDING_INPUTS.get(key, {}).items()},
+            }
+            lines += [
+                f"| `{method} {path}` | `{name}` | {reason} |" for name, reason in sorted(entries.items())
+            ]
+    return "\n".join([*lines, "", INPUTS_END_MARKER])
+
+
 def _replace_section(text: str, begin: str, end: str, section: str) -> str:
     start = text.index(begin)
     stop = text.index(end) + len(end)
@@ -276,6 +328,7 @@ def update_matrix(path: Path) -> bool:
     updated = _replace_section(text, BEGIN_MARKER, END_MARKER, routes_section())
     updated = _replace_section(updated, GAPS_BEGIN_MARKER, GAPS_END_MARKER, gaps_section())
     updated = _replace_section(updated, OOS_BEGIN_MARKER, OOS_END_MARKER, out_of_scope_section())
+    updated = _replace_section(updated, INPUTS_BEGIN_MARKER, INPUTS_END_MARKER, inputs_section())
     if updated != text:
         path.write_text(updated)
         return True

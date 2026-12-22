@@ -24,6 +24,8 @@ from dataclasses import fields
 
 import discord
 import pytest
+from _world import build_world, resolve, state
+from discord.http import Route
 
 from simcord.backend.models import Channel
 from simcord.enums import ChannelType
@@ -358,3 +360,140 @@ async def test_forum_thread_create_field_honesty(env):
         json={"name": "post", "message": {"content": "hi"}, "applied_tags": []},
     )
     assert thread["message"]["content"] == "hi"
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"after": "bad"},
+        {"before": -1},
+        {"around": 1.5},
+        {"after": 1, "before": 2},
+        {"around": 1, "before": 2},
+        {"around": 1, "after": 2},
+        {"limit": 0},
+        {"limit": 101},
+    ],
+)
+async def test_invalid_history_query_raises_discord_400(env, channel, params):
+    before = state(env.backend)
+    with pytest.raises(discord.HTTPException) as caught:
+        await env.bot.http.request(Route("GET", f"/channels/{channel.id}/messages"), params=params)
+    assert (caught.value.status, caught.value.code) == (400, 50035)
+    assert state(env.backend) == before
+
+
+@pytest.mark.parametrize("limit", [1, 100])
+def test_history_accepts_both_limit_boundaries(limit):
+    world = build_world()
+    rows = router.dispatch(world.backend, "GET", f"/channels/{world.text}/messages", params={"limit": limit})
+    assert len(rows) == min(limit, len(world.backend.messages[world.text]))
+
+
+async def test_unknown_inline_query_is_not_discarded(env, channel):
+    with pytest.raises(router.UnsupportedField) as caught:
+        await env.bot.http.request(Route("GET", f"/channels/{channel.id}/messages?unknown_option=1"))
+    assert caught.value.fields == ["unknown_option"]
+
+
+@pytest.mark.parametrize(
+    "method,template,body",
+    [
+        ("POST", "/guilds/{guild_id}/scheduled-events", {}),
+        ("POST", "/stage-instances", {"topic": "Meeting"}),
+        ("POST", "/channels/{channel_id}/threads", {}),
+        ("POST", "/guilds/{guild_id}/auto-moderation/rules", {}),
+    ],
+)
+async def test_missing_fields_raise_discord_400(env, channel, method, template, body):
+    path = template.format(guild_id=env.guild.id, channel_id=channel.id)
+    before = state(env.backend)
+    with pytest.raises(discord.HTTPException) as caught:
+        await env.bot.http.request(Route(method, path), json=body)
+    assert (caught.value.status, caught.value.code) == (400, 50035)
+    assert state(env.backend) == before
+
+
+@pytest.mark.parametrize(
+    "method,template,make_body",
+    [
+        ("POST", "/users/@me/channels", lambda w: {"recipient_id": "bad"}),
+        ("POST", "/channels/{channel_id}/messages", lambda w: {"poll": {"question": ["bad"]}}),
+        ("POST", "/channels/{channel_id}/messages/bulk-delete", lambda w: {"messages": [w.msg, "bad"]}),
+        ("PATCH", "/guilds/{guild_id}/channels", lambda w: [{"id": w.text, "position": 42}, {"position": 3}]),
+        (
+            "PATCH",
+            "/guilds/{guild_id}/channels",
+            lambda w: [{"id": w.text, "position": 42}, {"id": w.voice, "parent_id": "bad"}],
+        ),
+        ("PATCH", "/guilds/{guild_id}/roles", lambda w: [{"id": w.role, "position": 1}, []]),
+        (
+            "PUT",
+            "/applications/{application_id}/guilds/{guild_id}/commands",
+            lambda w: [{"name": "new"}, {"type": 1}],
+        ),
+        ("PUT", "/channels/{channel_id}/permissions/{target_id}", lambda w: {"type": 0, "id": w.member_uid}),
+        ("POST", "/interactions/{interaction_id}/{token}/callback", lambda w: {"type": 4, "data": []}),
+        (
+            "POST",
+            "/guilds/{guild_id}/channels",
+            lambda w: {"name": "new", "permission_overwrites": [{"type": 0}]},
+        ),
+        (
+            "POST",
+            "/guilds/{guild_id}/scheduled-events",
+            lambda w: {
+                "name": "Meeting",
+                "privacy_level": 2,
+                "entity_type": 2,
+                "channel_id": w.voice,
+                "scheduled_start_time": "bad",
+            },
+        ),
+        (
+            "PATCH",
+            "/guilds/{guild_id}/scheduled-events/{event_id}",
+            lambda w: {"name": "Renamed", "scheduled_end_time": "bad"},
+        ),
+        (
+            "PATCH",
+            "/guilds/{guild_id}/voice-states/{user_id}",
+            lambda w: {"channel_id": w.voice, "suppress": True},
+        ),
+    ],
+)
+def test_malformed_body_does_not_change_existing_state(method, template, make_body):
+    world = build_world()
+    path = resolve(template, world)
+    before = state(world.backend)
+    with pytest.raises(router.BackendError) as caught:
+        router.dispatch(world.backend, method, path, json=make_body(world))
+    assert (caught.value.status, caught.value.code) == (400, 50035)
+    assert state(world.backend) == before
+
+
+@pytest.mark.parametrize("wait", [None, "false", "true"])
+async def test_response_switches_do_not_change_webhook_delivery(env, channel, wait):
+    webhook = await env.bot.get_channel(channel.id).create_webhook(name="Test")
+    response = await env.bot.http.request(
+        Route("POST", f"/webhooks/{webhook.id}/{webhook.token}"),
+        json={"content": "Delivered"},
+        params={} if wait is None else {"wait": wait},
+    )
+    assert (response is not None) == (wait == "true")
+    assert channel.history()[-1].content == "Delivered"
+
+
+@pytest.mark.parametrize("with_response", [None, "0", "1"])
+async def test_interaction_response_switch_preserves_acknowledgement(env, channel, alice, with_response):
+    record = env.backend.new_interaction(
+        type=2, channel_id=channel.id, user_id=alice.id, guild_id=env.guild.id
+    )
+    response = await env.bot.http.request(
+        Route("POST", f"/interactions/{record.id}/{record.token}/callback"),
+        json={"type": 4, "data": {"content": "Delivered"}},
+        params={} if with_response is None else {"with_response": with_response},
+    )
+    assert (response is not None) == (with_response == "1")
+    assert record.responded
+    assert env.backend.get_message(channel.id, record.message_id).content == "Delivered"

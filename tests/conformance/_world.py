@@ -10,6 +10,7 @@ against that world.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 
 from simcord.backend import Backend
@@ -43,6 +44,8 @@ class World:
     dm_uid: int
     interaction_token: str
     entitlement: int
+    callback_id: int
+    callback_token: str
     command: int
 
 
@@ -105,6 +108,7 @@ def build_world() -> World:
     # ``edit_bot_message`` (and thus ``ctx.fields``) call.
     interaction = b.new_interaction(type=2, channel_id=text.id, user_id=member.id, guild_id=gid)
     interaction.respond_with_message(msg.id, ephemeral=False)
+    callback = b.new_interaction(type=2, channel_id=text.id, user_id=member.id, guild_id=gid)
     sku = b.create_sku("Consumable", type=3)
     entitlement = b.seed_entitlement(sku.id, user_id=member.id)
     command = b.register_commands(gid, [{"name": "fuzz-command", "description": "Fuzz command"}])[0]
@@ -135,6 +139,8 @@ def build_world() -> World:
         dm_uid=dm.id,
         interaction_token=interaction.token,
         entitlement=entitlement.id,
+        callback_id=callback.id,
+        callback_token=callback.token,
         command=int(command["id"]),
     )
 
@@ -186,6 +192,8 @@ def _param(name: str, template: str, w: World) -> object | None:
         "command_id": w.command,
         "entitlement_id": w.entitlement,
         "answer_id": 1,
+        "emoji": "👍",
+        "interaction_id": w.callback_id,
     }
     if name in simple:
         return simple[name]
@@ -197,6 +205,8 @@ def _param(name: str, template: str, w: World) -> object | None:
     if name == "webhook_id":
         return w.backend.application_id if "/messages/" in template else w.webhook
     if name == "token":
+        if template.startswith("/interactions/"):
+            return w.callback_token
         # The ``/webhooks/{id}/{token}/messages/...`` family are interaction-response
         # routes keyed by an interaction token; plain webhook routes use the
         # webhook's own token.
@@ -207,3 +217,29 @@ def _param(name: str, template: str, w: World) -> object | None:
     # lost: ``test_every_write_route_is_classified`` flags any write route that is
     # neither vetted nor EXEMPT, so a new placeholder type surfaces there.
     return None
+
+
+def state(backend: Backend) -> dict:
+    """Canonical resources and emitted events, excluding request diagnostics."""
+    return deepcopy(
+        {
+            "resources": [
+                backend.guilds,
+                backend.users,
+                backend.channels,
+                backend.messages,
+                backend.invites,
+                backend.webhooks,
+                backend.dm_channels,
+                backend.application_emojis,
+                backend.stage_instances,
+                backend.interactions,
+                backend.commands,
+                backend.command_permissions,
+                backend.entitlements,
+                vars(backend.cdn),
+                backend._reserved_ids,
+            ],
+            "events": [entry for entry in backend.transcript if entry[0] == "GATEWAY"],
+        }
+    )

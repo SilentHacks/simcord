@@ -80,4 +80,8 @@ def get_reaction_users(ctx: RequestContext) -> Any:
     reaction = message.reaction_for(_emoji(ctx))
     if reaction is None:
         return []
-    return [dict(serializers.user_payload(backend.get_user(uid))) for uid in reaction.user_ids]
+    after = ctx.query.get("after", 0)
+    users = sorted(uid for uid in reaction.user_ids if uid > after)
+    return [
+        dict(serializers.user_payload(backend.get_user(uid))) for uid in users[: ctx.query.get("limit", 25)]
+    ]

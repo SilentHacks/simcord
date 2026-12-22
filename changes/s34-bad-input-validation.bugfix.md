@@ -1,0 +1,1 @@
+Missing required REST fields, malformed IDs and cursors, conflicting history cursors, and out-of-range limits now return Discord `400` (`50035`) errors without modifying state instead of raising raw Python exceptions.

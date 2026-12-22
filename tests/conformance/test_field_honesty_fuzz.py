@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pytest
-from _world import build_world, resolve
+from _world import build_world, resolve, state
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from _pytest.python import Metafunc
 
 from simcord.backend.errors import BackendError
+from simcord.http._inputs import NO_EFFECT, PENDING_INPUTS
 from simcord.http.router import RequestContext, UnsupportedField, dispatch
 from simcord.parity import implemented_routes
 
@@ -64,6 +65,7 @@ class Contract:
     kind: str  # "object" (fields) or "array" (list_fields)
     handled: frozenset[str]
     ignore: frozenset[str]
+    required: frozenset[str]
     reject: tuple[tuple[str, str], ...]
 
 
@@ -78,12 +80,24 @@ def _honesty_probe(captured: dict[str, object]) -> Iterator[None]:
     """
     orig_fields, orig_list = RequestContext.fields, RequestContext.list_fields
 
-    def probe_fields(self, *handled, ignore=(), reject=None, body=None):  # type: ignore[no-untyped-def]
-        captured["c"] = ("object", frozenset(handled), frozenset(ignore), tuple((reject or {}).items()))
+    def probe_fields(self, *handled, ignore=(), reject=None, body=None, required=(), validate=None):
+        captured["c"] = (
+            "object",
+            frozenset(handled) | frozenset(required),
+            frozenset(ignore),
+            tuple((reject or {}).items()),
+            frozenset(required),
+        )
         raise _Probe
 
-    def probe_list(self, *handled, ignore=()):  # type: ignore[no-untyped-def]
-        captured["c"] = ("array", frozenset(handled), frozenset(ignore), ())
+    def probe_list(self, *handled, ignore=(), required=(), validate=None):
+        captured["c"] = (
+            "array",
+            frozenset(handled) | frozenset(required),
+            frozenset(ignore),
+            (),
+            frozenset(required),
+        )
         raise _Probe
 
     RequestContext.fields = probe_fields  # type: ignore[method-assign]
@@ -128,15 +142,13 @@ def _discover() -> Discovery:
             try:
                 dispatch(world.backend, method, path, json={})
             except _Probe:
-                kind, handled, ignore, reject = captured["c"]  # type: ignore[misc]
-                contracts[method, template] = Contract(method, template, kind, handled, ignore, reject)
-            except Exception as exc:
-                # Narrow to Exception (not BaseException): _Probe is handled above, and
-                # a KeyboardInterrupt/SystemExit during discovery should propagate, not
-                # be silently recorded as a route reason.
-                # Ran clean (no honesty layer) or failed before it. Not masked: the
-                # completeness guard requires the route to be classified in EXEMPT,
-                # and this reason is surfaced there if it is not.
+                kind, handled, ignore, reject, required = captured["c"]  # type: ignore[misc]
+                contracts[method, template] = Contract(
+                    method, template, kind, handled, ignore, required=required, reject=reject
+                )
+            except BackendError as exc:
+                # Some routes can fail before the layer (e.g. a no-body route).
+                # Python exceptions are not part of the transport contract.
                 reasons[method, template] = f"reached no honesty layer ({type(exc).__name__}: {exc})"
             else:
                 reasons[method, template] = "ran to completion without calling the honesty layer"
@@ -179,6 +191,8 @@ def pytest_generate_tests(metafunc: Metafunc) -> None:
     routes = sorted(contracts)
     if metafunc.function.__name__ == "test_reject_reason_surfaces":
         routes = [r for r in routes if contracts[r].reject]
+    elif metafunc.function.__name__ == "test_required_fields_leave_state_unchanged":
+        routes = [r for r in routes if contracts[r].required]
     metafunc.parametrize("route", routes, ids=_ids)
 
 
@@ -213,12 +227,6 @@ EXEMPT: dict[tuple[str, str], str] = {
     ): "nested command array; each object is vetted before atomic registration",
     ("PUT", "/applications/{application_id}/guilds/{guild_id}/commands"): (
         "nested command array; each object is vetted before atomic registration"
-    ),
-    # Polymorphic envelope: {type, data} are both consumed, and the message-create
-    # `data` branch is vetted by bot_message via ctx.fields; the modal / autocomplete
-    # / update-message data shapes are read structurally, so no one field set applies.
-    ("POST", "/interactions/{interaction_id}/{token}/callback"): (
-        "polymorphic callback envelope; its message `data` is vetted via bot_message"
     ),
 }
 
@@ -270,8 +278,58 @@ def test_declared_field_not_rejected(route: tuple[str, str], data: st.DataObject
         pytest.fail(f"declared field {key!r} wrongly rejected on {_ids(route)}: {exc}")
     except BackendError:
         pass  # a bad *value* (e.g. unparseable id) is fine; only the key matters here
-    except Exception:
-        pass  # handler choking on a fuzzed value is not an honesty violation
+
+
+def test_required_fields_leave_state_unchanged(route):
+    method, template = route
+    world = build_world()
+    before = state(world.backend)
+    with pytest.raises(BackendError) as caught:
+        dispatch(
+            world.backend,
+            method,
+            resolve(template, world),
+            json=[{}] if _contracts()[route].kind == "array" else {},
+        )
+    assert (caught.value.status, caught.value.code) == (400, 50035)
+    assert state(world.backend) == before
+
+
+def test_discarded_inputs_are_in_public_inventory(monkeypatch):
+    ignored = {(c.method, c.template, "body", name) for c in _contracts().values() for name in c.ignore}
+    original = RequestContext.fields
+
+    def observe(ctx, *handled, ignore=(), **kwargs):
+        ignored.update((ctx.method, ctx.template, "body", name) for name in ignore)
+        return original(ctx, *handled, ignore=ignore, **kwargs)
+
+    monkeypatch.setattr(RequestContext, "fields", observe)
+    world = build_world()
+    b = world.backend
+    callback = f"/interactions/{world.callback_id}/{world.callback_token}/callback"
+    dispatch(
+        b,
+        "POST",
+        f"/channels/{world.forum}/threads",
+        json={"name": "Topic", "message": {"content": "Starter"}},
+    )
+    dispatch(b, "POST", callback, json={"type": 5})
+    followup = f"/webhooks/{world.app_id}/{world.callback_token}"
+    dispatch(b, "POST", followup, json={"content": "Complete the deferred response"})
+    dispatch(b, "POST", followup, json={"content": "Follow up"})
+    world = build_world()
+    b = world.backend
+    b.interactions[world.callback_id].source_message_id = world.msg
+    callback = f"/interactions/{world.callback_id}/{world.callback_token}/callback"
+    dispatch(b, "POST", callback, json={"type": 7, "data": {"content": "Updated"}})
+    public = {
+        (*key, name)
+        for inventory in (NO_EFFECT, PENDING_INPUTS)
+        for key, names in inventory.items()
+        if key[-1] == "body"
+        for name in names
+    }
+    assert ignored == public
 
 
 def test_reject_reason_surfaces(route: tuple[str, str]) -> None:

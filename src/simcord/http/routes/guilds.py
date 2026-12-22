@@ -6,10 +6,20 @@ from typing import Any
 
 from ...backend import errors, serializers
 from ...backend.access import channel_viewable
-from ...backend.models import Overwrite
-from ...enums import AuditLogAction, ChannelType, OverwriteType
+from ...enums import AuditLogAction, ChannelType
+from .._inputs import (
+    PRUNE_ROLES_REASON,
+    array_of,
+    boolean,
+    integer,
+    nullable,
+    object_value,
+    snowflake,
+    text,
+    timestamp,
+)
 from ..router import RequestContext, route
-from .channels import validate_channel_fields
+from .channels import CHANNEL_VALIDATORS, forum_tags, validate_channel_fields
 
 
 @route("POST", "/guilds")
@@ -17,8 +27,8 @@ def create_guild(ctx: RequestContext) -> Any:
     # A bot that creates a guild becomes its owner, exactly as on real Discord.
     # ``icon`` is accepted and discarded: there is no image rendering offline.
     backend = ctx.backend
-    body = ctx.fields("name", ignore=("icon",))
-    guild = backend.create_guild(body.get("name") or "Guild", owner_id=backend.bot_user.id)
+    body = ctx.fields(required=("name",), ignore=("icon",), validate={"name": text})
+    guild = backend.create_guild(body["name"] or "Guild", owner_id=backend.bot_user.id)
     return dict(serializers.guild_payload(backend, guild))
 
 
@@ -66,15 +76,7 @@ def edit_guild(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, "manage_guild")
-    body = ctx.fields(*_GUILD_EDITABLE)
-    changes: dict[str, Any] = {}
-    for key in _GUILD_EDITABLE:
-        if key not in body:
-            continue
-        value = body[key]
-        if key in _GUILD_CHANNEL_FIELDS and value is not None:
-            value = int(value)
-        changes[key] = value
+    changes = ctx.fields(*_GUILD_EDITABLE, validate=dict.fromkeys(_GUILD_CHANNEL_FIELDS, nullable(snowflake)))
     old = {key: getattr(backend.get_guild(guild_id), key) for key in changes}
     guild = backend.edit_guild(guild_id, changes)
     audit_changes = [
@@ -105,7 +107,7 @@ def create_guild_channel(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, "manage_channels")
-    normalized_body = dict(ctx.body())
+    normalized_body = {} if ctx.json is None else dict(object_value(ctx.json, "body"))
     if normalized_body.get("nsfw") is False:
         normalized_body.pop("nsfw")
     # Scalar fields mapped 1:1 onto the Channel model; overwrites are applied
@@ -113,7 +115,6 @@ def create_guild_channel(ctx: RequestContext) -> Any:
     # default_* forum settings, ...) is unmodelled and so fails loudly rather than
     # being silently dropped.
     body = ctx.fields(
-        "name",
         "type",
         "topic",
         "rate_limit_per_user",
@@ -124,38 +125,30 @@ def create_guild_channel(ctx: RequestContext) -> Any:
         "position",
         "flags",
         "available_tags",
-        ignore=("permission_overwrites",),
+        "permission_overwrites",
+        required=("name",),
+        validate=CHANNEL_VALIDATORS,
         reject={"nsfw": "NSFW channel features are not supported."},
         body=normalized_body,
     )
-    validate_channel_fields(body, int(body.get("type", ChannelType.TEXT)))
-    overwrites = [
-        Overwrite(
-            target_id=int(o["id"]),
-            type=OverwriteType(int(o["type"])),
-            allow=int(o.get("allow", 0)),
-            deny=int(o.get("deny", 0)),
-        )
-        for o in ctx.body().get("permission_overwrites") or []
-    ]
+    validate_channel_fields(body, body.get("type", ChannelType.TEXT))
+    overwrites = body.get("permission_overwrites", [])
     fields: dict[str, Any] = {}
     for key in ("topic", "rate_limit_per_user", "bitrate", "user_limit", "rtc_region"):
         if body.get(key) is not None:
             fields[key] = body[key]
     if "flags" in body:
-        fields["flags"] = int(body["flags"])
+        fields["flags"] = body["flags"]
     if "available_tags" in body:
-        fields["available_tags"] = [
-            {**tag, "id": str(tag.get("id") or backend.snowflake())} for tag in body["available_tags"]
-        ]
+        fields["available_tags"] = forum_tags(ctx, body["available_tags"])
     if body.get("parent_id") is not None:
-        fields["parent_id"] = int(body["parent_id"])
+        fields["parent_id"] = body["parent_id"]
     if body.get("position") is not None:
-        fields["position"] = int(body["position"])
+        fields["position"] = body["position"]
     channel = backend.create_channel(
         guild_id,
         body.get("name"),
-        type=int(body.get("type", ChannelType.TEXT)),
+        type=body.get("type", ChannelType.TEXT),
         overwrites=overwrites,
         **fields,
     )
@@ -188,8 +181,8 @@ def list_members(ctx: RequestContext) -> Any:
     # (Guild.query_members), already served by the fake websocket.
     backend = ctx.backend
     guild = backend.get_guild(ctx.int_arg("guild_id"))
-    limit = int(ctx.params.get("limit", 1))
-    after = int(ctx.params.get("after", 0))
+    limit = ctx.query.get("limit", 1)
+    after = ctx.query.get("after", 0)
     members = [m for m in sorted(guild.members.values(), key=lambda m: m.user_id) if m.user_id > after]
     return [dict(serializers.member_payload(backend, guild, m)) for m in members[:limit]]
 
@@ -209,7 +202,22 @@ def edit_member(ctx: RequestContext) -> Any:
     user_id = ctx.int_arg("user_id")
     guild = backend.get_guild(guild_id)
     member = backend.get_member(guild_id, user_id)
-    body = ctx.fields("nick", "roles", "communication_disabled_until", "mute", "deaf", "channel_id")
+    body = ctx.fields(
+        "nick",
+        "roles",
+        "communication_disabled_until",
+        "mute",
+        "deaf",
+        "channel_id",
+        validate={
+            "nick": nullable(text),
+            "roles": array_of(snowflake),
+            "channel_id": nullable(snowflake),
+            "communication_disabled_until": nullable(timestamp),
+            "mute": boolean,
+            "deaf": boolean,
+        },
+    )
     bot_id = backend.bot_user.id
 
     # Validate every change before applying any of them, then hand the whole set
@@ -227,7 +235,7 @@ def edit_member(ctx: RequestContext) -> Any:
         changes["nick"] = body["nick"]
     if "roles" in body:
         ctx.require_guild_permissions(guild_id, "manage_roles")
-        new_roles = [int(r) for r in body["roles"]]
+        new_roles = body["roles"]
         for role_id in set(new_roles) ^ set(member.role_ids):  # only the added/removed roles
             backend.require_role_assignable(guild_id, bot_id, role_id)
         changes["role_ids"] = new_roles
@@ -245,7 +253,7 @@ def edit_member(ctx: RequestContext) -> Any:
     if "channel_id" in body:
         ctx.require_guild_permissions(guild_id, "move_members")
         backend.require_hierarchy(guild_id, bot_id, user_id)
-        target_channel = None if body["channel_id"] is None else int(body["channel_id"])
+        target_channel = body["channel_id"]
         if target_channel is not None:
             destination = backend.get_channel(target_channel)
             if destination.guild_id != guild_id:
@@ -311,7 +319,7 @@ def edit_my_member(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
     guild = backend.get_guild(guild_id)
     bot_id = backend.bot_user.id
-    body = ctx.fields("nick")
+    body = ctx.fields("nick", validate={"nick": nullable(text)})
     if "nick" in body:
         ctx.require_guild_permissions(guild_id, "change_nickname")
         member = backend.edit_member(guild_id, bot_id, {"nick": body["nick"]})
@@ -398,10 +406,10 @@ def bulk_ban(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, "ban_members", "manage_guild")
     guild = backend.get_guild(guild_id)
-    # delete_message_seconds is accepted-and-discarded: simcord does not model
-    # message purging on ban, but an unrecognised key must still fail loudly.
-    body = ctx.fields("user_ids", ignore=("delete_message_seconds",))
-    user_ids = [int(u) for u in body.get("user_ids") or []]
+    body = ctx.fields(
+        required=("user_ids",), ignore=("delete_message_seconds",), validate={"user_ids": array_of(snowflake)}
+    )
+    user_ids = body["user_ids"]
     if not user_ids:
         # Real Discord 400s a bulk ban with no users; the per-user failed list is
         # how it reports users that simply could not be banned (a 200 response).
@@ -452,19 +460,13 @@ def prune_members(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, "kick_members")
     guild = backend.get_guild(guild_id)
-    # ``include_roles`` is deliberately rejected, not silently dropped: simcord
-    # models "inactive" as "roleless" (see _prunable), so honouring a role filter
-    # would prune a different cohort than asked. The reason rides on the error so
-    # it reads as a considered gap rather than an unfinished route.
     body = ctx.fields(
         "days",
         "compute_prune_count",
-        reject={
-            "include_roles": (
-                "simcord models prune eligibility as 'member has no roles', so it cannot honour "
-                "a role-filtered prune without removing a different cohort than asked; this gap "
-                "is deliberate, not an unfinished route."
-            )
+        reject={"include_roles": PRUNE_ROLES_REASON},
+        validate={
+            "days": lambda value, name: integer(value, name, minimum=1, maximum=30),
+            "compute_prune_count": boolean,
         },
     )
     targets = _prunable(backend, guild)
@@ -478,7 +480,7 @@ def prune_members(ctx: RequestContext) -> Any:
         reason=ctx.reason,
     )
     # discord.py serialises compute_prune_count as the string "true"/"false".
-    compute = str(body.get("compute_prune_count", "true")).lower() != "false"
+    compute = body.get("compute_prune_count", True)
     return {"pruned": len(targets) if compute else None}
 
 
@@ -489,7 +491,14 @@ def _ban_payload(ctx: RequestContext, user_id: int, reason: Any) -> dict[str, An
 @route("GET", "/guilds/{guild_id}/bans")
 def get_bans(ctx: RequestContext) -> Any:
     guild = ctx.backend.get_guild(ctx.int_arg("guild_id"))
-    return [_ban_payload(ctx, uid, reason) for uid, reason in guild.bans.items()]
+    before = ctx.query.get("before")
+    after = ctx.query.get("after", 0)
+    limit = ctx.query.get("limit", 1000)
+    if before is not None:
+        ids = sorted(uid for uid in guild.bans if uid < before)[-limit:]
+    else:
+        ids = sorted(uid for uid in guild.bans if uid > after)[:limit]
+    return [_ban_payload(ctx, uid, guild.bans[uid]) for uid in ids]
 
 
 @route("GET", "/guilds/{guild_id}/bans/{user_id}")
@@ -503,14 +512,21 @@ def get_ban(ctx: RequestContext) -> Any:
 
 def _edit_voice_state(ctx: RequestContext, guild_id: int, user_id: int) -> None:
     backend = ctx.backend
-    # Validate the body before the state lookup so an unmodelled field fails
-    # loudly even for a member who is not connected. channel_id is sent for
-    # server-side validation but never moves the member here (suppress /
-    # request-to-speak only), so it is accepted-and-discarded.
-    body = ctx.fields("suppress", "request_to_speak_timestamp", ignore=("channel_id",))
+    body = ctx.fields(
+        "suppress",
+        "request_to_speak_timestamp",
+        "channel_id",
+        validate={
+            "channel_id": snowflake,
+            "request_to_speak_timestamp": nullable(timestamp),
+            "suppress": boolean,
+        },
+    )
     state = backend.get_guild(guild_id).voice_states.get(user_id)
     if state is None:
         raise errors.target_not_connected_to_voice()
+    if "channel_id" in body and body["channel_id"] != state.channel_id:
+        raise errors.invalid_form_body("channel_id must match the user's connected channel")
     flags: dict[str, Any] = {}
     if "suppress" in body:
         flags["suppress"] = bool(body["suppress"])
@@ -565,27 +581,48 @@ def get_vanity_url(ctx: RequestContext) -> Any:
     return {"code": guild.vanity_url_code, "uses": invite.uses if invite else 0}
 
 
+_ROLE_FIELDS = ("name", "permissions", "hoist", "mentionable", "color", "colors")
+_ROLE_VALIDATORS = {
+    "name": nullable(text),
+    "permissions": nullable(snowflake),
+    "color": nullable(integer),
+    "colors": nullable(object_value),
+}
+
+
+def _role_color(ctx: RequestContext, body: dict[str, Any]) -> int | None:
+    colors = body.get("colors") or {}
+    refused = {
+        name: "Gradient role colors are not modeled."
+        for name in ("secondary_color", "tertiary_color")
+        if colors.get(name) is not None
+    }
+    neutral = tuple(name for name in ("secondary_color", "tertiary_color") if name not in refused)
+    fields = ctx.fields(
+        "primary_color", *neutral, reject=refused, body=colors, validate={"primary_color": nullable(integer)}
+    )
+    return fields.get("primary_color", body.get("color"))
+
+
 @route("POST", "/guilds/{guild_id}/roles")
 def create_role(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     bot_id = backend.bot_user.id
     ctx.require_guild_permissions(guild_id, "manage_roles")
-    body = ctx.fields("name", "permissions", "hoist", "mentionable", "color", "colors")
-    new_permissions = int(body.get("permissions") or 0)
+    body = ctx.fields(*_ROLE_FIELDS, validate=_ROLE_VALIDATORS)
+    new_permissions = body.get("permissions") or 0
     backend.require_can_grant(guild_id, bot_id, new_permissions)
     # Newer discord.py sends the gradient-colour object; we model a single colour,
     # so honour its primary (mirrors edit_role).
-    color = int(body.get("color") or 0)
-    if body.get("colors") is not None and body["colors"].get("primary_color") is not None:
-        color = int(body["colors"]["primary_color"])
+    color = _role_color(ctx, body)
     role = backend.create_role(
         guild_id,
         body.get("name") or "new role",
         permissions=new_permissions,
         hoist=bool(body.get("hoist", False)),
         mentionable=bool(body.get("mentionable", False)),
-        color=color,
+        color=color if color is not None else 0,
     )
     backend.record_audit_log(
         guild_id,
@@ -605,23 +642,23 @@ def edit_role(ctx: RequestContext) -> Any:
     bot_id = backend.bot_user.id
     ctx.require_guild_permissions(guild_id, "manage_roles")
     backend.get_role(guild_id, role_id)
-    body = ctx.fields("name", "hoist", "mentionable", "color", "colors", "permissions")
+    body = ctx.fields(*_ROLE_FIELDS, validate=_ROLE_VALIDATORS)
 
     # Validate before mutating: a role above the bot can't be edited, and the
     # bot can't grant permissions it lacks.
     backend.require_role_assignable(guild_id, bot_id, role_id)
     if "permissions" in body and body["permissions"] is not None:
-        backend.require_can_grant(guild_id, bot_id, int(body["permissions"]))
+        backend.require_can_grant(guild_id, bot_id, body["permissions"])
 
     changes: dict[str, Any] = {
         key: body[key] for key in ("name", "hoist", "mentionable", "color") if body.get(key) is not None
     }
-    # Newer discord.py sends the gradient-colour object; we model a single colour,
-    # so honour its primary and let the (unmodelled) gradient parts ride along.
-    if body.get("colors") is not None and body["colors"].get("primary_color") is not None:
-        changes["color"] = body["colors"]["primary_color"]
-    if "permissions" in body and body["permissions"] is not None:
-        changes["permissions"] = int(body["permissions"])
+    if "colors" in body:
+        color = _role_color(ctx, body)
+        if color is not None:
+            changes["color"] = color
+    if body.get("permissions") is not None:
+        changes["permissions"] = body["permissions"]
     old = {key: getattr(backend.get_role(guild_id, role_id), key) for key in changes}
     role = backend.edit_role(guild_id, role_id, changes)
     audit_changes = [
@@ -675,7 +712,9 @@ def move_role_positions(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
     bot_id = backend.bot_user.id
     ctx.require_guild_permissions(guild_id, "manage_roles")
-    positions = ctx.list_fields("id", "position")
+    positions = ctx.list_fields(
+        "position", required=("id",), validate={"id": snowflake, "position": nullable(integer)}
+    )
     # Validate the whole batch before moving anything: the bot can neither touch a
     # role at/above its own top role nor lift one to/above it. Rejecting up front
     # keeps the move atomic, as on real Discord, rather than half-applying it.

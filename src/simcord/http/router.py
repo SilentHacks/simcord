@@ -14,12 +14,14 @@ import json as _json
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
+from urllib.parse import parse_qsl
 
 from ..backend import Backend, errors
 from ..backend.errors import BackendError, UnavailableGuildRequest
 from ..backend.models import Channel, Message
 from ..enums import CallbackType
 from ..types import HttpLogEntry
+from ._inputs import NO_EFFECT, PENDING_INPUTS, QUERY, QUERY_REFUSED, snowflake
 
 
 class RouteNotImplemented(BackendError):
@@ -78,7 +80,7 @@ class RequestContext:
     backend: Backend
     args: dict[str, str]
     json: Any | None = None
-    params: dict[str, Any] = field(default_factory=dict)
+    query: Mapping[str, Any] = field(default_factory=dict)
     files: list[Any] = field(default_factory=list)
     #: The ``X-Audit-Log-Reason`` discord.py attached to this call, if any.
     reason: str | None = None
@@ -86,6 +88,7 @@ class RequestContext:
     path: str = ""
     #: Portal/API authorization, independent of the Gateway identify mask.
     message_content_access: bool = True
+    template: str = ""
 
     def int_arg(self, name: str) -> int:
         return int(self.args[name])
@@ -95,7 +98,9 @@ class RequestContext:
         *handled: str,
         ignore: tuple[str, ...] = (),
         reject: Mapping[str, str] | None = None,
-        body: Mapping[str, Any] | None = None,
+        body: Any = None,
+        required: tuple[str, ...] = (),
+        validate: Mapping[str, Callable[[Any, str], Any]] | None = None,
     ) -> dict[str, Any]:
         """Pull the recognised ``handled`` keys out of the JSON body, failing
         loudly on any other key.
@@ -114,7 +119,25 @@ class RequestContext:
         a forum post's starter ``message``), so those structured payloads get the
         same honesty guarantee as a top-level body instead of being read key-by-key.
         """
-        body = self.body() if body is None else body
+        if body is None:
+            body = {} if self.json is None else self.json
+        if not isinstance(body, Mapping):
+            raise errors.invalid_form_body("Expected a JSON object")
+        key = (self.method, self.template, "body")
+        for name in ignore:
+            if name not in NO_EFFECT.get(key, {}) and name not in PENDING_INPUTS.get(key, {}):
+                raise AssertionError(f"Undocumented ignored input: {key}: {name}")
+        return self._fields(body, (*handled, *required), ignore, reject, required, validate)
+
+    def _fields(
+        self,
+        body: Mapping[str, Any],
+        handled: tuple[str, ...],
+        ignore: tuple[str, ...] = (),
+        reject: Mapping[str, str] | None = None,
+        required: tuple[str, ...] = (),
+        validate: Mapping[str, Callable[[Any, str], Any]] | None = None,
+    ) -> dict[str, Any]:
         reject = reject or {}
         refused = sorted(key for key in reject if key in body)
         if refused:
@@ -125,24 +148,29 @@ class RequestContext:
         unsupported = sorted(key for key in body if key not in allowed)
         if unsupported:
             raise UnsupportedField(self.method, self.path, unsupported)
-        return {key: body[key] for key in handled if key in body}
+        missing = [key for key in required if key not in body]
+        if missing:
+            raise errors.invalid_form_body(f"Required fields: {', '.join(missing)}")
+        return {
+            key: validate[key](body[key], key) if validate is not None and key in validate else body[key]
+            for key in handled
+            if key in body
+        }
 
-    def list_fields(self, *handled: str, ignore: tuple[str, ...] = ()) -> list[dict[str, Any]]:
-        """The :meth:`fields` honesty guarantee for JSON-array bodies.
-
-        The bulk reorder endpoints (``PATCH /guilds/{id}/roles`` and
-        ``PATCH /guilds/{id}/channels``) send a *list* of per-item dicts rather
-        than a single object, so :meth:`fields` does not apply. Vet every item's
-        keys the same way — anything neither handled nor ignored across any item
-        raises :class:`UnsupportedField` — and return the items unchanged so a
-        parity gap in a bulk payload is just as loud as in a scalar one.
-        """
-        items = [item for item in (self.json or []) if isinstance(item, Mapping)]
-        allowed = set(handled) | set(ignore)
-        unsupported = sorted({key for item in items for key in item if key not in allowed})
-        if unsupported:
-            raise UnsupportedField(self.method, self.path, unsupported)
-        return [dict(item) for item in items]
+    def list_fields(
+        self,
+        *handled: str,
+        ignore: tuple[str, ...] = (),
+        required: tuple[str, ...] = (),
+        validate: Mapping[str, Callable[[Any, str], Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Validate every item of a JSON array before the handler changes state."""
+        if not isinstance(self.json, list) or not all(isinstance(item, Mapping) for item in self.json):
+            raise errors.invalid_form_body("Expected an array of JSON objects")
+        return [
+            self.fields(*handled, ignore=ignore, body=item, required=required, validate=validate)
+            for item in self.json
+        ]
 
     def require_channel_permissions(self, channel_id: int, *names: str, denied_code: int = 50013) -> Channel:
         """Check the bot has ``names`` in a channel; return the channel.
@@ -190,13 +218,70 @@ class RequestContext:
         return attachments
 
 
+class _QueryMap(Mapping[str, Any]):
+    """Read-only view of validated query options for a matched route.
+
+    Reading an option that is undeclared, pending, or marked no-effect raises
+    :class:`AssertionError`, so a handler cannot quietly depend on an option
+    the route's query inventory does not expose to it.
+    """
+
+    def __init__(self, values: dict[str, Any], allowed: frozenset[str], route_label: str) -> None:
+        self._values = values
+        self._allowed = allowed
+        self._route = route_label
+
+    def _check(self, key: object) -> None:
+        if not isinstance(key, str) or key not in self._allowed:
+            raise AssertionError(f"Handler read undeclared query option {key!r} on '{self._route}'")
+
+    def __getitem__(self, key: str) -> Any:
+        self._check(key)
+        return self._values[key]
+
+    def __contains__(self, key: object) -> bool:
+        self._check(key)
+        return key in self._values
+
+    def get(self, key: str, default: Any = None) -> Any:
+        self._check(key)
+        return self._values.get(key, default)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+
 Handler = Callable[[RequestContext], Any]
-_ROUTES: dict[str, list[tuple[list[str], Handler]]] = {}
+_ROUTES: dict[str, list[tuple[list[str], Handler, str]]] = {}
+
+
+def _match(template: list[str], segments: list[str]) -> dict[str, str] | None:
+    if len(template) != len(segments):
+        return None
+    args = {}
+    for tpl, seg in zip(template, segments, strict=True):
+        if tpl.startswith("{"):
+            name = tpl[1:-1]
+            if name.endswith("_id") and not (seg.isascii() and seg.isdecimal()):
+                return None
+            args[name] = seg
+        elif tpl != seg:
+            return None
+    return args
+
+
+def _specificity(template: list[str]) -> tuple[bool, ...]:
+    return tuple(not segment.startswith("{") for segment in template)
 
 
 def route(method: str, template: str) -> Callable[[Handler], Handler]:
     def decorator(func: Handler) -> Handler:
-        _ROUTES.setdefault(method, []).append((template.strip("/").split("/"), func))
+        routes = _ROUTES.setdefault(method, [])
+        routes.append((template.strip("/").split("/"), func, template))
+        routes.sort(key=lambda entry: _specificity(entry[0]), reverse=True)
         return func
 
     return decorator
@@ -213,6 +298,7 @@ def dispatch(
     reason: str | None = None,
     message_content_access: bool = True,
 ) -> Any:
+    path, _, query_string = path.partition("?")
     entry_index = len(backend.http_requests)
     backend.http_requests.append(
         HttpLogEntry(method, path, copy.deepcopy(params or {}), copy.deepcopy(json), reason)
@@ -221,41 +307,30 @@ def dispatch(
         ("HTTP", f"{method} {path}", copy.deepcopy(json) if isinstance(json, dict) else None)
     )
     segments = path.strip("/").split("/")
-    # Prefer the most-literal match so e.g. ".../messages/pins" beats ".../messages/{message_id}".
-    best: tuple[int, dict[str, str], Handler, list[str]] | None = None
-    for template, handler in _ROUTES.get(method, ()):
-        if len(template) != len(segments):
-            continue
-        args: dict[str, str] = {}
-        literals = 0
-        for tpl, seg in zip(template, segments, strict=True):
-            if tpl.startswith("{") and tpl.endswith("}"):
-                args[tpl[1:-1]] = seg
-            elif tpl == seg:
-                literals += 1
-            else:
-                break
-        else:
-            if best is None or literals > best[0]:
-                best = (literals, args, handler, template)
+    best = None
+    for template, handler, route_path in _ROUTES.get(method, ()):
+        if (args := _match(template, segments)) is not None:
+            best = (template, handler, route_path, args)
+            break
     if best is None:
         # Preserve path-only fault injection, even on an unsupported route.
         _check_faults(backend, method, path, ())
         raise RouteNotImplemented(method, path)
+    template, handler, route_path, args = best
     ctx = RequestContext(
         backend,
-        best[1],
+        args,
         json=json,
-        params=params or {},
         files=files or [],
         reason=reason,
         method=method,
         path=path,
         message_content_access=message_content_access,
+        template=route_path,
     )
-    guild_ids = _request_guild_ids(ctx, best[3])
+    guild_ids = _request_guild_ids(ctx, template)
     if method == "POST":
-        guild_ids += tuple(_message_source_guild_ids(ctx, best[3]))
+        guild_ids += tuple(_message_source_guild_ids(ctx, template))
     _check_faults(backend, method, path, guild_ids)
     for guild_id in guild_ids:
         if (
@@ -265,8 +340,18 @@ def dispatch(
             and not guild.allow_outage_requests
         ):
             raise UnavailableGuildRequest(guild_id, f"{method} {path}", http=True)
+    for name, value in args.items():
+        if name.endswith("_id"):
+            snowflake(value, name)
+    supplied: Mapping[str, Any] = params or {}
+    if query_string:
+        inline = _parse_query(query_string)
+        if inline.keys() & supplied.keys():
+            raise errors.invalid_form_body("Repeated query option")
+        supplied = {**inline, **supplied}
+    ctx.query = _query_fields(ctx, supplied)
     try:
-        return best[2](ctx)
+        return handler(ctx)
     except BackendError as error:
         if error.code in (50001, 50013, 160002):
             detail = getattr(error, "denial", None)
@@ -287,6 +372,38 @@ def dispatch(
                 backend.http_requests[entry_index], denial=copy.deepcopy(detail)
             )
         raise
+
+
+def _parse_query(query_string: str) -> dict[str, str]:
+    query: dict[str, str] = {}
+    for name, value in parse_qsl(query_string, keep_blank_values=True):
+        if name in query:
+            raise errors.invalid_form_body(f"Repeated query option: {name}")
+        query[name] = value
+    return query
+
+
+def _query_fields(ctx: RequestContext, supplied: Mapping[str, Any]) -> _QueryMap:
+    route_key = (ctx.method, ctx.template)
+    key = (*route_key, "query")
+    schema = QUERY.get(route_key, {})
+    options = (
+        ctx._fields(supplied, tuple(schema), reject=QUERY_REFUSED.get(route_key), validate=schema)
+        if supplied
+        else {}
+    )
+    if route_key in {
+        ("GET", "/channels/{channel_id}/messages"),
+        ("GET", "/applications/{application_id}/entitlements"),
+    }:
+        cursors = {"before", "after", "around"}.intersection(options)
+        if len(cursors) > 1:
+            raise errors.invalid_form_body(f"Conflicting cursors: {', '.join(sorted(cursors))}")
+    hidden = frozenset(PENDING_INPUTS.get(key, {})) | frozenset(NO_EFFECT.get(key, {}))
+    for name in hidden:
+        options.pop(name, None)
+    active = frozenset(schema) - hidden
+    return _QueryMap(options, active, f"{ctx.method} {ctx.template}")
 
 
 def _as_id(value: Any) -> int | None:

@@ -95,3 +95,60 @@ def test_snowflakes_are_monotonic_and_timestamped():
 
     # Embedded timestamps decode to the fixed virtual epoch (2026+).
     assert discord.utils.snowflake_time(flakes[0]).year >= 2026
+
+
+def test_query_map_forbids_reading_undeclared_or_pending_options():
+    backend = Backend()
+    guild = backend.create_guild("g")
+    # GET /guilds/{guild_id} has with_counts in PENDING_INPUTS, so no active options.
+    ctx = router.RequestContext(
+        backend, {"guild_id": str(guild.id)}, method="GET", template="/guilds/{guild_id}"
+    )
+    q = router._query_fields(ctx, {})
+    for bad in ("undeclared", "with_counts"):
+        with pytest.raises(AssertionError, match="undeclared query option"):
+            _ = bad in q
+        with pytest.raises(AssertionError, match="undeclared query option"):
+            q.get(bad)
+        with pytest.raises(AssertionError, match="undeclared query option"):
+            _ = q[bad]
+
+    # GET /guilds/{guild_id}/prune has days in NO_EFFECT, so handlers cannot read it either.
+    prune_ctx = router.RequestContext(
+        backend, {"guild_id": str(guild.id)}, method="GET", template="/guilds/{guild_id}/prune"
+    )
+    prune_q = router._query_fields(prune_ctx, {"days": 7})
+    with pytest.raises(AssertionError, match="undeclared query option"):
+        prune_q.get("days")
+
+
+def test_fields_rejects_undocumented_ignore_even_when_key_absent():
+    backend = Backend()
+    ctx = router.RequestContext(
+        backend, {}, json={}, method="PATCH", path="/guilds/1", template="/guilds/{guild_id}"
+    )
+    with pytest.raises(AssertionError, match="Undocumented ignored input"):
+        ctx.fields("name", ignore=("undocumented_field",))
+
+
+def test_repeated_query_options_raise_discord_400():
+    backend = Backend()
+    guild = backend.create_guild("g")
+    channel = backend.create_channel(guild.id, "general")
+    for path, params in (
+        (f"/channels/{channel.id}/messages?limit=1&limit=2", None),
+        (f"/channels/{channel.id}/messages?limit=1", {"limit": 2}),
+    ):
+        with pytest.raises(BackendError) as caught:
+            router.dispatch(backend, "GET", path, params=params)
+        assert (caught.value.status, caught.value.code) == (400, 50035)
+
+
+def test_id_wildcards_do_not_swallow_unimplemented_literal_routes():
+    backend = Backend()
+    guild = backend.create_guild("g")
+    for suffix, params in (("roles/member-counts", {}), ("members/search", {"query": "al"})):
+        path = f"/guilds/{guild.id}/{suffix}"
+        with pytest.raises(router.RouteNotImplemented) as caught:
+            router.dispatch(backend, "GET", path, params=params)
+        assert (caught.value.method, caught.value.path) == ("GET", path)

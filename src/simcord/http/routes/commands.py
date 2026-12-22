@@ -7,10 +7,11 @@ from typing import Any
 
 from ...backend import errors
 from ...backend.ops.commands import COMMAND_FIELDS
+from .._inputs import array_of, integer, object_value, text
 from ..router import RequestContext, route
 
 
-def _command_fields(ctx: RequestContext, payload: Any) -> dict[str, Any]:
+def _command_fields(ctx: RequestContext, payload: Any, *, creating: bool = True) -> dict[str, Any]:
     if not isinstance(payload, Mapping):
         raise errors.invalid_form_body("Command payloads must be objects")
     unsupported = (
@@ -18,7 +19,13 @@ def _command_fields(ctx: RequestContext, payload: Any) -> dict[str, Any]:
         if payload.get("nsfw", False) is not False
         else {}
     )
-    return ctx.fields(*COMMAND_FIELDS, reject=unsupported, body=dict(payload))
+    return ctx.fields(
+        *COMMAND_FIELDS,
+        required=("name",) if creating else (),
+        reject=unsupported,
+        body=payload,
+        validate={"name": text, "type": integer, "options": array_of(object_value)},
+    )
 
 
 def _bulk_upsert_commands(ctx: RequestContext, guild_id: int | None) -> list[dict[str, Any]]:
@@ -60,7 +67,9 @@ def get_guild_command(ctx: RequestContext) -> Any:
 @route("PATCH", "/applications/{application_id}/guilds/{guild_id}/commands/{command_id}")
 def edit_guild_command(ctx: RequestContext) -> Any:
     return ctx.backend.upsert_command(
-        ctx.int_arg("guild_id"), _command_fields(ctx, ctx.json), command_id=ctx.int_arg("command_id")
+        ctx.int_arg("guild_id"),
+        _command_fields(ctx, ctx.json, creating=False),
+        command_id=ctx.int_arg("command_id"),
     )
 
 
@@ -68,6 +77,30 @@ def edit_guild_command(ctx: RequestContext) -> Any:
 def delete_guild_command(ctx: RequestContext) -> Any:
     ctx.backend.delete_command(ctx.int_arg("guild_id"), ctx.int_arg("command_id"))
     return None
+
+
+@route("GET", "/applications/{application_id}/guilds/{guild_id}/commands/permissions")
+def get_guild_command_permissions(ctx: RequestContext) -> Any:
+    guild_id = ctx.int_arg("guild_id")
+    ctx.backend.get_guild(guild_id)
+    if ctx.int_arg("application_id") != ctx.backend.application_id:
+        raise errors.BackendError(404, 10002, "Unknown Application")
+    return [
+        _permission_payload(ctx, guild_id, command_id, permissions)
+        for (stored_guild_id, command_id), permissions in ctx.backend.command_permissions.items()
+        if stored_guild_id == guild_id
+    ]
+
+
+def _permission_payload(
+    ctx: RequestContext, guild_id: int, command_id: int, permissions: list[dict[str, Any]]
+) -> dict[str, Any]:
+    return {
+        "id": str(command_id),
+        "application_id": ctx.args["application_id"],
+        "guild_id": str(guild_id),
+        "permissions": [dict(permission) for permission in permissions],
+    }
 
 
 @route("GET", "/applications/{application_id}/guilds/{guild_id}/commands/{command_id}/permissions")
@@ -80,9 +113,4 @@ def get_command_permissions(ctx: RequestContext) -> Any:
     # default (i.e. never customised) — discord.py surfaces that as NotFound.
     if permissions is None:
         raise errors.unknown_command_permissions()
-    return {
-        "id": str(command_id),
-        "application_id": ctx.args["application_id"],
-        "guild_id": str(guild_id),
-        "permissions": list(permissions),
-    }
+    return _permission_payload(ctx, guild_id, command_id, permissions)

@@ -155,6 +155,7 @@ async def test_token_owned_webhook_roots_do_not_authorize_nested_or_unowned_mess
         sent = await token_request(
             "POST",
             hook_path,
+            params={"wait": True},
             payload={
                 "content": "owned",
                 "message_reference": {"channel_id": str(channel.id), "message_id": str(target.id)},
@@ -235,6 +236,7 @@ async def test_selected_context_target_and_interaction_token_responses_keep_cont
         observed["selected"] = message
         callback = await interaction.client.http.request(
             Route("POST", f"/interactions/{interaction.id}/{interaction.token}/callback"),
+            params={"with_response": 1},
             json={
                 "type": 4,
                 "data": {

@@ -61,7 +61,9 @@ def test_incoming_webhook_component_rules(env, channel):
     path = f"/webhooks/{webhook.id}/{webhook.token}"
     interactive = [{"type": 1, "components": [{"type": 2, "style": 1, "label": "Go", "custom_id": "go"}]}]
 
-    ignored = router.dispatch(env.backend, "POST", path, json={"content": "plain", "components": interactive})
+    ignored = router.dispatch(
+        env.backend, "POST", path, json={"content": "plain", "components": interactive}, params={"wait": True}
+    )
     assert ignored["content"] == "plain"
     assert ignored["components"] == []
 
@@ -79,7 +81,7 @@ def test_incoming_webhook_component_rules(env, channel):
         "POST",
         path,
         json={"flags": 32768, "components": [{"type": 10, "content": "status"}]},
-        params={"with_components": "true"},
+        params={"with_components": "true", "wait": True},
     )
     assert static["components"][0]["content"] == "status"
     edit_path = f"{path}/messages/{static['id']}"

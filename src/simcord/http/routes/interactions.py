@@ -13,6 +13,7 @@ from ...backend.models import EPHEMERAL_FLAG, Interaction
 from ...components import ComponentValidationError, validate_modal, walk_components
 from ...enums import CallbackType
 from .._helpers import bot_message, edit_bot_message, message_response
+from .._inputs import array_of, integer, object_value
 from ..router import RequestContext, route
 
 
@@ -31,13 +32,10 @@ def interaction_callback(ctx: RequestContext) -> Any:
         raise errors.unknown_interaction()
     if record.responded:
         raise errors.already_acknowledged()
-    body = ctx.body()
+    body = ctx.fields("data", required=("type",), validate={"type": integer, "data": object_value})
     callback_type = body["type"]
-    data = body.get("data") or {}
-    try:
-        ephemeral = bool(int(data.get("flags") or 0) & EPHEMERAL_FLAG)
-    except (TypeError, ValueError) as exc:
-        raise errors.invalid_form_body("flags must be an integer") from exc
+    data = body.get("data", {})
+    ephemeral = bool(integer(data.get("flags", 0), "flags") & EPHEMERAL_FLAG)
     message = None
 
     # The marker methods set `responded`, so they must run only after the
@@ -72,11 +70,14 @@ def interaction_callback(ctx: RequestContext) -> Any:
             raise errors.invalid_form_body(str(detail)) from exc
         record.show_modal(modal)
     elif callback_type == CallbackType.APPLICATION_COMMAND_AUTOCOMPLETE_RESULT:
-        record.complete_autocomplete(data.get("choices", []))
+        choices = ctx.fields("choices", body=data, validate={"choices": array_of(object_value)})
+        record.complete_autocomplete(choices.get("choices", []))
     elif callback_type == CallbackType.PONG:
         record.pong()
     else:
         raise errors.invalid_form_body(f"unknown interaction callback type {callback_type}")
+    if not ctx.query.get("with_response", False):
+        return None
 
     response: dict[str, Any] = {
         "interaction": {
@@ -100,15 +101,14 @@ def interaction_callback(ctx: RequestContext) -> Any:
 
 
 def _incoming_webhook_body(ctx: RequestContext) -> tuple[dict[str, Any], bool]:
-    body = dict(ctx.body())
-    with_components = str(ctx.params.get("with_components", "")).lower() in {"1", "true"}
+    body = {} if ctx.json is None else dict(object_value(ctx.json, "body"))
+    with_components = ctx.query.get("with_components", False)
     if not with_components:
         body.pop("components", None)
-    elif any(
-        component.get("type") in {2, 3, 5, 6, 7, 8}
-        for component in walk_components(body.get("components", []))
-    ):
-        raise errors.invalid_form_body("non-application webhooks cannot send interactive components")
+    elif body.get("components") is not None:
+        components = array_of(object_value)(body["components"], "components")
+        if any(component.get("type") in {2, 3, 5, 6, 7, 8} for component in walk_components(components)):
+            raise errors.invalid_form_body("non-application webhooks cannot send interactive components")
     return body, with_components
 
 
@@ -126,10 +126,7 @@ def execute_webhook(ctx: RequestContext) -> Any:
             if record.message_id is None:
                 raise errors.unknown_message()
             message = backend.get_message(record.channel_id, record.message_id)
-            body = dict(ctx.body())
-            body.pop("username", None)
-            body.pop("avatar_url", None)
-            message = edit_bot_message(ctx, message, body=body)
+            message = edit_bot_message(ctx, message, followup=True)
             return message_response(ctx, message, exempt_root=True)
         message = bot_message(ctx, record.channel_id, interaction=record, webhook_execute=True)
         record.followup_ids.append(message.id)
@@ -144,7 +141,7 @@ def execute_webhook(ctx: RequestContext) -> Any:
         body=body,
         webhook_execute=True,
     )
-    return message_response(ctx, message, exempt_root=True)
+    return message_response(ctx, message, exempt_root=True) if ctx.query.get("wait", False) else None
 
 
 def _record(ctx: RequestContext) -> Interaction:

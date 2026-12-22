@@ -1,6 +1,8 @@
 import discord
 import pytest
 
+import simcord
+
 
 async def test_bulk_ban(env):
     alice = env.guild.add_member(env.create_user("alice"))
@@ -75,6 +77,16 @@ async def test_estimate_and_prune_members(env):
     await env.settle()
     assert pruned == 1
     assert "idle" not in {m.name for m in guild.members}
+
+
+async def test_estimate_rejects_role_filter_like_prune(env):
+    guild = env.bot.get_guild(env.guild.id)
+    role = await guild.create_role(name="Active")
+    for action in (guild.estimate_pruned_members, guild.prune_members):
+        with pytest.raises(simcord.UnsupportedField) as caught:
+            await action(days=7, roles=[role])
+        assert caught.value.fields == ["include_roles"]
+        assert "role filter" in " ".join(caught.value.__notes__)
 
 
 async def test_publish_announcement(env):

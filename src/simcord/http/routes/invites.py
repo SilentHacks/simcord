@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 from ...backend import serializers
+from .._inputs import boolean, integer
 from ..router import RequestContext, route
 
 
@@ -15,13 +17,23 @@ def create_invite(ctx: RequestContext) -> Any:
     # discord.py always sends ``unique``; we always mint a unique code, so it is
     # accepted and discarded. target_type/target_*/flags are unmodelled and so
     # fail loudly rather than being silently dropped.
-    body = ctx.fields("max_uses", "max_age", "temporary", ignore=("unique",))
+    body = ctx.fields(
+        "max_uses",
+        "max_age",
+        "temporary",
+        ignore=("unique",),
+        validate={
+            "max_uses": partial(integer, minimum=0),
+            "max_age": partial(integer, minimum=0, maximum=604800),
+            "temporary": boolean,
+        },
+    )
     invite = backend.create_invite(
         channel.id,
         backend.bot_user.id,
-        max_uses=int(body.get("max_uses", 0)),
-        max_age=int(body.get("max_age", 86400)),
-        temporary=bool(body.get("temporary", False)),
+        max_uses=body.get("max_uses", 0),
+        max_age=body.get("max_age", 86400),
+        temporary=body.get("temporary", False),
     )
     return serializers.invite_payload(backend, invite)
 

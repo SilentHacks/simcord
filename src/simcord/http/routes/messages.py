@@ -8,6 +8,7 @@ from ...backend import errors, serializers
 from ...enums import AuditLogAction, ChannelType
 from .._access import require_text_access
 from .._helpers import commit_bot_message, edit_bot_message, message_response, prepare_bot_message
+from .._inputs import array_of, snowflake
 from ..router import RequestContext, route
 
 
@@ -63,10 +64,10 @@ def get_history(ctx: RequestContext) -> Any:
         channel.guild_id, backend.bot_user.id, channel_id, "read_message_history"
     ):
         return []
-    limit = int(ctx.params.get("limit", 50))
+    limit = ctx.query.get("limit", 50)
     # Channel scrollback never includes ephemeral interaction responses.
-    if "around" in ctx.params:
-        around = int(ctx.params["around"])
+    if "around" in ctx.query:
+        around = ctx.query["around"]
         lower = backend.select_messages(channel_id, before=around + 1, newest_first=True, limit=1)
         upper = backend.select_messages(channel_id, after=around - 1, limit=1)
         candidates = lower + upper
@@ -82,8 +83,8 @@ def get_history(ctx: RequestContext) -> Any:
         channel_id,
         newest_first=True,
         limit=limit,
-        before=int(ctx.params["before"]) if "before" in ctx.params else None,
-        after=int(ctx.params["after"]) if "after" in ctx.params else None,
+        before=ctx.query.get("before"),
+        after=ctx.query.get("after"),
     )
     return [_read_response(ctx, message) for message in messages]
 
@@ -109,7 +110,7 @@ def bulk_delete_messages(ctx: RequestContext) -> Any:
     require_text_access(ctx, ctx.int_arg("channel_id"))
     backend.require_thread_mutable(ctx.int_arg("channel_id"), backend.bot_user.id)
     channel = ctx.require_channel_permissions(ctx.int_arg("channel_id"), "manage_messages")
-    ids = [int(m) for m in ctx.fields("messages").get("messages") or []]
+    ids = ctx.fields(required=("messages",), validate={"messages": array_of(snowflake)})["messages"]
     # Discord's bulk-delete endpoint only accepts 2-100 messages; discord.py
     # uses single delete below that, so a route hit outside this range is a
     # malformed call.
@@ -204,9 +205,10 @@ def get_poll_answer_voters(ctx: RequestContext) -> Any:
     )
     answer_id = ctx.int_arg("answer_id")
     voters = message.poll.votes.get(answer_id, set()) if message.poll else set()
-    limit = int(ctx.params.get("limit", 25))
-    users = [serializers.user_payload(backend.users[uid]) for uid in voters if uid in backend.users]
-    return {"users": users[:limit]}
+    limit = ctx.query.get("limit", 25)
+    after = ctx.query.get("after", 0)
+    users = sorted(uid for uid in voters if uid > after and uid in backend.users)
+    return {"users": [serializers.user_payload(backend.users[uid]) for uid in users[:limit]]}
 
 
 @route("GET", "/channels/{channel_id}/messages/pins")

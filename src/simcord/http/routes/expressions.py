@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from ...backend import errors, serializers
+from .._inputs import array_of, snowflake, text
 from ..router import RequestContext, route
 
 _EXPRESSION_PERM = "manage_expressions"
@@ -21,12 +22,14 @@ def create_emoji(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, _EXPRESSION_PERM)
     # image (CDN bytes) is accepted and discarded — no image storage offline.
-    body = ctx.fields("name", "roles", ignore=("image",))
+    body = ctx.fields(
+        "roles", required=("name",), ignore=("image",), validate={"name": text, "roles": array_of(snowflake)}
+    )
     emoji = backend.create_emoji(
         guild_id,
         body["name"],
         backend.bot_user.id,
-        role_ids=[int(r) for r in body.get("roles") or []],
+        role_ids=body.get("roles", []),
     )
     return serializers.guild_emoji_payload(backend, emoji)
 
@@ -44,12 +47,12 @@ def edit_emoji(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, _EXPRESSION_PERM)
-    body = ctx.fields("name", "roles")
+    body = ctx.fields("name", "roles", validate={"roles": array_of(snowflake)})
     changes: dict[str, Any] = {}
     if "name" in body:
         changes["name"] = body["name"]
     if "roles" in body:
-        changes["role_ids"] = [int(r) for r in body["roles"] or []]
+        changes["role_ids"] = body["roles"]
     emoji = backend.edit_emoji(guild_id, ctx.int_arg("emoji_id"), changes)
     return serializers.guild_emoji_payload(backend, emoji)
 
@@ -72,7 +75,7 @@ def create_sticker(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, _EXPRESSION_PERM)
-    body = ctx.fields("name", "description", "tags")
+    body = ctx.fields("description", required=("name", "tags"), validate={"name": text, "tags": text})
     if len(ctx.files) != 1:
         raise errors.invalid_form_body("sticker creation requires exactly one uploaded file")
     file = ctx.files[0]

@@ -47,8 +47,8 @@ def _raise_for(error: BackendError) -> NoReturn:
 
 
 def _path_of(url: str) -> str:
-    # Strip "https://discord.com/api/v10" and the query string from a routed URL.
-    path = url.split("?", 1)[0]
+    # Strip the API prefix; the dispatcher validates any inline query string.
+    path = url
     idx = path.find(_API_PREFIX)
     if idx != -1:
         path = path[idx + len(_API_PREFIX) :]

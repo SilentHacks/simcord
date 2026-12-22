@@ -35,6 +35,8 @@ def _prepare_options(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
     prepared = []
     optional_seen = False
     for index, option in enumerate(options):
+        if not isinstance(option, dict):
+            raise errors.invalid_form_body("Command options must be objects")
         required = option.get("required", False)
         if required and optional_seen:
             raise errors.invalid_form_body(
@@ -60,6 +62,8 @@ def _prepare_options(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if key in normalized and not normalized[key]:
                 normalized.pop(key)
         if "options" in normalized:
+            if not isinstance(normalized["options"], list):
+                raise errors.invalid_form_body("Command options must be an array")
             try:
                 normalized["options"] = _prepare_options(normalized["options"])
             except errors.BackendError as exc:

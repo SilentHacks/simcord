@@ -6,15 +6,16 @@ description: "What SimCord's virtual Discord implements today — messages, slas
 # Parity matrix
 
 What the virtual Discord implements today. Anything not listed fails **loudly** — an
-unimplemented route raises `RouteNotImplemented`, and an unrecognised request field
-raises `UnsupportedField` rather than being silently dropped — so a passing test never
-hides a parity gap. Please open a
+unimplemented route raises `RouteNotImplemented`, and an unrecognised body field or
+query option raises `UnsupportedField`. Inputs accepted without effect are listed below.
+Please open a
 [parity gap issue](https://github.com/SilentHacks/simcord/issues/new?template=parity-gap.md)
 if your bot needs one.
 
-Both lists below are generated and verified in CI: implemented Discord routes come from the route
-table, the not-yet-implemented list is derived from `discord.http.HTTPClient`, and serializer
-payloads are conformance-tested against discord.py's own model parsers. Preview's `/api/*` bridge
+The lists below are generated and verified in CI. Implemented routes come from the route
+table; gaps include routes from `discord.http.HTTPClient` and documented literal routes.
+Serializer payloads are conformance-tested against discord.py's own model parsers.
+Preview's `/api/*` bridge
 routes are local presentation endpoints and are intentionally not part of the Discord route list.
 
 | Area | Status | Notes |
@@ -35,7 +36,7 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Permissions engine | ✅ | Overwrites, hierarchy, timeouts, owner/admin |
 | Bot channel visibility | ✅ | Hidden gateway channels are obfuscated, REST guild-channel listings are filtered, and role/overwrite changes refresh visibility. Authoritative setup state and interaction wire payloads stay unredacted; unspecified neutral fields remain docs-based simulator policy. |
 | Slash commands | ✅ | Option constraints and choices, resolved data, subcommand groups; `available_commands()` lists visible leaf invocations; actors enforce command visibility with reason codes. NSFW enabling is deliberately rejected atomically; false/omitted metadata remains sync-compatible. Pre-existing NSFW commands are excluded from enumeration and Preview with a generic incomplete diagnostic, without disclosing identity; direct invocation raises `NotImplementedError`. No age-gating model. |
-| App command permissions | ✅ | `AppCommand.fetch_permissions`; seed via `guild.set_command_permissions` |
+| App command permissions | ✅ | Fetch one command's overrides or list all overrides for the app in a guild; seed via `guild.set_command_permissions` |
 | Context menus (user & message) | ✅ | |
 | Autocomplete | ✅ | Focused options must be declared and have autocomplete enabled |
 | Interaction lifecycle | ✅ | Three-second initial deadline (`10062`), fetchable thinking originals, stable-ID completion, first-followup visibility inheritance, distinct component-update defers, `@original` ops, `40060` double-ack, `10008` deleted messages and `10015` expired continuation tokens |
@@ -73,6 +74,121 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Time control (`advance_time`) | ✅ | Shared UTC/monotonic clock, chronological resource deadlines and bot timers, SDK expiry/sleep/calendar loops in selected contexts; allocation does not advance time; one live Env per loop |
 | Rate limit simulation | ❌ | Deliberate: tests stay fast; use `inject_error` for 429 paths |
 | Sharding simulation | ✅ | `AutoShardedClient`/`AutoShardedBot`; full and partial shard sets, Discord guild routing, per-shard READY/chunking/presence/latency/controls; no multi-process IPC |
+
+### REST inputs
+
+SimCord policy: conflicting history cursors and malformed REST input without a
+recorded endpoint-specific code use Discord's `400` / `50035` (Invalid Form Body).
+A voice-state edit's supplied channel must match the user's connected channel.
+A stage's linked event must belong to that stage channel.
+
+<!-- inputs:begin (generated — do not edit by hand) -->
+
+Routes not listed for query options accept none. Unknown query options raise `UnsupportedField`.
+
+| Route | Query option | Behavior |
+| --- | --- | --- |
+| `DELETE /webhooks/{webhook_id}/{token}/messages/{message_id}` | `thread_id` | Pending S05; currently has no effect. |
+| `GET /applications/{application_id}/commands` | `with_localizations` | No effect: Command reads always include the stored localization dictionaries. |
+| `GET /applications/{application_id}/entitlements` | `after` | Implemented |
+| `GET /applications/{application_id}/entitlements` | `before` | Implemented |
+| `GET /applications/{application_id}/entitlements` | `exclude_deleted` | Implemented |
+| `GET /applications/{application_id}/entitlements` | `exclude_ended` | Implemented |
+| `GET /applications/{application_id}/entitlements` | `guild_id` | Implemented |
+| `GET /applications/{application_id}/entitlements` | `limit` | Implemented |
+| `GET /applications/{application_id}/entitlements` | `sku_ids` | Implemented |
+| `GET /applications/{application_id}/entitlements` | `user_id` | Implemented |
+| `GET /applications/{application_id}/guilds/{guild_id}/commands` | `with_localizations` | No effect: Command reads always include the stored localization dictionaries. |
+| `GET /channels/{channel_id}/messages` | `after` | Implemented |
+| `GET /channels/{channel_id}/messages` | `around` | Implemented |
+| `GET /channels/{channel_id}/messages` | `before` | Implemented |
+| `GET /channels/{channel_id}/messages` | `limit` | Implemented |
+| `GET /channels/{channel_id}/messages/pins` | `before` | Pending S27; currently has no effect. |
+| `GET /channels/{channel_id}/messages/pins` | `limit` | Pending S27; currently has no effect. |
+| `GET /channels/{channel_id}/messages/{message_id}/reactions/{emoji}` | `after` | Implemented |
+| `GET /channels/{channel_id}/messages/{message_id}/reactions/{emoji}` | `limit` | Implemented |
+| `GET /channels/{channel_id}/messages/{message_id}/reactions/{emoji}` | `type` | Pending S25; currently has no effect. |
+| `GET /channels/{channel_id}/polls/{message_id}/answers/{answer_id}` | `after` | Implemented |
+| `GET /channels/{channel_id}/polls/{message_id}/answers/{answer_id}` | `limit` | Implemented |
+| `GET /channels/{channel_id}/thread-members` | `after` | Pending S26; currently has no effect. |
+| `GET /channels/{channel_id}/thread-members` | `limit` | Pending S26; currently has no effect. |
+| `GET /channels/{channel_id}/thread-members` | `with_member` | Pending S26; currently has no effect. |
+| `GET /channels/{channel_id}/thread-members/{user_id}` | `with_member` | Pending S26; currently has no effect. |
+| `GET /channels/{channel_id}/threads/archived/private` | `before` | Pending S25; currently has no effect. |
+| `GET /channels/{channel_id}/threads/archived/private` | `limit` | Pending S25; currently has no effect. |
+| `GET /channels/{channel_id}/threads/archived/public` | `before` | Pending S25; currently has no effect. |
+| `GET /channels/{channel_id}/threads/archived/public` | `limit` | Pending S25; currently has no effect. |
+| `GET /channels/{channel_id}/users/@me/threads/archived/private` | `before` | Pending S25; currently has no effect. |
+| `GET /channels/{channel_id}/users/@me/threads/archived/private` | `limit` | Pending S25; currently has no effect. |
+| `GET /guilds/{guild_id}` | `with_counts` | Pending S26; currently has no effect. |
+| `GET /guilds/{guild_id}/audit-logs` | `action_type` | Implemented |
+| `GET /guilds/{guild_id}/audit-logs` | `after` | Implemented |
+| `GET /guilds/{guild_id}/audit-logs` | `before` | Implemented |
+| `GET /guilds/{guild_id}/audit-logs` | `limit` | Implemented |
+| `GET /guilds/{guild_id}/audit-logs` | `user_id` | Implemented |
+| `GET /guilds/{guild_id}/bans` | `after` | Implemented |
+| `GET /guilds/{guild_id}/bans` | `before` | Implemented |
+| `GET /guilds/{guild_id}/bans` | `limit` | Implemented |
+| `GET /guilds/{guild_id}/members` | `after` | Implemented |
+| `GET /guilds/{guild_id}/members` | `limit` | Implemented |
+| `GET /guilds/{guild_id}/prune` | `days` | No effect: Offline prune estimates use role membership, not activity history. |
+| `GET /guilds/{guild_id}/prune` | `include_roles` | Refused: SimCord models inactivity as having no roles and cannot apply a role filter. |
+| `GET /guilds/{guild_id}/scheduled-events` | `with_user_count` | Implemented |
+| `GET /guilds/{guild_id}/scheduled-events/{event_id}` | `with_user_count` | Implemented |
+| `GET /guilds/{guild_id}/scheduled-events/{event_id}/users` | `after` | Implemented |
+| `GET /guilds/{guild_id}/scheduled-events/{event_id}/users` | `before` | Implemented |
+| `GET /guilds/{guild_id}/scheduled-events/{event_id}/users` | `limit` | Implemented |
+| `GET /guilds/{guild_id}/scheduled-events/{event_id}/users` | `with_member` | Implemented |
+| `GET /invites/{code}` | `guild_scheduled_event_id` | Refused: Invite responses do not include scheduled event objects. |
+| `GET /invites/{code}` | `with_counts` | Pending S26; currently has no effect. |
+| `GET /users/@me/guilds` | `after` | Implemented |
+| `GET /users/@me/guilds` | `before` | Implemented |
+| `GET /users/@me/guilds` | `limit` | Implemented |
+| `GET /users/@me/guilds` | `shard` | Refused: Large-bot REST shard filtering is not modeled. |
+| `GET /users/@me/guilds` | `with_counts` | Pending S26; currently has no effect. |
+| `GET /webhooks/{webhook_id}/{token}/messages/{message_id}` | `thread_id` | Pending S05; currently has no effect. |
+| `PATCH /webhooks/{webhook_id}/{token}/messages/{message_id}` | `thread_id` | Pending S05; currently has no effect. |
+| `PATCH /webhooks/{webhook_id}/{token}/messages/{message_id}` | `with_components` | Implemented |
+| `POST /channels/{channel_id}/threads` | `use_nested_fields` | No effect: Forum starter messages are always nested. |
+| `POST /interactions/{interaction_id}/{token}/callback` | `with_response` | Implemented |
+| `POST /webhooks/{webhook_id}/{token}` | `thread_id` | Pending S05; currently has no effect. |
+| `POST /webhooks/{webhook_id}/{token}` | `wait` | Implemented |
+| `POST /webhooks/{webhook_id}/{token}` | `with_components` | Implemented |
+| `PUT /guilds/{guild_id}/bans/{user_id}` | `delete_message_seconds` | Pending S11; currently has no effect. |
+
+| Route | Body input accepted without effect | Reason |
+| --- | --- | --- |
+| `PATCH /channels/{channel_id}/messages/{message_id}` | `tts` | Message edits do not change text-to-speech. |
+| `PATCH /guilds/{guild_id}/channels` | `lock_permissions` | Pending S07. |
+| `PATCH /webhooks/{webhook_id}/{token}/messages/@original` | `tts` | Message edits do not change text-to-speech. |
+| `PATCH /webhooks/{webhook_id}/{token}/messages/{message_id}` | `tts` | Message edits do not change text-to-speech. |
+| `POST /applications/{application_id}/emojis` | `image` | Emoji images are not stored. |
+| `POST /channels/{channel_id}/invites` | `unique` | SimCord always issues a new invite code. |
+| `POST /channels/{channel_id}/messages` | `attachments` | New attachments use the uploaded files. |
+| `POST /channels/{channel_id}/messages` | `enforce_nonce` | Pending S29. |
+| `POST /channels/{channel_id}/messages` | `nonce` | Pending S29. |
+| `POST /channels/{channel_id}/threads` | `attachments` | Forum starter attachments use the uploaded files. |
+| `POST /channels/{channel_id}/threads` | `enforce_nonce` | Pending S29. |
+| `POST /channels/{channel_id}/threads` | `invitable` | Pending S38. |
+| `POST /channels/{channel_id}/threads` | `nonce` | Pending S29. |
+| `POST /channels/{channel_id}/webhooks` | `avatar` | Webhook profile images are not stored. |
+| `POST /guilds` | `icon` | Guild images are not stored. |
+| `POST /guilds/{guild_id}/bulk-ban` | `delete_message_seconds` | Pending S11. |
+| `POST /guilds/{guild_id}/emojis` | `image` | Emoji images are not stored. |
+| `POST /guilds/{guild_id}/scheduled-events` | `image` | Event cover images are not stored. |
+| `POST /interactions/{interaction_id}/{token}/callback` | `attachments` | New attachments use the uploaded files. |
+| `POST /interactions/{interaction_id}/{token}/callback` | `enforce_nonce` | Pending S29. |
+| `POST /interactions/{interaction_id}/{token}/callback` | `nonce` | Pending S29. |
+| `POST /interactions/{interaction_id}/{token}/callback` | `tts` | Interaction message edits do not change text-to-speech. |
+| `POST /stage-instances` | `send_start_notification` | Stage start notifications are not simulated. |
+| `POST /webhooks/{webhook_id}/{token}` | `attachments` | New attachments use the uploaded files. |
+| `POST /webhooks/{webhook_id}/{token}` | `avatar_url` | Interaction followups use the application's identity. |
+| `POST /webhooks/{webhook_id}/{token}` | `enforce_nonce` | Pending S29. |
+| `POST /webhooks/{webhook_id}/{token}` | `nonce` | Pending S29. |
+| `POST /webhooks/{webhook_id}/{token}` | `tts` | Completing a deferred response does not change text-to-speech. |
+| `POST /webhooks/{webhook_id}/{token}` | `username` | Interaction followups use the application's identity. |
+
+<!-- inputs:end -->
 
 ### Behavior evidence
 
@@ -389,9 +505,9 @@ so it is exact by construction.
 
 <!-- routes:begin (generated — do not edit by hand) -->
 
-**144 routes implemented**, grouped by resource below. Anything else fails loudly with `RouteNotImplemented`.
+**145 routes implemented**, grouped by resource below. Anything else fails loudly with `RouteNotImplemented`.
 
-???+ success "Applications · 20 route(s)"
+???+ success "Applications · 21 route(s)"
 
     | Method | Route |
     | --- | --- |
@@ -410,6 +526,7 @@ so it is exact by construction.
     | `GET` | `/applications/{application_id}/guilds/{guild_id}/commands` |
     | `POST` | `/applications/{application_id}/guilds/{guild_id}/commands` |
     | `PUT` | `/applications/{application_id}/guilds/{guild_id}/commands` |
+    | `GET` | `/applications/{application_id}/guilds/{guild_id}/commands/permissions` |
     | `GET` | `/applications/{application_id}/guilds/{guild_id}/commands/{command_id}` |
     | `PATCH` | `/applications/{application_id}/guilds/{guild_id}/commands/{command_id}` |
     | `DELETE` | `/applications/{application_id}/guilds/{guild_id}/commands/{command_id}` |
@@ -600,9 +717,9 @@ issue if your bot needs one.
 
 <!-- gaps:begin (generated — do not edit by hand) -->
 
-**43 discord.py REST routes are not yet implemented**, grouped by resource below; calling one fails loudly with `RouteNotImplemented` (path parameters shown as `{}`). Open an issue if your bot needs one.
+**43 Discord REST routes are not yet implemented**, grouped by resource below; calling one fails loudly with `RouteNotImplemented` (path parameters shown as `{}`). Open an issue if your bot needs one.
 
-???+ warning "Applications · 7 route(s)"
+???+ warning "Applications · 6 route(s)"
 
     | Route | discord.py `HTTPClient` method |
     | --- | --- |
@@ -611,7 +728,6 @@ issue if your bot needs one.
     | `GET /applications/{}/commands/{}` | `get_global_command` |
     | `PATCH /applications/{}/commands/{}` | `edit_global_command` |
     | `DELETE /applications/{}/commands/{}` | `delete_global_command` |
-    | `GET /applications/{}/guilds/{}/commands/permissions` | `get_guild_application_command_permissions` |
     | `PUT /applications/{}/guilds/{}/commands/{}/permissions` | `edit_application_command_permissions` |
 
 ???+ warning "Authentication · 1 route(s)"
@@ -627,7 +743,7 @@ issue if your bot needs one.
     | `POST /channels/{}/send-soundboard-sound` | `send_soundboard_sound` |
     | `PUT /channels/{}/voice-status` | `edit_voice_channel_status` |
 
-???+ warning "Guilds · 27 route(s)"
+???+ warning "Guilds · 28 route(s)"
 
     | Route | discord.py `HTTPClient` method |
     | --- | --- |
@@ -639,6 +755,7 @@ issue if your bot needs one.
     | `PATCH /guilds/{}/integrations/{}` | `edit_integration` |
     | `DELETE /guilds/{}/integrations/{}` | `delete_integration` |
     | `POST /guilds/{}/integrations/{}/sync` | `sync_integration` |
+    | `GET /guilds/{}/members/search` | `—` |
     | `POST /guilds/{}/mfa` | `edit_guild_mfa_level` |
     | `GET /guilds/{}/onboarding` | `get_guild_onboarding` |
     | `GET /guilds/{}/preview` | `get_guild_preview` |

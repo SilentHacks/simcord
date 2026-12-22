@@ -526,14 +526,14 @@ def audit_log_entry_payload(entry: AuditLogEntry) -> dict[str, Any]:
 
 
 def audit_log_payload(backend: BackendBase, entries: list[AuditLogEntry]) -> dict[str, Any]:
-    """A GET /audit-logs response: entries (newest first) plus referenced users."""
+    """A GET /audit-logs response in the requested order, plus referenced users."""
     user_ids: set[int] = set()
     for entry in entries:
         user_ids.add(entry.user_id)
         if entry.target_id is not None and entry.target_id in backend.users:
             user_ids.add(entry.target_id)
     return {
-        "audit_log_entries": [audit_log_entry_payload(e) for e in reversed(entries)],
+        "audit_log_entries": [audit_log_entry_payload(e) for e in entries],
         "users": [user_payload(backend.users[uid]) for uid in user_ids if uid in backend.users],
         "integrations": [],
         "webhooks": [],
