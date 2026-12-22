@@ -88,6 +88,7 @@ class RequestContext:
     path: str = ""
     #: Portal/API authorization, independent of the Gateway identify mask.
     message_content_access: bool = True
+    members_access: bool = True
     template: str = ""
 
     def int_arg(self, name: str) -> int:
@@ -179,8 +180,10 @@ class RequestContext:
             raise errors.invalid_form_body("Expected an array of JSON objects")
         return [self.fields(schema, ignore=ignore, body=item, required=required) for item in self.json]
 
-    def require_channel_permissions(self, channel_id: int, *names: str, denied_code: int = 50013) -> Channel:
-        """Check the bot has ``names`` in a channel; return the channel.
+    def require_channel_permissions(
+        self, channel_id: int, *names: str, denied_code: int = 50013, any_of: bool = False
+    ) -> Channel:
+        """Check the bot has ``names`` (or any one if ``any_of``) in a channel; return the channel.
 
         Consolidates the get-channel-then-permission-check preamble most route
         handlers share, so a missing check is a missing call rather than buried
@@ -188,14 +191,21 @@ class RequestContext:
         """
         channel = self.backend.get_channel(channel_id)
         self.backend.require_permissions(
-            channel.guild_id, self.backend.bot_user.id, channel.id, *names, denied_code=denied_code
+            channel.guild_id,
+            self.backend.bot_user.id,
+            channel.id,
+            *names,
+            denied_code=denied_code,
+            any_of=any_of,
         )
         return channel
 
-    def require_guild_permissions(self, guild_id: int, *names: str, denied_code: int = 50013) -> None:
-        """Check the bot has guild-level ``names`` (no channel context)."""
+    def require_guild_permissions(
+        self, guild_id: int, *names: str, denied_code: int = 50013, any_of: bool = False
+    ) -> None:
+        """Check the bot has guild-level ``names`` (or any one if ``any_of``)."""
         self.backend.require_permissions(
-            guild_id, self.backend.bot_user.id, None, *names, denied_code=denied_code
+            guild_id, self.backend.bot_user.id, None, *names, denied_code=denied_code, any_of=any_of
         )
 
     def require_message(
@@ -304,6 +314,7 @@ def dispatch(
     files: list[Any] | None = None,
     reason: str | None = None,
     message_content_access: bool = True,
+    members_access: bool = True,
 ) -> Any:
     path, _, query_string = path.partition("?")
     logged_params = copy.deepcopy(params or {})
@@ -334,6 +345,7 @@ def dispatch(
         method=method,
         path=path,
         message_content_access=message_content_access,
+        members_access=members_access,
         template=route_path,
     )
     guild_ids = _request_guild_ids(ctx, template)

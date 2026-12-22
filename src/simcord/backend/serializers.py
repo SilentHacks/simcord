@@ -590,7 +590,9 @@ def voice_state_payload(
     return payload
 
 
-def invite_payload(backend: BackendBase, invite: Invite, *, with_inviter: bool = True) -> dict[str, Any]:
+def invite_payload(
+    backend: BackendBase, invite: Invite, *, with_inviter: bool = True, with_metadata: bool = True
+) -> dict[str, Any]:
     channel = backend.channels.get(invite.channel_id)
     payload: dict[str, Any] = {
         "code": invite.code,
@@ -601,13 +603,14 @@ def invite_payload(backend: BackendBase, invite: Invite, *, with_inviter: bool =
             "name": channel.name if channel else None,
             "type": channel.type if channel else 0,
         },
-        "created_at": invite.created_at,
-        "uses": invite.uses,
-        "max_uses": invite.max_uses,
-        "max_age": invite.max_age,
-        "temporary": invite.temporary,
         "expires_at": invite.expires_at,
     }
+    if with_metadata:
+        payload["created_at"] = invite.created_at
+        payload["uses"] = invite.uses
+        payload["max_uses"] = invite.max_uses
+        payload["max_age"] = invite.max_age
+        payload["temporary"] = invite.temporary
     if with_inviter and invite.inviter_id in backend.users:
         payload["inviter"] = user_payload(backend.users[invite.inviter_id])
     return payload

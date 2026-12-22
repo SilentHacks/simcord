@@ -44,3 +44,48 @@ async def test_create_invite_requires_permission(env, channel):
         role.permissions &= mask
     with pytest.raises(discord.Forbidden):
         await ch.create_invite()
+
+
+def _set_bot_perms(env, **bits: bool) -> None:
+    guild = env.backend.get_guild(env.guild.id)
+    for role in guild.roles.values():
+        role.permissions = 0
+    role_ids = guild.members[env.bot.user.id].role_ids
+    guild.roles[role_ids[0]].permissions = discord.Permissions(**bits).value
+
+
+async def test_invite_list_and_delete_alternative_permissions(env, channel):
+    """S47: guild invites accept manage_guild OR view_audit_log; delete accepts manage_channels OR manage_guild."""
+    ch = env.bot.get_channel(channel.id)
+    guild = env.bot.get_guild(env.guild.id)
+    inv1 = await ch.create_invite(max_uses=5)
+    inv2 = await ch.create_invite(max_uses=5)
+
+    # List guild invites: manage_guild alone includes metadata.
+    _set_bot_perms(env, manage_guild=True)
+    listed_mgr = await guild.invites()
+    assert len(listed_mgr) == 2 and listed_mgr[0].max_uses == 5
+
+    # List guild invites: view_audit_log alone succeeds and omits metadata.
+    _set_bot_perms(env, view_audit_log=True)
+    listed_auditor = await guild.invites()
+    assert len(listed_auditor) == 2 and listed_auditor[0].max_uses is None
+
+    # List guild invites: neither fails with 403.
+    _set_bot_perms(env)
+    with pytest.raises(discord.Forbidden):
+        await guild.invites()
+
+    # Delete invite: manage_guild alone succeeds without manage_channels.
+    _set_bot_perms(env, manage_guild=True)
+    await inv1.delete()
+
+    # Delete invite: manage_channels alone (with view_channel) succeeds without manage_guild.
+    _set_bot_perms(env, view_channel=True, manage_channels=True)
+    await inv2.delete()
+
+    # Delete invite: neither fails with 403.
+    inv3 = env.backend.create_invite(channel.id, env.bot.user.id)
+    _set_bot_perms(env, view_channel=True)
+    with pytest.raises(discord.Forbidden):
+        await env.bot.http.delete_invite(inv3.code)

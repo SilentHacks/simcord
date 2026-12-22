@@ -50,9 +50,10 @@ def channel_invites(ctx: RequestContext) -> Any:
 def guild_invites(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
-    ctx.require_guild_permissions(guild_id, "manage_guild")
+    ctx.require_guild_permissions(guild_id, "manage_guild", "view_audit_log", any_of=True)
+    with_metadata = backend.has_permission_flags(guild_id, backend.bot_user.id, None, "manage_guild")
     return [
-        serializers.invite_payload(backend, inv)
+        serializers.invite_payload(backend, inv, with_metadata=with_metadata)
         for inv in backend.invites.values()
         if inv.guild_id == guild_id
     ]
@@ -67,6 +68,7 @@ def get_invite(ctx: RequestContext) -> Any:
 def delete_invite(ctx: RequestContext) -> Any:
     backend = ctx.backend
     invite = backend.get_invite(ctx.args["code"])
-    ctx.require_channel_permissions(invite.channel_id, "manage_channels")
+    if not backend.has_permission_flags(invite.guild_id, backend.bot_user.id, None, "manage_guild"):
+        ctx.require_channel_permissions(invite.channel_id, "manage_channels")
     backend.delete_invite(invite.code)
     return serializers.invite_payload(backend, invite, with_inviter=False)

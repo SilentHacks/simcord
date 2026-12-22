@@ -421,6 +421,7 @@ class BackendBase:
         channel_id: int | None,
         *names: str,
         denied_code: int = 50013,
+        any_of: bool = False,
     ) -> None:
         """Authorize normally, recording bot checks without changing Discord errors."""
         if denied_code not in (50013, 50001, 160002):
@@ -459,8 +460,9 @@ class BackendBase:
                 record["reason"] = "missing_access"
                 raise errors.missing_access()
             missing = [name for name in names if not perms & permissions.flag(name)]
-            record["missing"] = missing
-            if missing:
+            failed = (bool(names) and len(missing) == len(names)) if any_of else bool(missing)
+            record["missing"] = missing if failed else []
+            if failed:
                 record["reason"] = "missing_permissions"
                 if denied_code == 160002:
                     raise errors.BackendError(

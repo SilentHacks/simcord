@@ -66,8 +66,9 @@ async def test_sticker_edit(env):
 
 
 async def test_emoji_requires_permission(env, channel):
+    """Creating a guild emoji requires CREATE_GUILD_EXPRESSIONS (emoji.mdx 123)."""
     guild = env.bot.get_guild(env.guild.id)
-    mask = ~discord.Permissions(manage_expressions=True).value
+    mask = ~discord.Permissions(create_expressions=True).value
     for role in env.backend.get_guild(env.guild.id).roles.values():
         role.permissions &= mask
     try:
@@ -75,3 +76,49 @@ async def test_emoji_requires_permission(env, channel):
     except discord.Forbidden:
         return
     raise AssertionError("expected Forbidden")
+
+
+def _set_bot_guild_permissions(env, **bits: bool) -> None:
+    guild = env.backend.get_guild(env.guild.id)
+    for role in guild.roles.values():
+        role.permissions = 0
+    role_ids = guild.members[env.bot.user.id].role_ids
+    guild.roles[role_ids[0]].permissions = discord.Permissions(**bits).value
+
+
+async def test_expression_create_edit_and_delete_permission_split(env):
+    """S48: CREATE_GUILD_EXPRESSIONS vs MANAGE_GUILD_EXPRESSIONS for own and others' expressions."""
+    import pytest
+
+    guild = env.bot.get_guild(env.guild.id)
+    png = b"\x89PNG\r\n\x1a\n"
+    alice = env.guild.add_member(env.create_user("alice"))
+    other_emoji = env.backend.create_emoji(env.guild.id, "theirs", alice.id)
+
+    # Create Expressions alone can create, edit, and delete the bot's own emoji,
+    # but cannot edit or delete another user's emoji.
+    _set_bot_guild_permissions(env, create_expressions=True)
+    own = await guild.create_custom_emoji(name="mine", image=png)
+    await own.edit(name="mine2")
+    with pytest.raises(discord.Forbidden):
+        await (await guild.fetch_emoji(other_emoji.id)).edit(name="nope")
+    with pytest.raises(discord.Forbidden):
+        await (await guild.fetch_emoji(other_emoji.id)).delete()
+    await own.delete()
+
+    # Manage Expressions alone cannot create, but can edit and delete others' emojis.
+    _set_bot_guild_permissions(env, manage_expressions=True)
+    with pytest.raises(discord.Forbidden):
+        await guild.create_custom_emoji(name="blocked", image=png)
+    await (await guild.fetch_emoji(other_emoji.id)).edit(name="renamed")
+    await (await guild.fetch_emoji(other_emoji.id)).delete()
+
+    # Neither permission blocks create, edit, and delete.
+    third = env.backend.create_emoji(env.guild.id, "third", env.bot.user.id)
+    _set_bot_guild_permissions(env)
+    with pytest.raises(discord.Forbidden):
+        await guild.create_custom_emoji(name="none", image=png)
+    with pytest.raises(discord.Forbidden):
+        await (await guild.fetch_emoji(third.id)).edit(name="none")
+    with pytest.raises(discord.Forbidden):
+        await (await guild.fetch_emoji(third.id)).delete()

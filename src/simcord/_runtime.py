@@ -660,14 +660,22 @@ async def _attach_bot(self: Env, bot: discord.Client) -> None:
     _dpy_internals.acquire_clocks(self)
 
     message_content_access = self.approved_intents is None or self.approved_intents.message_content
+    members_access = self.approved_intents is None or self.approved_intents.members
     _dpy_internals.install_http(
         bot,
         FakeHTTPClient(
-            self.backend, loop, self._http_retry_delay, message_content_access=message_content_access
+            self.backend,
+            loop,
+            self._http_retry_delay,
+            message_content_access=message_content_access,
+            members_access=members_access,
         ),
     )
     self._webhook_adapter = FakeWebhookAdapter(
-        self.backend, self._http_retry_delay, message_content_access=message_content_access
+        self.backend,
+        self._http_retry_delay,
+        message_content_access=message_content_access,
+        members_access=members_access,
     )
     self._adapter_token = _dpy_internals.set_webhook_adapter(self._webhook_adapter)
 

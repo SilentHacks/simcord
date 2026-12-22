@@ -504,3 +504,22 @@ async def test_ephemeral_gateway_events_follow_dm_intent_and_strip_guild_context
         other_ephemeral = {**ephemeral_payload, "author": {"id": str(alice.id)}}
         gw_dm.feed("MESSAGE_CREATE", other_ephemeral)
         assert len(delivered_dm) == 1
+
+
+async def test_list_members_rest_requires_approved_members_intent():
+    """S49: GET /guilds/{id}/members requires portal-approved GUILD_MEMBERS intent."""
+    bot_denied = make_bot()
+    async with simcord.run(bot_denied, approved_intents=discord.Intents.none()) as env:
+        guild = env.create_guild()
+        with pytest.raises(discord.Forbidden) as exc:
+            await bot_denied.http.get_members(guild.id, limit=1, after=0)
+        assert exc.value.code == 50001
+
+    # Approved portal intent authorizes REST even when gateway identify omits members.
+    approved = discord.Intents.none()
+    approved.members = True
+    bot_allowed = make_bot(members=False)
+    async with simcord.run(bot_allowed, approved_intents=approved) as env:
+        guild = env.create_guild()
+        rows = await bot_allowed.http.get_members(guild.id, limit=10, after=0)
+        assert str(bot_allowed.user.id) in {row["user"]["id"] for row in rows}

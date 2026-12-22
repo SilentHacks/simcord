@@ -182,6 +182,8 @@ def list_members(ctx: RequestContext) -> Any:
     # (Guild.query_members), already served by the fake websocket.
     backend = ctx.backend
     guild = backend.get_guild(ctx.int_arg("guild_id"))
+    if not ctx.members_access:
+        raise errors.missing_access()
     limit = ctx.query.get("limit", 1)
     after = ctx.query.get("after", 0)
     members = [m for m in sorted(guild.members.values(), key=lambda m: m.user_id) if m.user_id > after]
@@ -449,7 +451,7 @@ def _prunable(backend: Any, guild: Any) -> list[int]:
 @route("GET", "/guilds/{guild_id}/prune")
 def estimate_prune(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
-    ctx.require_guild_permissions(guild_id, "kick_members")
+    ctx.require_guild_permissions(guild_id, "manage_guild", "kick_members")
     return {"pruned": len(_prunable(ctx.backend, ctx.backend.get_guild(guild_id)))}
 
 
@@ -457,7 +459,7 @@ def estimate_prune(ctx: RequestContext) -> Any:
 def prune_members(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
-    ctx.require_guild_permissions(guild_id, "kick_members")
+    ctx.require_guild_permissions(guild_id, "manage_guild", "kick_members")
     guild = backend.get_guild(guild_id)
     body = ctx.fields(
         {"compute_prune_count": boolean, "days": partial(integer, minimum=1, maximum=30)},
@@ -484,7 +486,9 @@ def _ban_payload(ctx: RequestContext, user_id: int, reason: Any) -> dict[str, An
 
 @route("GET", "/guilds/{guild_id}/bans")
 def get_bans(ctx: RequestContext) -> Any:
-    guild = ctx.backend.get_guild(ctx.int_arg("guild_id"))
+    guild_id = ctx.int_arg("guild_id")
+    ctx.require_guild_permissions(guild_id, "ban_members", "view_audit_log", any_of=True)
+    guild = ctx.backend.get_guild(guild_id)
     before = ctx.query.get("before")
     after = ctx.query.get("after", 0)
     limit = ctx.query.get("limit", 1000)
@@ -497,7 +501,9 @@ def get_bans(ctx: RequestContext) -> Any:
 
 @route("GET", "/guilds/{guild_id}/bans/{user_id}")
 def get_ban(ctx: RequestContext) -> Any:
-    guild = ctx.backend.get_guild(ctx.int_arg("guild_id"))
+    guild_id = ctx.int_arg("guild_id")
+    ctx.require_guild_permissions(guild_id, "ban_members", "view_audit_log", any_of=True)
+    guild = ctx.backend.get_guild(guild_id)
     user_id = ctx.int_arg("user_id")
     if user_id not in guild.bans:
         raise errors.unknown_ban()

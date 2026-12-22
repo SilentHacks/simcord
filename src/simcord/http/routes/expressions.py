@@ -7,7 +7,15 @@ from ...backend import errors, serializers
 from .._inputs import array_of, nullable, snowflake, text
 from ..router import RequestContext, route
 
-_EXPRESSION_PERM = "manage_expressions"
+_CREATE_EXPRESSION_PERM = "create_expressions"
+_MANAGE_EXPRESSION_PERM = "manage_expressions"
+
+
+def _require_expression_mutation(ctx: RequestContext, guild_id: int, creator_id: int) -> None:
+    if creator_id == ctx.backend.bot_user.id:
+        ctx.require_guild_permissions(guild_id, _CREATE_EXPRESSION_PERM, _MANAGE_EXPRESSION_PERM, any_of=True)
+    else:
+        ctx.require_guild_permissions(guild_id, _MANAGE_EXPRESSION_PERM)
 
 
 @route("GET", "/guilds/{guild_id}/emojis")
@@ -20,7 +28,7 @@ def list_emojis(ctx: RequestContext) -> Any:
 def create_emoji(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
-    ctx.require_guild_permissions(guild_id, _EXPRESSION_PERM)
+    ctx.require_guild_permissions(guild_id, _CREATE_EXPRESSION_PERM)
     # image (CDN bytes) is accepted and discarded — no image storage offline.
     body = ctx.fields(
         {"name": text, "roles": array_of(snowflake)},
@@ -48,22 +56,26 @@ def get_emoji(ctx: RequestContext) -> Any:
 def edit_emoji(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
-    ctx.require_guild_permissions(guild_id, _EXPRESSION_PERM)
+    ctx.require_guild_permissions(guild_id, _CREATE_EXPRESSION_PERM, _MANAGE_EXPRESSION_PERM, any_of=True)
+    existing = backend.get_emoji(guild_id, ctx.int_arg("emoji_id"))
+    _require_expression_mutation(ctx, guild_id, existing.user_id)
     body = ctx.fields({"name": text, "roles": nullable(array_of(snowflake))})
     changes: dict[str, Any] = {}
     if "name" in body:
         changes["name"] = body["name"]
     if "roles" in body:
         changes["role_ids"] = body["roles"] or []
-    emoji = backend.edit_emoji(guild_id, ctx.int_arg("emoji_id"), changes)
+    emoji = backend.edit_emoji(guild_id, existing.id, changes)
     return serializers.guild_emoji_payload(backend, emoji)
 
 
 @route("DELETE", "/guilds/{guild_id}/emojis/{emoji_id}")
 def delete_emoji(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
-    ctx.require_guild_permissions(guild_id, _EXPRESSION_PERM)
-    ctx.backend.delete_emoji(guild_id, ctx.int_arg("emoji_id"))
+    ctx.require_guild_permissions(guild_id, _CREATE_EXPRESSION_PERM, _MANAGE_EXPRESSION_PERM, any_of=True)
+    existing = ctx.backend.get_emoji(guild_id, ctx.int_arg("emoji_id"))
+    _require_expression_mutation(ctx, guild_id, existing.user_id)
+    ctx.backend.delete_emoji(guild_id, existing.id)
 
 
 @route("GET", "/guilds/{guild_id}/stickers")
@@ -76,7 +88,7 @@ def list_stickers(ctx: RequestContext) -> Any:
 def create_sticker(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
-    ctx.require_guild_permissions(guild_id, _EXPRESSION_PERM)
+    ctx.require_guild_permissions(guild_id, _CREATE_EXPRESSION_PERM)
     body = ctx.fields(
         {"name": text, "tags": text, "description": nullable(text)},
         required=("name", "tags"),
@@ -138,14 +150,18 @@ def get_sticker(ctx: RequestContext) -> Any:
 def edit_sticker(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
-    ctx.require_guild_permissions(guild_id, _EXPRESSION_PERM)
+    ctx.require_guild_permissions(guild_id, _CREATE_EXPRESSION_PERM, _MANAGE_EXPRESSION_PERM, any_of=True)
+    existing = backend.get_sticker(guild_id, ctx.int_arg("sticker_id"))
+    _require_expression_mutation(ctx, guild_id, existing.user_id)
     changes = ctx.fields({"name": text, "description": nullable(text), "tags": text})
-    sticker = backend.edit_sticker(guild_id, ctx.int_arg("sticker_id"), changes)
+    sticker = backend.edit_sticker(guild_id, existing.id, changes)
     return serializers.sticker_payload(backend, sticker)
 
 
 @route("DELETE", "/guilds/{guild_id}/stickers/{sticker_id}")
 def delete_sticker(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
-    ctx.require_guild_permissions(guild_id, _EXPRESSION_PERM)
-    ctx.backend.delete_sticker(guild_id, ctx.int_arg("sticker_id"))
+    ctx.require_guild_permissions(guild_id, _CREATE_EXPRESSION_PERM, _MANAGE_EXPRESSION_PERM, any_of=True)
+    existing = ctx.backend.get_sticker(guild_id, ctx.int_arg("sticker_id"))
+    _require_expression_mutation(ctx, guild_id, existing.user_id)
+    ctx.backend.delete_sticker(guild_id, existing.id)

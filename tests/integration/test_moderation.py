@@ -130,3 +130,49 @@ async def test_publish_requires_news_channel(env):
         assert exc.code == 50024
     else:
         raise AssertionError("publish in a non-news channel should fail")
+
+
+def _set_bot_perms(env, **bits: bool) -> None:
+    guild = env.backend.get_guild(env.guild.id)
+    for role in guild.roles.values():
+        role.permissions = 0
+    role_ids = guild.members[env.bot.user.id].role_ids
+    guild.roles[role_ids[0]].permissions = discord.Permissions(**bits).value
+
+
+async def test_ban_read_and_prune_permissions(env):
+    """S10: ban reads require ban_members OR view_audit_log; prune estimate/run require manage_guild AND kick_members."""
+    alice = env.guild.add_member(env.create_user("alice"))
+    env.guild.add_member(env.create_user("idle"))
+    guild = env.bot.get_guild(env.guild.id)
+    await guild.ban(discord.Object(alice.id), delete_message_seconds=0)
+
+    # Ban reads: ban_members alone passes.
+    _set_bot_perms(env, ban_members=True)
+    assert (await guild.fetch_ban(discord.Object(alice.id))).user.id == alice.id
+    assert [b.user.id async for b in guild.bans()] == [alice.id]
+
+    # Ban reads: view_audit_log alone passes.
+    _set_bot_perms(env, view_audit_log=True)
+    assert (await guild.fetch_ban(discord.Object(alice.id))).user.id == alice.id
+    assert [b.user.id async for b in guild.bans()] == [alice.id]
+
+    # Ban reads: neither fails with 403.
+    _set_bot_perms(env)
+    with pytest.raises(discord.Forbidden):
+        await guild.fetch_ban(discord.Object(alice.id))
+    with pytest.raises(discord.Forbidden):
+        [b async for b in guild.bans()]
+
+    # Prune estimate and begin: require BOTH manage_guild and kick_members.
+    for perms in ({"kick_members": True}, {"manage_guild": True}, {}):
+        _set_bot_perms(env, **perms)
+        with pytest.raises(discord.Forbidden):
+            await guild.estimate_pruned_members(days=7)
+        with pytest.raises(discord.Forbidden):
+            await guild.prune_members(days=7)
+
+    # Holding both manage_guild and kick_members passes.
+    _set_bot_perms(env, manage_guild=True, kick_members=True)
+    assert await guild.estimate_pruned_members(days=7) == 1
+    assert await guild.prune_members(days=7) == 1
