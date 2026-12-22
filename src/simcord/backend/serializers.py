@@ -362,7 +362,7 @@ def message_payload(
             referenced = backend.messages.get(int(reference.get("channel_id", message.channel_id)), {}).get(
                 int(reference["message_id"])
             )
-            if referenced is not None:
+            if referenced is not None and not referenced.is_ephemeral:
                 payload["referenced_message"] = message_payload(backend, referenced)
     if message.interaction_metadata is not None:
         payload["interaction_metadata"] = dict(message.interaction_metadata)

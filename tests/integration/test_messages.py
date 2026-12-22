@@ -351,3 +351,86 @@ async def test_generated_service_messages_preserve_native_names(env, channel):
     thread = next(item for item in channel.history() if item.type.value == MessageType.THREAD_CREATED)
     native = await env.bot.get_channel(channel.id).fetch_message(thread.id)
     assert native.content == "discussion" and "**discussion**" in native.system_content
+
+
+async def test_ephemeral_messages_stay_hidden_across_replies_bulk_delete_and_reads(env, channel, alice):
+    """S01: ephemeral responses must not leak through replies, bulk delete, fetch, history, or events."""
+    bob = env.guild.add_member(env.create_user("bob"))
+    ch = env.bot.get_channel(channel.id)
+    regular = await ch.send("regular")
+
+    record = env.backend.new_interaction(type=2, channel_id=ch.id, user_id=alice.id, guild_id=env.guild.id)
+    await env.bot.http.request(
+        Route(
+            "POST",
+            "/interactions/{interaction_id}/{token}/callback",
+            interaction_id=record.id,
+            token=record.token,
+        ),
+        json={"type": 4, "data": {"content": "secret", "flags": 64}},
+        params={"with_response": "1"},
+    )
+    ephemeral_id = record.message_id
+    assert ephemeral_id is not None
+
+    # Channel last_message_id must not expose the ephemeral message ID.
+    assert env.backend.get_channel(channel.id).last_message_id == regular.id
+
+    # Single fetch and REST history hide ephemeral responses; only the recipient sees them.
+    with pytest.raises(discord.NotFound):
+        await ch.fetch_message(ephemeral_id)
+    assert [m.id async for m in ch.history()] == [regular.id]
+    assert [m.id for m in channel.history(viewer=bob)] == [regular.id]
+    assert ephemeral_id in [m.id for m in channel.history(viewer=alice)]
+
+    # Default reply (fail_if_not_exists=True) to an ephemeral message fails loudly.
+    with pytest.raises(discord.HTTPException) as exc_info:
+        await ch.get_partial_message(ephemeral_id).reply("public")
+    assert exc_info.value.status == 400
+
+    # Reply with fail_if_not_exists=False succeeds but never resolves the ephemeral content.
+    fallback = await ch.send(
+        "public fallback",
+        reference=discord.MessageReference(
+            message_id=ephemeral_id, channel_id=ch.id, fail_if_not_exists=False
+        ),
+    )
+    assert fallback.reference is not None and fallback.reference.resolved is None
+    assert not any(
+        m.reference and getattr(m.reference.resolved, "content", None) == "secret"
+        for m in channel.history(viewer=bob)
+    )
+    assert all(
+        (p.get("referenced_message") or {}).get("content") != "secret"
+        for kind, name, p in env.backend.transcript
+        if kind == "GATEWAY" and name == "MESSAGE_CREATE"
+    )
+
+    # Bulk deletion leaves ephemeral messages intact and never broadcasts their IDs.
+    await ch.delete_messages([discord.Object(ephemeral_id), regular])
+    bulk_events = [
+        p for kind, name, p in env.backend.transcript if kind == "GATEWAY" and name == "MESSAGE_DELETE_BULK"
+    ]
+    assert bulk_events and all(str(ephemeral_id) not in p["ids"] for p in bulk_events)
+    assert str(regular.id) in bulk_events[-1]["ids"]
+    assert ephemeral_id in env.backend.messages[ch.id]
+
+    # Bulk deleting only ephemeral IDs emits no MESSAGE_DELETE_BULK event.
+    record2 = env.backend.new_interaction(type=2, channel_id=ch.id, user_id=alice.id, guild_id=env.guild.id)
+    await env.bot.http.request(
+        Route(
+            "POST",
+            "/interactions/{interaction_id}/{token}/callback",
+            interaction_id=record2.id,
+            token=record2.token,
+        ),
+        json={"type": 4, "data": {"content": "secret2", "flags": 64}},
+        params={"with_response": "1"},
+    )
+    before_bulk = len(bulk_events)
+    await ch.delete_messages([discord.Object(ephemeral_id), discord.Object(record2.message_id)])
+    after_bulk = [
+        p for kind, name, p in env.backend.transcript if kind == "GATEWAY" and name == "MESSAGE_DELETE_BULK"
+    ]
+    assert len(after_bulk) == before_bulk
+    assert ephemeral_id in env.backend.messages[ch.id] and record2.message_id in env.backend.messages[ch.id]

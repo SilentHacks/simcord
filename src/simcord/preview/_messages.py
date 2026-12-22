@@ -286,8 +286,10 @@ def _reply_projection(preview: Preview, page: _Page, message: Message) -> dict[s
             referenced = env.backend.get_message(reference_channel_id, reference_id)
         except (BackendError, TypeError, ValueError):
             referenced = None
-        if referenced is not None and can_access_message(
-            env, reference_channel_id, referenced, page.viewer, history=True
+        if (
+            referenced is not None
+            and not referenced.is_ephemeral
+            and can_access_message(env, reference_channel_id, referenced, page.viewer, history=True)
         ):
             page.referenced_messages.add((reference_channel_id, referenced.id))
             referenced_identity = _identity_wire(

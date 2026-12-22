@@ -198,8 +198,12 @@ class MessageMixin(BackendBase):
             except (KeyError, TypeError, ValueError, errors.BackendError):
                 pass
             else:
-                reply_author_id = target.author_id
-                reply_author_interaction = target.interaction_metadata is not None
+                if target.is_ephemeral:
+                    if reference.get("fail_if_not_exists", True):
+                        raise errors.invalid_form_body("Cannot reply to an ephemeral message")
+                else:
+                    reply_author_id = target.author_id
+                    reply_author_interaction = target.interaction_metadata is not None
         mention_content = f"{content_value}\n{component_mentions(normalized_components)}"
         mention_users, mention_roles, ping_users, ping_roles, mention_everyone = self._mention_state(
             channel, author_id, mention_content, mention_policy, reply_author_id
@@ -260,9 +264,10 @@ class MessageMixin(BackendBase):
         if message.id not in self._message_order:
             self._message_order[message.id] = self._registration_order()
         self._schedule_poll(message)
-        channel.last_message_id = message.id
-        if channel.is_thread:
-            channel.message_count += 1
+        if not message.is_ephemeral:
+            channel.last_message_id = message.id
+            if channel.is_thread:
+                channel.message_count += 1
         if broadcast:
             self.announce_message_create(message)
         return message
@@ -612,20 +617,25 @@ class MessageMixin(BackendBase):
     def bulk_delete_messages(self, channel_id: int, message_ids: Iterable[int]) -> list[int]:
         """Delete several messages at once, announcing a single MESSAGE_DELETE_BULK.
 
-        Ids that are not present are skipped (real Discord tolerates this), and
-        only the ids that actually existed are reported and announced — so the
-        bot's cache and the returned set agree.
+        Ids that are not present (or belong to ephemeral interaction responses,
+        which live outside the persistent channel store) are skipped, and only
+        the ids that actually existed are reported and announced — so the bot's
+        cache and the returned set agree.
         """
         channel = self.get_channel(channel_id)
         store = self.messages.get(channel_id, {})
         deleted = []
         for mid in message_ids:
-            message = store.pop(mid, None)
-            if message is not None:
-                self._index_message(message, remove=True)
-                self._poll_deadlines.set((channel_id, mid), None, ())
-                self._message_order.pop(mid, None)
-                deleted.append(mid)
+            message = store.get(mid)
+            if message is None or message.is_ephemeral:
+                continue
+            del store[mid]
+            self._index_message(message, remove=True)
+            self._poll_deadlines.set((channel_id, mid), None, ())
+            self._message_order.pop(mid, None)
+            deleted.append(mid)
+        if not deleted:
+            return []
         payload: dict[str, Any] = {
             "ids": [str(mid) for mid in deleted],
             "channel_id": str(channel_id),
