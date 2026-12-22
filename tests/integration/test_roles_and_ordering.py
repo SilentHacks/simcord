@@ -195,3 +195,64 @@ async def test_reorder_requires_manage_roles(env):
         assert exc.code == 50013
     else:
         raise AssertionError("expected Forbidden when lacking manage_roles")
+
+
+async def test_delete_role_cleans_overwrites_emojis_automod_and_command_permissions(env, alice):
+    """Deleting a role strips its ID from members, overwrites, emojis, AutoMod, and command perms."""
+    from discord.http import Route
+
+    doomed = env.guild.create_role("Doomed")
+    kept = env.guild.create_role("Kept")
+    env.backend.add_member_role(env.guild.id, alice.id, doomed.id)
+    env.backend.add_member_role(env.guild.id, alice.id, kept.id)
+    ch = env.guild.create_text_channel(
+        "room",
+        overwrites={
+            doomed: discord.PermissionOverwrite(send_messages=False),
+            kept: discord.PermissionOverwrite(send_messages=True),
+        },
+    )
+    emoji = env.backend.create_emoji(env.guild.id, "seal", env.bot.user.id, role_ids=[doomed.id, kept.id])
+    rule = await env.bot.http.request(
+        Route("POST", "/guilds/{guild_id}/auto-moderation/rules", guild_id=env.guild.id),
+        json={
+            "name": "Filter",
+            "event_type": 1,
+            "trigger_type": 1,
+            "trigger_metadata": {"keyword_filter": ["bad"]},
+            "actions": [{"type": 1}],
+            "exempt_roles": [str(doomed.id), str(kept.id)],
+        },
+    )
+    cmd = env.backend.register_commands(env.guild.id, [{"name": "check", "description": "Check"}])[0]
+    cmd_only = env.backend.register_commands(env.guild.id, [{"name": "solo", "description": "Solo"}])[0]
+    env.guild.set_command_permissions(int(cmd["id"]), {doomed: False, kept: True})
+    env.guild.set_command_permissions(int(cmd_only["id"]), {doomed: True})
+    await env.settle()
+
+    guild = env.bot.get_guild(env.guild.id)
+    await guild.get_role(doomed.id).delete()
+    await env.settle()
+
+    assert env.backend.get_member(env.guild.id, alice.id).role_ids == [kept.id]
+    fetched_ch = await env.bot.fetch_channel(ch.id)
+    assert [t.id for t in fetched_ch.overwrites] == [kept.id]
+    assert [r.id for r in (await guild.fetch_emoji(emoji.id)).roles] == [kept.id]
+    fetched_rule = await env.bot.http.request(
+        Route(
+            "GET",
+            "/guilds/{guild_id}/auto-moderation/rules/{rule_id}",
+            guild_id=env.guild.id,
+            rule_id=int(rule["id"]),
+        )
+    )
+    assert fetched_rule["exempt_roles"] == [str(kept.id)]
+    perms = await env.bot.http.get_guild_application_command_permissions(env.bot.application_id, env.guild.id)
+    assert perms == [
+        {
+            "id": cmd["id"],
+            "application_id": str(env.bot.application_id),
+            "guild_id": str(env.guild.id),
+            "permissions": [{"id": str(kept.id), "type": 1, "permission": True}],
+        }
+    ]

@@ -109,3 +109,62 @@ async def test_edit_own_nickname(env):
 
     assert env.backend.get_member(env.guild.id, env.bot.user.id).nick == "Helper"
     assert env.bot.get_guild(env.guild.id).me.nick == "Helper"
+
+
+async def test_leaving_guild_cleans_all_guild_resources_without_affecting_other_guilds(env):
+    """Leaving a guild removes its invites, webhooks, stages, voice, commands, perms, and deadlines."""
+    from datetime import timedelta
+
+    from simcord.backend.models import Poll, PollAnswer
+
+    other = env.create_guild("Survivor")
+    other_ch = other.create_text_channel("stay")
+    other_hook = other.create_webhook(other_ch, "StayHook")
+    other_inv = env.backend.create_invite(other_ch.id, env.bot.user.id, max_age=0)
+    other_cmd = env.backend.register_commands(other.id, [{"name": "staycmd", "description": "Stay"}])[0]
+    other.set_command_permissions(int(other_cmd["id"]), {other_ch: True})
+
+    ch = env.guild.create_text_channel("doomed")
+    vc = env.guild.create_voice_channel("vc")
+    stage = env.guild.create_stage_channel("stage")
+    alice = env.guild.add_member(env.create_user("alice"))
+    hook = env.guild.create_webhook(ch, "GoneHook")
+    env.guild.create_scheduled_event(
+        "Soon", channel=vc, start_time=(env.now() + timedelta(seconds=30)).isoformat()
+    )
+    await env.settle()
+
+    inv = await env.bot.get_channel(ch.id).create_invite(max_age=30)
+    await env.bot.get_channel(stage.id).create_instance(topic="Live")
+    await alice.join_voice(vc)
+    poll = Poll(
+        question="Q",
+        answers=[PollAnswer(answer_id=1, text="A")],
+        expiry=env.backend.iso_after(30),
+    )
+    env.backend.create_message(ch.id, env.bot.user.id, "poll", poll=poll)
+    cmd = env.backend.register_commands(env.guild.id, [{"name": "gonecmd", "description": "Gone"}])[0]
+    env.guild.set_command_permissions(int(cmd["id"]), {ch: False})
+    await env.settle()
+
+    await env.bot.get_guild(env.guild.id).leave()
+    await env.settle()
+
+    with pytest.raises(discord.NotFound):
+        await env.bot.fetch_webhook(hook.id)
+    with pytest.raises(discord.NotFound):
+        await env.bot.fetch_invite(inv.code)
+    assert stage.id not in env.backend.stage_instances
+    assert env.guild.id not in env.backend.commands
+    assert not any(gid == env.guild.id for gid, _ in env.backend.command_permissions)
+
+    # Other guild's resources remain intact.
+    assert (await env.bot.fetch_webhook(other_hook.id)).id == other_hook.id
+    assert (await env.bot.fetch_invite(other_inv.code)).code == other_inv.code
+    assert (other.id, int(other_cmd["id"])) in env.backend.command_permissions
+
+    # Advancing time past all deadlines from the left guild emits nothing.
+    events_before = len([e for e in env.backend.transcript if e[0] == "GATEWAY"])
+    await env.advance_time(120)
+    events_after = len([e for e in env.backend.transcript if e[0] == "GATEWAY"])
+    assert events_after == events_before

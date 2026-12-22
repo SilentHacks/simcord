@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import discord
 
-from ...enums import MessageType
+from ...enums import MessageType, OverwriteType
 from .. import errors, serializers
 from ..models import Guild, Member, Role
 from .base import BackendBase
@@ -115,12 +115,28 @@ class GuildMixin(BackendBase):
         bot's cache evicts the guild, exactly as when it is kicked or leaves.
         """
         guild = self.get_guild(guild_id)
+        backend = cast("Backend", self)
         for event in guild.scheduled_events.values():
             self._event_deadlines.set((guild.id, event.id), None, ())
             self._event_order.pop(event.id, None)
-        for channel_id in list(guild.channel_ids) + list(guild.thread_ids):
+        dropped_channels = set(guild.channel_ids) | set(guild.thread_ids)
+        for channel_id in list(dropped_channels):
             self.channels.pop(channel_id, None)
             self._drop_channel_messages(channel_id)
+        for stage_channel_id, instance in list(self.stage_instances.items()):
+            if instance.guild_id == guild_id or stage_channel_id in dropped_channels:
+                del self.stage_instances[stage_channel_id]
+        for webhook_id, webhook in list(self.webhooks.items()):
+            if webhook.guild_id == guild_id or webhook.channel_id in dropped_channels:
+                del self.webhooks[webhook_id]
+                self.webhook_tokens.pop(webhook.token, None)
+        for code, invite in list(self.invites.items()):
+            if invite.guild_id == guild_id or invite.channel_id in dropped_channels:
+                backend._drop_invite(code, emit=False)
+        guild.voice_states.clear()
+        self.commands.pop(guild_id, None)
+        for key in [k for k in self.command_permissions if k[0] == guild_id]:
+            del self.command_permissions[key]
         del self.guilds[guild_id]
         self._guild_order.pop(guild_id, None)
         self.emit("GUILD_DELETE", {"id": str(guild_id)})
@@ -395,4 +411,33 @@ class GuildMixin(BackendBase):
         for member in guild.members.values():
             if role_id in member.role_ids:
                 member.role_ids.remove(role_id)
+        for channel_id in guild.channel_ids:
+            channel = self.channels.get(channel_id)
+            if channel is not None and any(
+                o.type == OverwriteType.ROLE and o.target_id == role_id for o in channel.overwrites
+            ):
+                channel.overwrites = [
+                    o
+                    for o in channel.overwrites
+                    if not (o.type == OverwriteType.ROLE and o.target_id == role_id)
+                ]
+        for emoji in guild.emojis.values():
+            if role_id in emoji.role_ids:
+                emoji.role_ids.remove(role_id)
+        for rule in guild.auto_mod_rules.values():
+            if role_id in rule.exempt_roles:
+                rule.exempt_roles.remove(role_id)
+        for key in [k for k in self.command_permissions if k[0] == guild_id]:
+            entries = self.command_permissions[key]
+            if not entries:
+                continue
+            filtered = [
+                entry for entry in entries if not (int(entry["type"]) == 1 and int(entry["id"]) == role_id)
+            ]
+            if len(filtered) != len(entries):
+                if filtered:
+                    self.command_permissions[key] = filtered
+                else:
+                    del self.command_permissions[key]
+        self.project_permissions(guild_id)
         self.emit("GUILD_ROLE_DELETE", {"guild_id": str(guild_id), "role_id": str(role_id)})

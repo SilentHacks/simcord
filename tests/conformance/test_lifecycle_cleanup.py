@@ -937,8 +937,8 @@ LIFECYCLE_ROWS = [
     pytest.param("member_banned", _row_member_banned),
     pytest.param("member_pruned", _row_member_pruned),
     pytest.param("member_left", _row_member_left),
-    pytest.param("role_deleted", _row_role_deleted, marks=_XF("Step 3 group 5: roles & guilds")),
-    pytest.param("guild_left", _row_guild_left, marks=_XF("Step 3 group 5: roles & guilds")),
+    pytest.param("role_deleted", _row_role_deleted),
+    pytest.param("guild_left", _row_guild_left),
     pytest.param("command_deleted", _row_command_deleted, marks=_XF("Step 3 group 6: commands")),
     pytest.param(
         "command_renamed_bulk_sync", _row_command_renamed_bulk_sync, marks=_XF("Step 3 group 6: commands")
