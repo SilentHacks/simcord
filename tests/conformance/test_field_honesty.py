@@ -576,3 +576,181 @@ def test_deferred_callback_type_5_rejects_unsupported_flags():
 
     router.dispatch(world.backend, "POST", path, json={"type": 5, "data": {"flags": 1 << 6}})
     assert world.backend.interactions[world.callback_id].ephemeral is True
+
+
+@pytest.mark.parametrize(
+    "method,template,make_body",
+    [
+        (
+            "POST",
+            "/guilds/{guild_id}/channels",
+            lambda w: {"name": "c", "permission_overwrites": [{"id": w.role, "type": 0, "zz": 1}]},
+        ),
+        (
+            "PATCH",
+            "/channels/{channel_id}",
+            lambda w: {"available_tags": [{"name": "tag", "zz": 1}]},
+        ),
+        (
+            "POST",
+            "/channels/{channel_id}/messages",
+            lambda w: {
+                "poll": {
+                    "question": {"text": "Q?"},
+                    "answers": [{"poll_media": {"text": "A"}}],
+                    "zz": 1,
+                }
+            },
+        ),
+        (
+            "POST",
+            "/channels/{channel_id}/messages",
+            lambda w: {
+                "poll": {
+                    "question": {"text": "Q?"},
+                    "answers": [{"poll_media": {"text": "A", "zz": 1}}],
+                }
+            },
+        ),
+        (
+            "POST",
+            "/channels/{channel_id}/messages",
+            lambda w: {"embeds": [{"title": "E", "zz": 1}]},
+        ),
+        (
+            "POST",
+            "/channels/{channel_id}/messages",
+            lambda w: {"embeds": [{"title": "E", "footer": {"text": "f", "zz": 1}}]},
+        ),
+        (
+            "POST",
+            "/channels/{channel_id}/messages",
+            lambda w: {
+                "content": "hi",
+                "components": [
+                    {
+                        "type": 1,
+                        "components": [{"type": 2, "style": 1, "custom_id": "b", "label": "B", "zz": 1}],
+                    }
+                ],
+            },
+        ),
+        (
+            "POST",
+            "/interactions/{interaction_id}/{token}/callback",
+            lambda w: {
+                "type": 9,
+                "data": {
+                    "custom_id": "m",
+                    "title": "Modal",
+                    "zz": 1,
+                    "components": [
+                        {
+                            "type": 1,
+                            "components": [{"type": 4, "custom_id": "t", "style": 1, "label": "L"}],
+                        }
+                    ],
+                },
+            },
+        ),
+        (
+            "POST",
+            "/interactions/{interaction_id}/{token}/callback",
+            lambda w: {"type": 8, "data": {"choices": [{"name": "a", "value": "a", "zz": 1}]}},
+        ),
+        (
+            "POST",
+            "/guilds/{guild_id}/auto-moderation/rules",
+            lambda w: {
+                "name": "r",
+                "event_type": 1,
+                "trigger_type": 1,
+                "trigger_metadata": {"keyword_filter": ["x"], "zz": 1},
+                "actions": [],
+            },
+        ),
+        (
+            "POST",
+            "/guilds/{guild_id}/auto-moderation/rules",
+            lambda w: {
+                "name": "r",
+                "event_type": 1,
+                "trigger_type": 1,
+                "actions": [{"type": 1, "metadata": {"custom_message": "no", "zz": 1}}],
+            },
+        ),
+        (
+            "PATCH",
+            "/guilds/{guild_id}/scheduled-events/{event_id}",
+            lambda w: {"entity_metadata": {"location": "Hall", "zz": 1}},
+        ),
+        (
+            "PATCH",
+            "/channels/{channel_id}/messages/{message_id}",
+            lambda w: {"attachments": [{"id": "0", "zz": 1}]},
+        ),
+    ],
+)
+def test_unknown_keys_in_nested_objects_raise_unsupported_field(method, template, make_body):
+    world = build_world()
+    path = resolve(template, world)
+    assert path is not None
+    before = state(world.backend)
+    with pytest.raises(router.UnsupportedField) as caught:
+        router.dispatch(world.backend, method, path, json=make_body(world))
+    assert caught.value.fields == ["zz"]
+    assert state(world.backend) == before
+
+
+def test_echoed_response_keys_in_embed_and_component_are_accepted():
+    world = build_world()
+    path = f"/channels/{world.text}/messages"
+    # Echoing response-only keys (proxy_url, width, height, proxy_icon_url, provider, flags)
+    # when re-sending a received embed must succeed.
+    sent = router.dispatch(
+        world.backend,
+        "POST",
+        path,
+        json={
+            "embeds": [
+                {
+                    "title": "Echo",
+                    "type": "rich",
+                    "flags": 0,
+                    "author": {"name": "A", "proxy_icon_url": "https://cdn.example/a.png"},
+                    "footer": {"text": "F", "proxy_icon_url": "https://cdn.example/f.png"},
+                    "image": {
+                        "url": "https://cdn.example/i.png",
+                        "proxy_url": "https://p/i.png",
+                        "width": 10,
+                        "height": 10,
+                    },
+                    "provider": {"name": "P", "url": "https://example.com"},
+                }
+            ]
+        },
+    )
+    assert sent["embeds"][0]["title"] == "Echo"
+    # Echoing response-only keys on a V2 File component (name, size, proxy_url, loading_state).
+    sent_v2 = router.dispatch(
+        world.backend,
+        "POST",
+        path,
+        json={
+            "flags": 1 << 15,
+            "components": [
+                {
+                    "type": 13,
+                    "name": "doc.txt",
+                    "size": 12,
+                    "file": {
+                        "url": "https://cdn.example/doc.txt",
+                        "proxy_url": "https://p/doc.txt",
+                        "content_type": "text/plain",
+                        "loading_state": 2,
+                    },
+                }
+            ],
+        },
+    )
+    assert sent_v2["components"][0]["type"] == 13

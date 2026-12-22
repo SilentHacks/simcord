@@ -12,7 +12,7 @@ from ...backend.permissions import flag
 from ...enums import AuditLogAction, ChannelType, OverwriteType
 from .._access import require_text_access
 from .._helpers import message_response, prepare_bot_message
-from .._inputs import array_of, boolean, integer, nullable, object_value, required_value, snowflake, text
+from .._inputs import array_of, boolean, integer, nullable, object_value, snowflake, text
 from ..router import RequestContext, UnsupportedField, route
 
 
@@ -20,31 +20,43 @@ def _overwrite_type(value: Any, name: str) -> OverwriteType:
     return OverwriteType(integer(value, name, minimum=0, maximum=1))
 
 
-def _overwrite(value: Any, name: str) -> Overwrite:
-    entry = object_value(value, name)
-    return Overwrite(
-        target_id=required_value(entry, "id", snowflake),
-        type=required_value(entry, "type", _overwrite_type),
-        allow=snowflake(entry.get("allow", 0), "allow"),
-        deny=snowflake(entry.get("deny", 0), "deny"),
-    )
+_OVERWRITE_SCHEMA = {
+    "id": snowflake,
+    "type": _overwrite_type,
+    "allow": snowflake,
+    "deny": snowflake,
+}
+
+_FORUM_TAG_SCHEMA = {
+    "id": nullable(snowflake),
+    "name": text,
+    "moderated": boolean,
+    "emoji_id": nullable(snowflake),
+    "emoji_name": nullable(text),
+}
 
 
-def _forum_tag(value: Any, name: str) -> dict[str, Any]:
-    tag = object_value(value, name)
-    text(tag.get("name"), f"{name}.name")
-    for key in ("id", "emoji_id"):
-        if tag.get(key) is not None:
-            snowflake(tag[key], f"{name}.{key}")
-    return tag
+def parse_overwrites(ctx: RequestContext, items: list[dict[str, Any]]) -> list[Overwrite]:
+    result: list[Overwrite] = []
+    for item in items:
+        entry = ctx.fields(_OVERWRITE_SCHEMA, required=("id", "type"), body=item)
+        result.append(
+            Overwrite(
+                target_id=entry["id"],
+                type=entry["type"],
+                allow=entry.get("allow", 0),
+                deny=entry.get("deny", 0),
+            )
+        )
+    return result
 
 
 CHANNEL_VALIDATORS = {
     "name": text,
     "topic": nullable(text),
     "parent_id": nullable(snowflake),
-    "available_tags": array_of(_forum_tag),
-    "permission_overwrites": array_of(_overwrite),
+    "available_tags": array_of(object_value),
+    "permission_overwrites": array_of(object_value),
     "position": nullable(integer),
     "rate_limit_per_user": nullable(integer),
     "flags": integer,
@@ -56,7 +68,14 @@ CHANNEL_VALIDATORS = {
 
 
 def forum_tags(ctx: RequestContext, tags: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{**tag, "id": str(tag.get("id") or ctx.backend.snowflake())} for tag in tags]
+    parsed: list[dict[str, Any]] = []
+    for raw in tags:
+        tag = ctx.fields(_FORUM_TAG_SCHEMA, required=("name",), body=raw)
+        if tag.get("emoji_id") is not None:
+            tag["emoji_id"] = str(tag["emoji_id"])
+        tag["id"] = str(tag.get("id") or ctx.backend.snowflake())
+        parsed.append(tag)
+    return parsed
 
 
 _THREAD_VALIDATORS = {
@@ -231,7 +250,11 @@ def edit_channel(ctx: RequestContext) -> Any:
         # means "new" — mint a snowflake. Ids are normalised to str like every
         # other snowflake in the payloads.
         changes["available_tags"] = forum_tags(ctx, changes["available_tags"])
-    overwrites = changes.pop("permission_overwrites", None)
+    overwrites = (
+        parse_overwrites(ctx, changes.pop("permission_overwrites"))
+        if "permission_overwrites" in changes
+        else None
+    )
     old = {key: getattr(channel, key) for key in changes}
     channel = backend.edit_channel(
         channel.id, changes, overwrites=overwrites, thread_metadata=thread_metadata

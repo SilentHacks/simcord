@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Collection, Mapping
 from functools import partial
 from typing import Any
 
@@ -25,18 +26,248 @@ from ..components import (
 )
 from ..enums import AppCommandType, MessageType
 from ._access import require_text_access
-from ._inputs import array_of, boolean, integer, nonce_value, nullable, number, object_value, strict_bool
+from ._inputs import (
+    array_of,
+    boolean,
+    integer,
+    nonce_value,
+    nullable,
+    number,
+    object_value,
+    snowflake,
+    strict_bool,
+)
 from ._inputs import text as text_value
-from .router import RequestContext
+from .router import RequestContext, UnsupportedField
 
 _CUSTOM_EMOJI = re.compile(r"<a?:([A-Za-z0-9_]+):(\d+)>")
 
 
-def poll_from_wire(backend: Any, wire: dict[str, Any]) -> Poll:
+_EMOJI_KEYS = frozenset({"id", "name", "animated"})
+_EMOJI_SCHEMA = {"id": nullable(snowflake), "name": nullable(text_value), "animated": boolean}
+_POLL_SCHEMA = {
+    "question": object_value,
+    "answers": array_of(object_value),
+    "duration": number,
+    "allow_multiselect": boolean,
+    "layout_type": integer,
+}
+_POLL_MEDIA_SCHEMA = {"text": nullable(text_value), "emoji": nullable(object_value)}
+_POLL_ANSWER_SCHEMA = {"poll_media": object_value, "answer_id": integer}
+
+_EMBED_KEYS = frozenset(
+    {
+        "title",
+        "type",
+        "description",
+        "url",
+        "timestamp",
+        "color",
+        "footer",
+        "image",
+        "thumbnail",
+        "video",
+        "provider",
+        "author",
+        "fields",
+        "flags",
+    }
+)
+_EMBED_FOOTER_KEYS = frozenset({"text", "icon_url", "proxy_icon_url"})
+_EMBED_AUTHOR_KEYS = frozenset({"name", "url", "icon_url", "proxy_icon_url"})
+_EMBED_PROVIDER_KEYS = frozenset({"name", "url"})
+_EMBED_FIELD_KEYS = frozenset({"name", "value", "inline"})
+_EMBED_MEDIA_KEYS = frozenset(
+    {"url", "proxy_url", "height", "width", "flags", "content_type", "placeholder", "placeholder_version"}
+)
+
+_MEDIA_KEYS = frozenset(
+    {
+        "url",
+        "proxy_url",
+        "height",
+        "width",
+        "content_type",
+        "placeholder",
+        "placeholder_version",
+        "loading_state",
+        "attachment_id",
+        "flags",
+    }
+)
+_OPTION_KEYS = frozenset({"label", "value", "description", "emoji", "default"})
+_DEFAULT_VALUE_KEYS = frozenset({"id", "type"})
+_GALLERY_ITEM_KEYS = frozenset({"media", "description", "spoiler"})
+_MODAL_KEYS = frozenset({"custom_id", "title", "components"})
+_ATTACHMENT_KEYS = frozenset(
+    {
+        "id",
+        "filename",
+        "description",
+        "content_type",
+        "size",
+        "url",
+        "proxy_url",
+        "height",
+        "width",
+        "ephemeral",
+        "duration_secs",
+        "waveform",
+        "flags",
+        "spoiler",
+        "title",
+    }
+)
+_SELECT_KEYS = frozenset(
+    {
+        "type",
+        "id",
+        "custom_id",
+        "placeholder",
+        "default_values",
+        "min_values",
+        "max_values",
+        "disabled",
+        "required",
+    }
+)
+_COMPONENT_KEYS: dict[int, frozenset[str]] = {
+    1: frozenset({"type", "id", "components"}),
+    2: frozenset({"type", "id", "style", "label", "emoji", "custom_id", "sku_id", "url", "disabled"}),
+    3: frozenset(
+        {
+            "type",
+            "id",
+            "custom_id",
+            "options",
+            "placeholder",
+            "min_values",
+            "max_values",
+            "disabled",
+            "required",
+        }
+    ),
+    4: frozenset(
+        {
+            "type",
+            "id",
+            "custom_id",
+            "style",
+            "label",
+            "min_length",
+            "max_length",
+            "required",
+            "value",
+            "default",
+            "placeholder",
+        }
+    ),
+    5: _SELECT_KEYS,
+    6: _SELECT_KEYS,
+    7: _SELECT_KEYS,
+    8: _SELECT_KEYS | {"channel_types"},
+    9: frozenset({"type", "id", "components", "accessory"}),
+    10: frozenset({"type", "id", "content"}),
+    11: frozenset({"type", "id", "media", "description", "spoiler"}),
+    12: frozenset({"type", "id", "items"}),
+    13: frozenset({"type", "id", "file", "spoiler", "name", "size"}),
+    14: frozenset({"type", "id", "divider", "spacing"}),
+    17: frozenset({"type", "id", "components", "accent_color", "spoiler"}),
+    18: frozenset({"type", "id", "label", "description", "component"}),
+    19: frozenset({"type", "id", "custom_id", "min_values", "max_values", "required"}),
+    21: frozenset({"type", "id", "custom_id", "options", "required"}),
+    22: frozenset({"type", "id", "custom_id", "options", "min_values", "max_values", "required"}),
+    23: frozenset({"type", "id", "custom_id", "default"}),
+}
+
+
+def _check_keys(ctx: RequestContext, obj: Mapping[str, Any], allowed: Collection[str]) -> None:
+    unsupported = sorted(key for key in obj if key not in allowed)
+    if unsupported:
+        raise UnsupportedField(ctx.method, ctx.path, unsupported)
+
+
+def _vet_embeds(ctx: RequestContext, embeds: list[dict[str, Any]]) -> None:
+    for index, embed in enumerate(embeds):
+        _check_keys(ctx, embed, _EMBED_KEYS)
+        for key, allowed in (
+            ("footer", _EMBED_FOOTER_KEYS),
+            ("author", _EMBED_AUTHOR_KEYS),
+            ("provider", _EMBED_PROVIDER_KEYS),
+            ("image", _EMBED_MEDIA_KEYS),
+            ("thumbnail", _EMBED_MEDIA_KEYS),
+            ("video", _EMBED_MEDIA_KEYS),
+        ):
+            sub = embed.get(key)
+            if sub is not None:
+                _check_keys(ctx, object_value(sub, f"embeds.{index}.{key}"), allowed)
+        fields = embed.get("fields")
+        if fields is not None:
+            for field in array_of(object_value)(fields, f"embeds.{index}.fields"):
+                _check_keys(ctx, field, _EMBED_FIELD_KEYS)
+
+
+def _vet_component(ctx: RequestContext, component: Any) -> None:
+    if not isinstance(component, Mapping):
+        return
+    kind = component.get("type")
+    if isinstance(kind, int) and not isinstance(kind, bool) and kind in _COMPONENT_KEYS:
+        _check_keys(ctx, component, _COMPONENT_KEYS[kind])
+    emoji = component.get("emoji")
+    if isinstance(emoji, Mapping):
+        _check_keys(ctx, emoji, _EMOJI_KEYS)
+    for key in ("media", "file"):
+        media = component.get(key)
+        if isinstance(media, Mapping):
+            _check_keys(ctx, media, _MEDIA_KEYS)
+    options = component.get("options")
+    if isinstance(options, list):
+        for option in options:
+            if isinstance(option, Mapping):
+                _check_keys(ctx, option, _OPTION_KEYS)
+                if isinstance(option.get("emoji"), Mapping):
+                    _check_keys(ctx, option["emoji"], _EMOJI_KEYS)
+    default_values = component.get("default_values")
+    if isinstance(default_values, list):
+        for item in default_values:
+            if isinstance(item, Mapping):
+                _check_keys(ctx, item, _DEFAULT_VALUE_KEYS)
+    items = component.get("items")
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, Mapping):
+                _check_keys(ctx, item, _GALLERY_ITEM_KEYS)
+                if isinstance(item.get("media"), Mapping):
+                    _check_keys(ctx, item["media"], _MEDIA_KEYS)
+    children = component.get("components")
+    if isinstance(children, list):
+        for child in children:
+            _vet_component(ctx, child)
+    for key in ("accessory", "component"):
+        child = component.get(key)
+        if isinstance(child, Mapping):
+            _vet_component(ctx, child)
+
+
+def vet_components(ctx: RequestContext, components: list[dict[str, Any]]) -> None:
+    for component in components:
+        _vet_component(ctx, component)
+
+
+def vet_modal(ctx: RequestContext, modal: Mapping[str, Any]) -> None:
+    _check_keys(ctx, modal, _MODAL_KEYS)
+    children = modal.get("components")
+    if isinstance(children, list):
+        vet_components(ctx, children)
+
+
+def poll_from_wire(ctx: RequestContext, wire: dict[str, Any]) -> Poll:
     """Build a :class:`Poll` from the create payload discord.py sends."""
-    question = text_value(
-        object_value(wire.get("question", {}), "poll.question").get("text", ""), "poll.question.text"
-    )
+    poll = ctx.fields(_POLL_SCHEMA, body=wire)
+    question_media = ctx.fields(_POLL_MEDIA_SCHEMA, body=poll.get("question", {}))
+    if question_media.get("emoji") is not None:
+        ctx.fields(_EMOJI_SCHEMA, body=question_media["emoji"])
+    question = text_value(question_media.get("text", ""), "poll.question.text")
     if not 1 <= len(question) <= 300:
         raise errors.invalid_form_body(
             errors={
@@ -54,7 +285,7 @@ def poll_from_wire(backend: Any, wire: dict[str, Any]) -> Poll:
                 }
             }
         )
-    duration_hours = number(wire.get("duration", 24), "poll.duration")
+    duration_hours = poll.get("duration", 24)
     if not 1 <= duration_hours <= 768:
         maximum = duration_hours > 768
         raise errors.invalid_form_body(
@@ -76,11 +307,10 @@ def poll_from_wire(backend: Any, wire: dict[str, Any]) -> Poll:
             }
         )
     answers = []
-    for index, answer in enumerate(array_of(object_value)(wire.get("answers", []), "poll.answers"), start=1):
-        media = object_value(answer.get("poll_media", {}), "poll.answers.poll_media")
+    for index, raw_answer in enumerate(poll.get("answers", []), start=1):
+        answer = ctx.fields(_POLL_ANSWER_SCHEMA, body=raw_answer)
+        media = ctx.fields(_POLL_MEDIA_SCHEMA, body=answer.get("poll_media", {}))
         text = media.get("text")
-        if text is not None:
-            text_value(text, "poll.answers.poll_media.text")
         if isinstance(text, str) and len(text) > 55:
             raise errors.invalid_form_body(
                 errors={
@@ -100,17 +330,18 @@ def poll_from_wire(backend: Any, wire: dict[str, Any]) -> Poll:
                     }
                 }
             )
-        emoji = media.get("emoji")
+        emoji_raw = media.get("emoji")
         emoji_str = None
-        if isinstance(emoji, dict):
+        if emoji_raw is not None:
+            emoji = ctx.fields(_EMOJI_SCHEMA, body=emoji_raw)
             emoji_str = f"{emoji.get('name')}:{emoji['id']}" if emoji.get("id") else emoji.get("name")
-        answers.append(PollAnswer(answer_id=index, text=media.get("text"), emoji=emoji_str))
+        answers.append(PollAnswer(answer_id=index, text=text, emoji=emoji_str))
     return Poll(
         question=question,
         answers=answers,
-        expiry=backend.iso_after(duration_hours * 3600),
-        allow_multiselect=bool(wire.get("allow_multiselect")),
-        layout_type=integer(wire.get("layout_type", 1), "poll.layout_type"),
+        expiry=ctx.backend.iso_after(duration_hours * 3600),
+        allow_multiselect=bool(poll.get("allow_multiselect")),
+        layout_type=poll.get("layout_type", 1),
     )
 
 
@@ -129,16 +360,27 @@ _MESSAGE_SCHEMA = {
     "tts": strict_bool,
     "allowed_mentions": nullable(object_value),
 }
+
+
+def _attachments_list(value: Any, name: str) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        raise errors.invalid_form_body("attachments must be an array")
+    for item in value:
+        if not isinstance(item, dict):
+            raise errors.invalid_form_body("attachments entries must be objects")
+    return value
+
+
 _MESSAGE_IGNORED = {
     "nonce": nullable(nonce_value),
     "enforce_nonce": boolean,
-    "attachments": nullable(array_of(object_value)),
+    "attachments": nullable(_attachments_list),
 }
 _EDIT_MESSAGE_SCHEMA = {
     "content": nullable(text_value),
     "embeds": nullable(array_of(object_value)),
     "components": nullable(array_of(object_value)),
-    "attachments": nullable(array_of(object_value)),
+    "attachments": nullable(_attachments_list),
     "flags": nullable(integer),
     "allowed_mentions": nullable(object_value),
     "poll": nullable(object_value),
@@ -426,9 +668,8 @@ def prepare_bot_message(
     embeds = body.get("embeds") if "embeds" in body else ([body["embed"]] if body.get("embed") else [])
     if embeds is None:
         embeds = []
-    poll = (
-        poll_from_wire(backend, object_value(body["poll"], "poll")) if body.get("poll") is not None else None
-    )
+    _vet_embeds(ctx, embeds)
+    poll = poll_from_wire(ctx, body["poll"]) if body.get("poll") is not None else None
     uploads = _preview_uploads(ctx)
     if ordinary_send:
         for present, permission in (
@@ -438,7 +679,10 @@ def prepare_bot_message(
         ):
             if present:
                 ctx.require_channel_permissions(channel_id, permission)
-    components = body.get("components") if body.get("components") is not None else []
+    components = body.get("components")
+    if components is None:
+        components = []
+    vet_components(ctx, components)
     fields = {
         "author_id": author_id if author_id is not None else backend.bot_user.id,
         "content": body.get("content"),
@@ -541,12 +785,17 @@ def edit_bot_message(
         ignore={"tts": boolean, **(_IDENTITY_SCHEMA if followup else {})},
         body=body,
     )
+    if "embeds" in fields and fields["embeds"] is not None:
+        _vet_embeds(ctx, fields["embeds"])
+    if "components" in fields and fields["components"] is not None:
+        vet_components(ctx, fields["components"])
     if "allowed_mentions" in fields or "content" in fields:
         fields["allowed_mentions"] = _allowed_mentions(fields.get("allowed_mentions"))
     if "poll" in fields:
         if not message.flags & (1 << 7) or message.interaction_metadata is None:
             raise errors.invalid_form_body("polls can only be added when completing a deferred response")
-        fields["poll"] = poll_from_wire(ctx.backend, object_value(fields["poll"], "poll"))
+        if fields["poll"] is not None:
+            fields["poll"] = poll_from_wire(ctx, fields["poll"])
     current_attachments = message.attachments
     preview_uploads = _preview_uploads(ctx)
     upload_indices: list[int] = []
@@ -563,6 +812,7 @@ def edit_bot_message(
         for item in declared:
             if not isinstance(item, dict):
                 raise errors.invalid_form_body("attachments entries must be objects")
+            _check_keys(ctx, item, _ATTACHMENT_KEYS)
             key = str(item.get("id"))
             if key in seen:
                 raise errors.invalid_form_body(f"attachments: duplicate id {key}")

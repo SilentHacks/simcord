@@ -2,13 +2,31 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 from ...backend import serializers
-from .._inputs import array_of, boolean, int_choice, object_value, snowflake, text
+from .._inputs import array_of, boolean, int_choice, integer, nullable, object_value, snowflake, text
 from ..router import RequestContext, route
 
 _AUTOMOD_PERM = "manage_guild"
+_TRIGGER_METADATA_SCHEMA = {
+    "keyword_filter": array_of(text),
+    "regex_patterns": array_of(text),
+    "presets": array_of(int_choice(1, 2, 3)),
+    "allow_list": array_of(text),
+    "mention_total_limit": nullable(partial(integer, minimum=0, maximum=50)),
+    "mention_raid_protection_enabled": nullable(boolean),
+}
+_ACTION_SCHEMA = {
+    "type": int_choice(1, 2, 3, 4),
+    "metadata": nullable(object_value),
+}
+_ACTION_METADATA_SCHEMA = {
+    "channel_id": snowflake,
+    "duration_seconds": partial(integer, minimum=1, maximum=2419200),
+    "custom_message": nullable(text),
+}
 _RULE_FIELDS = {
     "name": text,
     "event_type": int_choice(1, 2),
@@ -19,6 +37,22 @@ _RULE_FIELDS = {
     "exempt_roles": array_of(snowflake),
     "exempt_channels": array_of(snowflake),
 }
+
+
+def _vet_rule_nested(ctx: RequestContext, body: dict[str, Any]) -> None:
+    if "trigger_metadata" in body:
+        body["trigger_metadata"] = ctx.fields(_TRIGGER_METADATA_SCHEMA, body=body["trigger_metadata"])
+    if "actions" in body:
+        vetted_actions: list[dict[str, Any]] = []
+        for raw_action in body["actions"]:
+            action = ctx.fields(_ACTION_SCHEMA, required=("type",), body=raw_action)
+            if action.get("metadata") is not None:
+                meta = ctx.fields(_ACTION_METADATA_SCHEMA, body=action["metadata"])
+                if "channel_id" in meta:
+                    meta["channel_id"] = str(meta["channel_id"])
+                action["metadata"] = meta
+            vetted_actions.append(action)
+        body["actions"] = vetted_actions
 
 
 @route("GET", "/guilds/{guild_id}/auto-moderation/rules")
@@ -35,6 +69,7 @@ def create_rule(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, _AUTOMOD_PERM)
     body = ctx.fields(_RULE_FIELDS, required=("name", "event_type", "trigger_type", "actions"))
+    _vet_rule_nested(ctx, body)
     rule = backend.create_auto_mod_rule(guild_id, backend.bot_user.id, body)
     return serializers.auto_mod_rule_payload(backend, rule)
 
@@ -55,6 +90,7 @@ def edit_rule(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, _AUTOMOD_PERM)
     body = ctx.fields(_RULE_FIELDS)
+    _vet_rule_nested(ctx, body)
     field_map = {
         "name": "name",
         "event_type": "event_type",

@@ -6,15 +6,31 @@ are looked up first as interaction tokens, then as webhook tokens.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from ...backend import errors
 from ...backend.models import EPHEMERAL_FLAG, Interaction
 from ...components import ComponentValidationError, validate_modal, walk_components
 from ...enums import CallbackType
-from .._helpers import bot_message, edit_bot_message, message_response
-from .._inputs import array_of, integer, object_value
+from .._helpers import bot_message, edit_bot_message, message_response, vet_modal
+from .._inputs import array_of, integer, nullable, object_value, string_map, text
 from ..router import RequestContext, UnsupportedField, route
+
+
+def _choice_value(value: Any, name: str) -> str | int | float:
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value):
+        return value
+    raise errors.invalid_form_body(f"{name} must be a string or number")
+
+
+_AUTOCOMPLETE_CHOICE_SCHEMA = {
+    "name": text,
+    "value": _choice_value,
+    "name_localizations": nullable(string_map),
+}
 
 
 @route("POST", "/interactions/{interaction_id}/{token}/callback")
@@ -73,6 +89,7 @@ def interaction_callback(ctx: RequestContext) -> Any:
         message = edit_bot_message(ctx, existing, body=data)
         record.update_source(record.source_message_id)
     elif callback_type == CallbackType.MODAL:
+        vet_modal(ctx, data)
         try:
             modal = validate_modal(data)
         except (ComponentValidationError, TypeError, ValueError) as exc:
@@ -81,7 +98,11 @@ def interaction_callback(ctx: RequestContext) -> Any:
         record.show_modal(modal)
     elif callback_type == CallbackType.APPLICATION_COMMAND_AUTOCOMPLETE_RESULT:
         choices = ctx.fields({"choices": array_of(object_value)}, body=data)
-        record.complete_autocomplete(choices.get("choices", []))
+        vetted = [
+            ctx.fields(_AUTOCOMPLETE_CHOICE_SCHEMA, required=("name", "value"), body=choice)
+            for choice in choices.get("choices", [])
+        ]
+        record.complete_autocomplete(vetted)
     elif callback_type == CallbackType.PONG:
         ctx.fields(body=data)
         record.pong()

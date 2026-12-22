@@ -21,6 +21,13 @@ _EVENT_CREATE_FIELDS = {
     "privacy_level": int_choice(2),
 }
 _EVENT_EDIT_FIELDS = {**_EVENT_CREATE_FIELDS, "status": int_choice(1, 2, 3, 4)}
+_ENTITY_METADATA_SCHEMA = {"location": nullable(text)}
+
+
+def _entity_metadata(ctx: RequestContext, value: dict[str, Any] | None) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    return ctx.fields(_ENTITY_METADATA_SCHEMA, body=value)
 
 
 def _event_payload(ctx: RequestContext, event: Any) -> dict[str, Any]:
@@ -61,6 +68,8 @@ def create_scheduled_event(ctx: RequestContext) -> Any:
     )
     if body.get("privacy_level", 2) != 2:
         raise errors.invalid_form_body("privacy_level must be GUILD_ONLY")
+    if "entity_metadata" in body:
+        body["entity_metadata"] = _entity_metadata(ctx, body["entity_metadata"])
     _validate_entity(body)
     event = backend.create_scheduled_event(
         guild_id,
@@ -107,7 +116,7 @@ def edit_scheduled_event(ctx: RequestContext) -> Any:
     if "channel_id" in body:
         changes["channel_id"] = body["channel_id"]
     if "entity_metadata" in body:
-        changes["entity_metadata"] = body["entity_metadata"]
+        changes["entity_metadata"] = _entity_metadata(ctx, body["entity_metadata"])
     event = backend.edit_scheduled_event(guild_id, event_id, changes)
     backend.record_audit_log(
         guild_id, AuditLogAction.SCHEDULED_EVENT_UPDATE, target_id=event_id, reason=ctx.reason
