@@ -29,6 +29,7 @@ def add_own_reaction(ctx: RequestContext) -> Any:
     emoji = _emoji(ctx)
     if message.reaction_for(emoji) is None:
         ctx.require_channel_permissions(message.channel_id, "add_reactions")
+    ctx.fields()
     backend.add_reaction(message.channel_id, message.id, emoji, backend.bot_user.id)
 
 

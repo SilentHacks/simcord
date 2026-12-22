@@ -8,6 +8,7 @@ from ...backend import errors, serializers
 from ...backend.access import channel_viewable
 from ...enums import AuditLogAction, ChannelType
 from .._inputs import (
+    DELETE_MESSAGE_SECONDS,
     PRUNE_ROLES_REASON,
     array_of,
     boolean,
@@ -337,6 +338,7 @@ def add_member_role(ctx: RequestContext) -> Any:
     backend.get_member(guild_id, user_id)
     role = backend.get_role(guild_id, ctx.int_arg("role_id"))
     backend.require_role_assignable(guild_id, backend.bot_user.id, role.id)
+    ctx.fields()
     backend.add_member_role(guild_id, user_id, role.id)
     backend.record_audit_log(
         guild_id,
@@ -386,6 +388,10 @@ def ban(ctx: RequestContext) -> Any:
     ctx.require_guild_permissions(guild_id, "ban_members")
     backend.require_hierarchy(guild_id, backend.bot_user.id, user_id)
     backend.get_user(user_id)
+    ctx.fields(
+        ignore=("delete_message_seconds",),
+        validate={"delete_message_seconds": DELETE_MESSAGE_SECONDS},
+    )
     backend.apply_ban(guild_id, user_id, ctx.reason)
     backend.record_audit_log(guild_id, AuditLogAction.MEMBER_BAN, target_id=user_id, reason=ctx.reason)
 
@@ -407,7 +413,12 @@ def bulk_ban(ctx: RequestContext) -> Any:
     ctx.require_guild_permissions(guild_id, "ban_members", "manage_guild")
     guild = backend.get_guild(guild_id)
     body = ctx.fields(
-        required=("user_ids",), ignore=("delete_message_seconds",), validate={"user_ids": array_of(snowflake)}
+        required=("user_ids",),
+        ignore=("delete_message_seconds",),
+        validate={
+            "user_ids": array_of(snowflake),
+            "delete_message_seconds": DELETE_MESSAGE_SECONDS,
+        },
     )
     user_ids = body["user_ids"]
     if not user_ids:

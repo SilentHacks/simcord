@@ -187,6 +187,7 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | `POST /webhooks/{webhook_id}/{token}` | `nonce` | Pending S29. |
 | `POST /webhooks/{webhook_id}/{token}` | `tts` | Completing a deferred response does not change text-to-speech. |
 | `POST /webhooks/{webhook_id}/{token}` | `username` | Interaction followups use the application's identity. |
+| `PUT /guilds/{guild_id}/bans/{user_id}` | `delete_message_seconds` | Pending S11. |
 
 <!-- inputs:end -->
 

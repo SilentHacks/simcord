@@ -140,6 +140,7 @@ def crosspost_message(ctx: RequestContext) -> Any:
     message = ctx.require_message(channel_id, ctx.int_arg("message_id"))
     if message.author_id != backend.bot_user.id:
         ctx.require_channel_permissions(channel_id, "manage_messages")
+    ctx.fields()
     return message_response(ctx, backend.crosspost_message(channel_id, message.id))
 
 
@@ -163,6 +164,7 @@ def delete_message(ctx: RequestContext) -> Any:
 def pin_message(ctx: RequestContext) -> Any:
     channel = _pin_access(ctx)
     ctx.require_message(channel.id, ctx.int_arg("message_id"))
+    ctx.fields()
     ctx.backend.set_pinned(channel.id, ctx.int_arg("message_id"), True)
 
 
@@ -192,6 +194,7 @@ def expire_poll(ctx: RequestContext) -> Any:
     message = ctx.require_message(channel_id, ctx.int_arg("message_id"))
     if message.author_id != backend.bot_user.id:
         raise errors.cannot_edit_other_user()
+    ctx.fields()
     message = backend.expire_poll(channel_id, message.id)
     return message_response(ctx, message)
 

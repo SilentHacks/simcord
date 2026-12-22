@@ -218,35 +218,21 @@ def pytest_generate_tests(metafunc: Metafunc) -> None:
         routes = [r for r in routes if contracts[r].reject]
     elif metafunc.function.__name__ == "test_empty_body_leaves_state_unchanged":
         routes = _body_routes()
-    elif metafunc.function.__name__ == "test_declared_body_fields_are_read":
+    elif metafunc.function.__name__ in (
+        "test_declared_body_fields_are_read",
+        "test_declared_field_not_rejected",
+        "test_declared_field_junk_values_leave_state_unchanged",
+    ):
         routes = [r for r in routes if contracts[r].handled]
     metafunc.parametrize("route", routes, ids=_ids)
 
 
 # Write routes that legitimately do NOT route a flat body through the honesty
-# layer, each with the honest reason. Three kinds: routes with no JSON body to
-# vet, routes that round-trip a structured payload verbatim (so no key is ever
-# dropped), and one polymorphic envelope whose modelled sub-payload *is* vetted
-# elsewhere. This is the honest inventory of the layer's own boundaries.
-#
-# Adding a route here is a deliberate, human-reviewed decision: the completeness
-# guard below proves every write route is *classified*, but it cannot tell a
-# legitimate exemption from a handler that simply skipped ctx.fields. A new entry
-# must come with a reason that survives that scrutiny — prefer routing the body
-# through ctx.fields (see bot_message / bulk-delete, which used to live here).
+# layer, each with the honest reason. Every no-body route vets an empty object
+# via ``ctx.fields()`` so unknown bodies still fail loudly; only the nested
+# command-array routes remain exempt here because they validate a JSON array of
+# command objects atomically.
 EXEMPT: dict[tuple[str, str], str] = {
-    # No JSON body to vet.
-    ("POST", "/channels/{channel_id}/messages/{message_id}/crosspost"): "no request body",
-    ("POST", "/channels/{channel_id}/polls/{message_id}/expire"): "no request body",
-    ("POST", "/channels/{channel_id}/typing"): "no request body",
-    ("PUT", "/channels/{channel_id}/messages/pins/{message_id}"): "no request body",
-    ("PUT", "/channels/{channel_id}/thread-members/@me"): "no request body",
-    ("PUT", "/channels/{channel_id}/thread-members/{user_id}"): "no request body",
-    ("PUT", "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me"): "no request body",
-    ("PUT", "/guilds/{guild_id}/members/{user_id}/roles/{role_id}"): "no request body",
-    ("PUT", "/guilds/{guild_id}/bans/{user_id}"): (
-        "delete_message_seconds is sent as a query param, not a JSON body — nothing to vet"
-    ),
     # Nested command arrays vet every object, but do not have one flat-body contract.
     (
         "PUT",
@@ -313,10 +299,7 @@ def _valid_base(route: tuple[str, str], w: World) -> dict[str, Any]:
             "scheduled_start_time": w.backend.iso_after(3600),
         },
         ("POST", "/guilds/{guild_id}/stickers"): {"name": "st", "tags": "smile"},
-        ("POST", "/interactions/{interaction_id}/{token}/callback"): {
-            "type": 4,
-            "data": {"content": "hi"},
-        },
+        ("POST", "/interactions/{interaction_id}/{token}/callback"): {"type": 4},
         ("POST", "/stage-instances"): {"channel_id": w.stage, "topic": "topic"},
         ("POST", "/users/@me/channels"): {"recipient_id": w.dm_uid},
     }

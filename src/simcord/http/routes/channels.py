@@ -319,6 +319,7 @@ def typing(ctx: RequestContext) -> Any:
     ctx.require_channel_permissions(
         channel.id, "send_messages_in_threads" if channel.is_thread else "send_messages"
     )
+    ctx.fields()
     payload: dict[str, Any] = {
         "channel_id": str(channel.id),
         "user_id": str(backend.bot_user.id),
@@ -436,6 +437,7 @@ def create_thread_from_message(ctx: RequestContext) -> Any:
 def join_thread(ctx: RequestContext) -> Any:
     backend = ctx.backend
     ctx.require_channel_permissions(ctx.int_arg("channel_id"))
+    ctx.fields()
     backend.add_thread_member(ctx.int_arg("channel_id"), backend.bot_user.id)
 
 
@@ -448,6 +450,7 @@ def leave_thread(ctx: RequestContext) -> Any:
 @route("PUT", "/channels/{channel_id}/thread-members/{user_id}")
 def add_thread_member(ctx: RequestContext) -> Any:
     ctx.require_channel_permissions(ctx.int_arg("channel_id"), "send_messages_in_threads")
+    ctx.fields()
     ctx.backend.add_thread_member(ctx.int_arg("channel_id"), ctx.int_arg("user_id"))
 
 

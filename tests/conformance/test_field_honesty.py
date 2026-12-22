@@ -518,3 +518,51 @@ async def test_interaction_response_switch_preserves_acknowledgement(env, channe
     assert (response is not None) == (with_response == "1")
     assert record.responded
     assert env.backend.get_message(channel.id, record.message_id).content == "Delivered"
+
+
+def test_ban_body_validates_pending_delete_message_seconds_and_rejects_unknown():
+    world = build_world()
+    path = f"/guilds/{world.gid}/bans/{world.member_uid}"
+    before = state(world.backend)
+    with pytest.raises(router.UnsupportedField) as caught:
+        router.dispatch(world.backend, "PUT", path, json={"zz_unknown": 1})
+    assert caught.value.fields == ["zz_unknown"]
+    assert state(world.backend) == before
+
+    for bad in (-1, 604801, "bad"):
+        with pytest.raises(router.BackendError) as err:
+            router.dispatch(world.backend, "PUT", path, json={"delete_message_seconds": bad})
+        assert (err.value.status, err.value.code) == (400, 50035)
+        assert state(world.backend) == before
+
+    router.dispatch(world.backend, "PUT", path, json={"delete_message_seconds": 60})
+    assert world.member_uid in world.backend.get_guild(world.gid).bans
+
+
+@pytest.mark.parametrize("callback_type", [1, 5, 6])
+def test_interaction_callback_types_1_5_6_vet_data_body(callback_type):
+    world = build_world()
+    path = f"/interactions/{world.callback_id}/{world.callback_token}/callback"
+    before = state(world.backend)
+    with pytest.raises(router.UnsupportedField) as caught:
+        router.dispatch(
+            world.backend,
+            "POST",
+            path,
+            json={"type": callback_type, "data": {"content": "dropped", "zz": 1}},
+        )
+    assert caught.value.fields == ["content", "zz"]
+    assert state(world.backend) == before
+
+
+def test_deferred_callback_type_5_rejects_unsupported_flags():
+    world = build_world()
+    path = f"/interactions/{world.callback_id}/{world.callback_token}/callback"
+    before = state(world.backend)
+    with pytest.raises(router.UnsupportedField) as caught:
+        router.dispatch(world.backend, "POST", path, json={"type": 5, "data": {"flags": 1 << 2}})
+    assert caught.value.fields == ["flags"]
+    assert state(world.backend) == before
+
+    router.dispatch(world.backend, "POST", path, json={"type": 5, "data": {"flags": 1 << 6}})
+    assert world.backend.interactions[world.callback_id].ephemeral is True

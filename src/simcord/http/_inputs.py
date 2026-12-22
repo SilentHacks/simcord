@@ -97,6 +97,9 @@ def timestamp(value: Any, name: str) -> str:
     raise errors.invalid_form_body(f"{name} must be an ISO 8601 timestamp")
 
 
+DELETE_MESSAGE_SECONDS = partial(integer, minimum=0, maximum=604800)
+
+
 def _limit(maximum: int) -> Validator:
     return partial(integer, minimum=1, maximum=maximum)
 
@@ -161,9 +164,7 @@ QUERY = {
         "limit": _limit(100),
     },
     ("GET", _GUILD + "/bans"): {"limit": _limit(1000), "before": snowflake, "after": snowflake},
-    ("PUT", _GUILD + "/bans/{user_id}"): {
-        "delete_message_seconds": partial(integer, minimum=0, maximum=604800)
-    },
+    ("PUT", _GUILD + "/bans/{user_id}"): {"delete_message_seconds": DELETE_MESSAGE_SECONDS},
     ("GET", _GUILD + "/members"): {"limit": _limit(1000), "after": snowflake},
     ("GET", _GUILD + "/prune"): {"days": _limit(30)},
     ("GET", _GUILD + "/scheduled-events"): {"with_user_count": boolean},
@@ -209,6 +210,7 @@ PENDING_INPUTS = {
     ("GET", "/invites/{code}", "query"): {"with_counts": "S26"},
     ("GET", "/users/@me/guilds", "query"): {"with_counts": "S26"},
     ("PUT", _GUILD + "/bans/{user_id}", "query"): {"delete_message_seconds": "S11"},
+    ("PUT", _GUILD + "/bans/{user_id}", "body"): {"delete_message_seconds": "S11"},
     ("POST", _WEBHOOK, "query"): {"thread_id": "S05"},
     ("GET", _WEBHOOK_MESSAGE, "query"): {"thread_id": "S05"},
     ("PATCH", _WEBHOOK_MESSAGE, "query"): {"thread_id": "S05"},

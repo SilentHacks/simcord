@@ -151,6 +151,10 @@ class RequestContext:
         missing = [key for key in required if key not in body]
         if missing:
             raise errors.invalid_form_body(f"Required fields: {', '.join(missing)}")
+        if validate is not None:
+            for key in ignore:
+                if key in body and key in validate:
+                    validate[key](body[key], key)
         return {
             key: validate[key](body[key], key) if validate is not None and key in validate else body[key]
             for key in handled

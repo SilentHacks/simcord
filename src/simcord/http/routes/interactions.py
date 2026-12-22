@@ -14,7 +14,7 @@ from ...components import ComponentValidationError, validate_modal, walk_compone
 from ...enums import CallbackType
 from .._helpers import bot_message, edit_bot_message, message_response
 from .._inputs import array_of, integer, object_value
-from ..router import RequestContext, route
+from ..router import RequestContext, UnsupportedField, route
 
 
 @route("POST", "/interactions/{interaction_id}/{token}/callback")
@@ -35,7 +35,6 @@ def interaction_callback(ctx: RequestContext) -> Any:
     body = ctx.fields("data", required=("type",), validate={"type": integer, "data": object_value})
     callback_type = body["type"]
     data = body.get("data", {})
-    ephemeral = bool(integer(data.get("flags", 0), "flags") & EPHEMERAL_FLAG)
     message = None
 
     # The marker methods set `responded`, so they must run only after the
@@ -44,8 +43,18 @@ def interaction_callback(ctx: RequestContext) -> Any:
     # see 40060.
     if callback_type == CallbackType.CHANNEL_MESSAGE_WITH_SOURCE:
         message = bot_message(ctx, record.channel_id, interaction=record, body=data)
-        record.respond_with_message(message.id, ephemeral=ephemeral)
+        record.respond_with_message(message.id, ephemeral=message.is_ephemeral)
     elif callback_type == CallbackType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE:
+        deferred = ctx.fields("flags", body=data, validate={"flags": integer})
+        flags = deferred.get("flags", 0)
+        if flags & ~EPHEMERAL_FLAG:
+            raise UnsupportedField(
+                ctx.method,
+                ctx.path,
+                ["flags"],
+                note="Only the ephemeral flag is supported on deferred responses.",
+            )
+        ephemeral = bool(flags & EPHEMERAL_FLAG)
         message = bot_message(
             ctx,
             record.channel_id,
@@ -55,6 +64,7 @@ def interaction_callback(ctx: RequestContext) -> Any:
         )
         record.defer(message.id, ephemeral=ephemeral)
     elif callback_type == CallbackType.DEFERRED_UPDATE_MESSAGE:
+        ctx.fields(body=data)
         record.defer_update()
     elif callback_type == CallbackType.UPDATE_MESSAGE:
         if record.source_message_id is None:
@@ -73,6 +83,7 @@ def interaction_callback(ctx: RequestContext) -> Any:
         choices = ctx.fields("choices", body=data, validate={"choices": array_of(object_value)})
         record.complete_autocomplete(choices.get("choices", []))
     elif callback_type == CallbackType.PONG:
+        ctx.fields(body=data)
         record.pong()
     else:
         raise errors.invalid_form_body(f"unknown interaction callback type {callback_type}")
