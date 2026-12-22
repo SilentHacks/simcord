@@ -66,11 +66,13 @@ class BackendBase:
         self._poll_deadlines = Deadlines()
         self._event_deadlines = Deadlines()
         self._entitlement_deadlines = Deadlines()
+        self._invite_deadlines = Deadlines()
         self._channel_order: dict[int, int] = {}
         self._guild_order: dict[int, int] = {}
         self._message_order: dict[int, int] = {}
         self._event_order: dict[int, int] = {}
         self._entitlement_order: dict[int, int] = {}
+        self._invite_order: dict[str, int] = {}
         self._order_serial = 0
         self.webhooks: dict[int, Webhook] = {}
         self.webhook_tokens: dict[str, int] = {}

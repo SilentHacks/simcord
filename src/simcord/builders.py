@@ -246,6 +246,7 @@ class WebhookHandle:
         chosen = [embed] if embed is not None else embeds
         embed_dicts: list[dict[str, Any]] = [dict(e.to_dict()) for e in chosen]
         backend = self._env.backend
+        backend.get_webhook(self._webhook.id)
         uploads = backend.stage_attachments(self.channel_id, attachments)
         message = backend.prepare_message(
             self.channel_id,
@@ -615,6 +616,7 @@ class GuildHandle:
         return dict(self._guild.voice_states)
 
     def invites(self) -> list[Invite]:
+        self._env.backend.expire_due_invites()
         return [inv for inv in self._env.backend.invites.values() if inv.guild_id == self.id]
 
     def set_vanity_url(self, code: str) -> None:

@@ -709,6 +709,7 @@ class Env:
             self.backend.next_poll_deadline(),
             self.backend.next_scheduled_event_deadline(),
             self.backend.next_entitlement_deadline(),
+            self.backend.next_invite_deadline(),
         )
         return min(
             (
@@ -724,6 +725,7 @@ class Env:
             self.backend.expire_due_polls()
             self.backend.activate_due_scheduled_events()
             self.backend.process_entitlement_deadlines()
+            self.backend.expire_due_invites()
 
     def _move_clock(self, target: float) -> None:
         amount = max(0.0, target - self._virtual_time)

@@ -216,3 +216,34 @@ async def test_create_guild_defaults_have_synthetic_owner(env):
     assert backend_guild.owner_id in backend_guild.members
     cached = env.bot.get_guild(guild.id)
     assert cached.owner is not None and cached.owner.id == backend_guild.owner_id
+
+
+async def test_deleting_channel_removes_its_webhooks(env):
+    """#54: deleting a channel drops its webhooks from listing, fetch, and execution."""
+    from discord.http import Route
+
+    alerts = env.guild.create_text_channel("alerts")
+    other = env.guild.create_text_channel("other")
+    hook = env.guild.create_webhook(alerts, name="Alerts")
+    kept = env.guild.create_webhook(other, name="Kept")
+    await env.settle()
+
+    guild = env.bot.get_guild(env.guild.id)
+    await env.bot.get_channel(alerts.id).delete()
+    await env.settle()
+
+    assert [w.id for w in await guild.webhooks()] == [kept.id]
+    with pytest.raises(discord.NotFound) as exc:
+        await env.bot.fetch_webhook(hook.id)
+    assert exc.value.code == 10015
+    with pytest.raises(discord.NotFound) as exec_exc:
+        await env.bot.http.request(
+            Route("POST", f"/webhooks/{hook.id}/{hook._webhook.token}"),
+            json={"content": "orphan"},
+        )
+    assert exec_exc.value.code == 10015
+    with pytest.raises(simcord.BackendError) as handle_exc:
+        await hook.send("orphan")
+    assert handle_exc.value.code == 10015
+    # Sibling channel's webhook still fetches and executes cleanly.
+    assert (await env.bot.fetch_webhook(kept.id)).id == kept.id

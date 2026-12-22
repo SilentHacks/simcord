@@ -39,6 +39,7 @@ def create_invite(ctx: RequestContext) -> Any:
 def channel_invites(ctx: RequestContext) -> Any:
     backend = ctx.backend
     channel = ctx.require_channel_permissions(ctx.int_arg("channel_id"), "manage_channels")
+    backend.expire_due_invites()
     return [
         serializers.invite_payload(backend, inv)
         for inv in backend.invites.values()
@@ -51,6 +52,7 @@ def guild_invites(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, "manage_guild", "view_audit_log", any_of=True)
+    backend.expire_due_invites()
     with_metadata = backend.has_permission_flags(guild_id, backend.bot_user.id, None, "manage_guild")
     return [
         serializers.invite_payload(backend, inv, with_metadata=with_metadata)

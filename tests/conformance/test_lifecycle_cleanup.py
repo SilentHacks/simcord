@@ -923,16 +923,8 @@ _XF = lambda reason: pytest.mark.xfail(strict=True, reason=reason)  # noqa: E731
 LIFECYCLE_ROWS = [
     pytest.param("category_deleted", _row_category_deleted),
     pytest.param("channel_deleted_threads", _row_channel_deleted_threads),
-    pytest.param(
-        "channel_deleted_webhooks",
-        _row_channel_deleted_webhooks,
-        marks=_XF("Step 3 group 3: webhooks & invites"),
-    ),
-    pytest.param(
-        "channel_deleted_invites",
-        _row_channel_deleted_invites,
-        marks=_XF("Step 3 group 3: webhooks & invites"),
-    ),
+    pytest.param("channel_deleted_webhooks", _row_channel_deleted_webhooks),
+    pytest.param("channel_deleted_invites", _row_channel_deleted_invites),
     pytest.param("channel_deleted_stage_instance", _row_channel_deleted_stage_instance),
     pytest.param("channel_deleted_scheduled_events", _row_channel_deleted_scheduled_events),
     pytest.param(
@@ -959,12 +951,8 @@ LIFECYCLE_ROWS = [
         "command_dropped_bulk_sync", _row_command_dropped_bulk_sync, marks=_XF("Step 3 group 6: commands")
     ),
     pytest.param("dm_closed_and_reopened", _row_dm_closed_and_reopened, marks=_XF("Step 3 group 7: DMs")),
-    pytest.param(
-        "invite_expires_by_time", _row_invite_expires_by_time, marks=_XF("Step 3 group 3: webhooks & invites")
-    ),
-    pytest.param(
-        "invite_expires_by_uses", _row_invite_expires_by_uses, marks=_XF("Step 3 group 3: webhooks & invites")
-    ),
+    pytest.param("invite_expires_by_time", _row_invite_expires_by_time),
+    pytest.param("invite_expires_by_uses", _row_invite_expires_by_uses),
     pytest.param("scheduled_event_deleted_clears_stage_link", _row_scheduled_event_deleted_clears_stage_link),
 ]
 

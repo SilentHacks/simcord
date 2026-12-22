@@ -88,6 +88,16 @@ class ChannelMixin(BackendBase):
                     self._event_order.pop(event.id, None)
         del self.channels[channel_id]
         self._drop_channel_messages(channel_id)
+        # Drop webhooks and invites bound to the deleted channel (or its threads).
+        # Keep webhook synthetic users in self.users so historical messages still serialize.
+        for webhook_id, webhook in list(self.webhooks.items()):
+            if webhook.channel_id in removed_ids:
+                del self.webhooks[webhook_id]
+                self.webhook_tokens.pop(webhook.token, None)
+        backend = cast("Backend", self)
+        for code, invite in list(self.invites.items()):
+            if invite.channel_id in removed_ids:
+                backend._drop_invite(code, emit=False)
         if guild is not None:
             if channel.id in guild.channel_ids:
                 guild.channel_ids.remove(channel.id)
