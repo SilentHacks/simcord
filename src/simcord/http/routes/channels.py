@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from functools import partial
 from typing import Any
 
 from ...backend import errors, serializers
 from ...backend.access import channel_accessible
-from ...backend.models import Overwrite, Webhook
+from ...backend.models import Channel, Guild, Overwrite, Webhook
 from ...backend.permissions import flag
 from ...enums import AuditLogAction, ChannelType, OverwriteType
 from .._access import require_text_access
@@ -34,6 +35,107 @@ _FORUM_TAG_SCHEMA = {
     "emoji_id": nullable(snowflake),
     "emoji_name": nullable(text),
 }
+
+
+def _has_manage_roles_overwrite(guild: Guild, channel: Channel, user_id: int) -> bool:
+    """Whether ``user_id`` is granted ``MANAGE_ROLES`` by an overwrite on ``channel``."""
+    member = guild.members.get(user_id)
+    if member is None:
+        return False
+    manage_roles = flag("manage_roles")
+    by_target = {o.target_id: o for o in channel.overwrites}
+    granted = False
+    everyone = by_target.get(guild.id)
+    if everyone is not None:
+        if everyone.allow & manage_roles:
+            granted = True
+        elif everyone.deny & manage_roles:
+            granted = False
+    role_allow = role_deny = 0
+    for role_id in member.role_ids:
+        ov = by_target.get(role_id)
+        if ov is not None and ov.type == OverwriteType.ROLE:
+            role_allow |= ov.allow
+            role_deny |= ov.deny
+    if role_allow & manage_roles:
+        granted = True
+    elif role_deny & manage_roles:
+        granted = False
+    member_ov = by_target.get(user_id)
+    if member_ov is not None and member_ov.type == OverwriteType.MEMBER:
+        if member_ov.allow & manage_roles:
+            granted = True
+        elif member_ov.deny & manage_roles:
+            granted = False
+    return granted
+
+
+def require_overwrite_authority(
+    ctx: RequestContext,
+    guild_id: int,
+    *,
+    channel: Channel | None = None,
+    parent_id: int | None = None,
+    overwrites: Iterable[Overwrite] = (),
+    replace_all: bool = False,
+) -> None:
+    """Shared Discord overwrite check for channel create, edit, put, and delete.
+
+    - Editing/setting/deleting overwrites on an existing channel requires
+      ``MANAGE_ROLES`` on that channel.
+    - Non-administrators cannot set ``MANAGE_ROLES`` inside channel overwrites.
+    - Non-administrators without a ``MANAGE_ROLES`` overwrite on the channel
+      can only allow/deny permission bits they hold in the guild or parent
+      category.
+    """
+    backend = ctx.backend
+    bot_id = backend.bot_user.id
+    guild = backend.get_guild(guild_id)
+    if channel is not None:
+        ctx.require_channel_permissions(channel.id, "manage_roles")
+    if guild.owner_id == bot_id:
+        return
+    guild_perms = backend.compute_permissions(guild_id, bot_id)
+    if guild_perms & flag("administrator"):
+        return
+    if channel is None:
+        requested = 0
+        for ov in overwrites:
+            requested |= ov.allow | ov.deny
+    elif replace_all:
+        old_map = {(o.target_id, o.type): o for o in channel.overwrites}
+        new_map = {(o.target_id, o.type): o for o in overwrites}
+        requested = 0
+        for key in old_map.keys() | new_map.keys():
+            old_ov = old_map.get(key)
+            new_ov = new_map.get(key)
+            old_allow = old_ov.allow if old_ov is not None else 0
+            old_deny = old_ov.deny if old_ov is not None else 0
+            new_allow = new_ov.allow if new_ov is not None else 0
+            new_deny = new_ov.deny if new_ov is not None else 0
+            requested |= (new_allow ^ old_allow) | (new_deny ^ old_deny)
+    else:
+        old_map = {(o.target_id, o.type): o for o in channel.overwrites}
+        requested = 0
+        for ov in overwrites:
+            old_ov = old_map.get((ov.target_id, ov.type))
+            old_allow = old_ov.allow if old_ov is not None else 0
+            old_deny = old_ov.deny if old_ov is not None else 0
+            requested |= (ov.allow ^ old_allow) | (ov.deny ^ old_deny)
+    if not requested:
+        return
+    if requested & flag("manage_roles"):
+        raise errors.missing_permissions()
+    if channel is not None and _has_manage_roles_overwrite(guild, channel, bot_id):
+        return
+    held = guild_perms
+    effective_parent = channel.parent_id if channel is not None else parent_id
+    if effective_parent is not None and effective_parent in backend.channels:
+        parent = backend.channels[effective_parent]
+        if parent.guild_id == guild_id:
+            held |= backend.compute_permissions(guild_id, bot_id, parent.id)
+    if requested & ~held:
+        raise errors.missing_permissions()
 
 
 def parse_overwrites(ctx: RequestContext, items: list[dict[str, Any]]) -> list[Overwrite]:
@@ -255,6 +357,14 @@ def edit_channel(ctx: RequestContext) -> Any:
         if "permission_overwrites" in changes
         else None
     )
+    if overwrites is not None and channel.guild_id is not None:
+        require_overwrite_authority(
+            ctx,
+            channel.guild_id,
+            channel=channel,
+            overwrites=overwrites,
+            replace_all=True,
+        )
     old = {key: getattr(channel, key) for key in changes}
     channel = backend.edit_channel(
         channel.id, changes, overwrites=overwrites, thread_metadata=thread_metadata
@@ -279,15 +389,79 @@ def edit_channel(ctx: RequestContext) -> Any:
 @route("PATCH", "/guilds/{guild_id}/channels")
 def bulk_update_channels(ctx: RequestContext) -> Any:
     # discord.py's bulk-move endpoint: the body is a JSON list of
-    # {id, position, parent_id?} updates, so it rides on ctx.json as an array.
+    # {id, position, parent_id?, lock_permissions?} updates.
+    backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
-    ctx.require_guild_permissions(guild_id, "manage_channels")
+    backend.get_guild(guild_id)
     updates = ctx.list_fields(
-        {"id": snowflake, "position": nullable(integer), "parent_id": nullable(snowflake)},
+        {
+            "id": snowflake,
+            "position": nullable(integer),
+            "parent_id": nullable(snowflake),
+            "lock_permissions": nullable(boolean),
+        },
         required=("id",),
-        ignore={"lock_permissions": nullable(boolean)},
     )
-    ctx.backend.reorder_channels(guild_id, updates)
+    if not updates:
+        ctx.require_guild_permissions(guild_id, "manage_channels")
+        return
+    bot_id = backend.bot_user.id
+    guild_perms = backend.compute_permissions(guild_id, bot_id)
+    manage_channels = flag("manage_channels")
+    view_channel = flag("view_channel")
+    manage_roles = flag("manage_roles")
+
+    # Validate the complete batch before changing any channel.
+    parent_changes = 0
+    for item in updates:
+        channel = backend.channels.get(item["id"])
+        if channel is None or channel.guild_id != guild_id:
+            continue
+        if "parent_id" in item and item["parent_id"] != channel.parent_id:
+            parent_changes += 1
+            if parent_changes > 1:
+                raise errors.BackendError(
+                    400, 40009, "Only one channel can have a parent_id modified at a time"
+                )
+
+    for item in updates:
+        channel = backend.channels.get(item["id"])
+        if channel is None or channel.guild_id != guild_id:
+            ctx.require_guild_permissions(guild_id, "manage_channels")
+            continue
+        changing_parent = "parent_id" in item and item["parent_id"] != channel.parent_id
+        if changing_parent:
+            new_parent_id = item["parent_id"]
+            if new_parent_id is not None:
+                parent = backend.channels.get(new_parent_id)
+                if parent is None or parent.guild_id != guild_id or parent.type != ChannelType.CATEGORY:
+                    raise errors.invalid_form_body("parent_id must refer to a category in this guild")
+            ch_perms = backend.compute_permissions(guild_id, bot_id, channel.id)
+            if not (ch_perms & view_channel and ch_perms & manage_channels):
+                raise errors.missing_access()
+            dest_perms = (
+                backend.compute_permissions(guild_id, bot_id, new_parent_id)
+                if new_parent_id is not None
+                else guild_perms
+            )
+            if not (dest_perms & manage_channels):
+                raise errors.missing_access()
+            if item.get("lock_permissions") is True and not (ch_perms & manage_roles):
+                raise errors.missing_permissions()
+        else:
+            can_reorder = bool(guild_perms & manage_channels)
+            if not can_reorder and channel.parent_id is not None and channel.parent_id in backend.channels:
+                can_reorder = bool(
+                    backend.compute_permissions(guild_id, bot_id, channel.parent_id) & manage_channels
+                )
+            if not can_reorder:
+                raise errors.missing_permissions()
+            if item.get("lock_permissions") is True:
+                ch_perms = backend.compute_permissions(guild_id, bot_id, channel.id)
+                if not (ch_perms & manage_roles):
+                    raise errors.missing_permissions()
+
+    backend.reorder_channels(guild_id, updates)
 
 
 @route("DELETE", "/channels/{channel_id}")
@@ -310,7 +484,9 @@ def delete_channel(ctx: RequestContext) -> Any:
 
 @route("PUT", "/channels/{channel_id}/permissions/{target_id}")
 def edit_overwrite(ctx: RequestContext) -> Any:
-    channel = ctx.require_channel_permissions(ctx.int_arg("channel_id"), "manage_roles")
+    channel = ctx.backend.get_channel(ctx.int_arg("channel_id"))
+    if channel.guild_id is None:
+        raise errors.cannot_execute_on_channel_type()
     body = ctx.fields(
         {"id": snowflake, "type": _overwrite_type, "allow": snowflake, "deny": snowflake},
         required=("type",),
@@ -318,20 +494,22 @@ def edit_overwrite(ctx: RequestContext) -> Any:
     target_id = ctx.int_arg("target_id")
     if body.get("id", target_id) != target_id:
         raise errors.invalid_form_body("id must match the overwrite target")
-    ctx.backend.set_overwrite(
-        channel.id,
-        Overwrite(
-            target_id=target_id,
-            type=body["type"],
-            allow=body.get("allow", 0),
-            deny=body.get("deny", 0),
-        ),
+    overwrite = Overwrite(
+        target_id=target_id,
+        type=body["type"],
+        allow=body.get("allow", 0),
+        deny=body.get("deny", 0),
     )
+    require_overwrite_authority(ctx, channel.guild_id, channel=channel, overwrites=[overwrite])
+    ctx.backend.set_overwrite(channel.id, overwrite)
 
 
 @route("DELETE", "/channels/{channel_id}/permissions/{target_id}")
 def delete_overwrite(ctx: RequestContext) -> Any:
-    channel = ctx.require_channel_permissions(ctx.int_arg("channel_id"), "manage_roles")
+    channel = ctx.backend.get_channel(ctx.int_arg("channel_id"))
+    if channel.guild_id is None:
+        raise errors.cannot_execute_on_channel_type()
+    require_overwrite_authority(ctx, channel.guild_id, channel=channel)
     ctx.backend.delete_overwrite(channel.id, ctx.int_arg("target_id"))
 
 

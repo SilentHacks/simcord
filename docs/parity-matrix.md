@@ -163,7 +163,6 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | Route | Body input accepted without effect | Reason |
 | --- | --- | --- |
 | `PATCH /channels/{channel_id}/messages/{message_id}` | `tts` | Message edits do not change text-to-speech. |
-| `PATCH /guilds/{guild_id}/channels` | `lock_permissions` | Pending S07. |
 | `PATCH /webhooks/{webhook_id}/{token}/messages/@original` | `tts` | Message edits do not change text-to-speech. |
 | `PATCH /webhooks/{webhook_id}/{token}/messages/{message_id}` | `tts` | Message edits do not change text-to-speech. |
 | `POST /applications/{application_id}/emojis` | `image` | Emoji images are not stored. |

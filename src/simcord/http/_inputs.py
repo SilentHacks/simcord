@@ -248,7 +248,6 @@ PENDING_INPUTS = {
     ("POST", _CHANNEL + "/threads", "body"): {"invitable": "S38", "nonce": "S29", "enforce_nonce": "S29"},
     ("POST", _CALLBACK, "body"): {"nonce": "S29", "enforce_nonce": "S29"},
     ("POST", _WEBHOOK, "body"): {"nonce": "S29", "enforce_nonce": "S29"},
-    ("PATCH", _GUILD + "/channels", "body"): {"lock_permissions": "S07"},
     ("POST", _GUILD + "/bulk-ban", "body"): {"delete_message_seconds": "S11"},
 }
 

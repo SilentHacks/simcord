@@ -219,3 +219,157 @@ async def test_webhook_edit_requires_manage_webhooks(env, channel):
     with pytest.raises(discord.Forbidden) as exc_info:
         await webhook.edit(name="Renamed")
     assert exc_info.value.code == 50013
+
+
+def _revoke_guild_permissions(env, **bits: bool) -> None:
+    mask = discord.Permissions(**bits).value
+    for role in env.backend.get_guild(env.guild.id).roles.values():
+        role.permissions &= ~mask
+
+
+async def test_overwrite_authority_across_create_edit_put_and_delete(env, channel):
+    """S06: shared overwrite checks across channel create, edit, put, and delete."""
+    from simcord.backend.models import Overwrite
+    from simcord.enums import OverwriteType
+
+    guild = env.bot.get_guild(env.guild.id)
+    ch = env.bot.get_channel(channel.id)
+
+    # Non-admin bot cannot set MANAGE_ROLES inside an overwrite.
+    with pytest.raises(discord.Forbidden) as exc:
+        await ch.set_permissions(guild.default_role, manage_roles=True)
+    assert exc.value.code == 50013
+
+    # Revoking ban_members prevents granting or denying it on create, edit, and put.
+    _revoke_guild_permissions(env, ban_members=True)
+    with pytest.raises(discord.Forbidden) as exc:
+        await guild.create_text_channel(
+            "no-ban", overwrites={guild.default_role: discord.PermissionOverwrite(ban_members=True)}
+        )
+    assert exc.value.code == 50013
+    with pytest.raises(discord.Forbidden) as exc:
+        await ch.set_permissions(guild.default_role, ban_members=True)
+    assert exc.value.code == 50013
+    with pytest.raises(discord.Forbidden) as exc:
+        await ch.edit(overwrites={guild.default_role: discord.PermissionOverwrite(ban_members=False)})
+    assert exc.value.code == 50013
+
+    # Exception: a MANAGE_ROLES allow overwrite on the channel allows granting bits lacked at guild level.
+    env.backend.set_overwrite(
+        ch.id,
+        Overwrite(
+            target_id=env.bot.user.id,
+            type=OverwriteType.MEMBER,
+            allow=discord.Permissions(manage_roles=True).value,
+            deny=0,
+        ),
+    )
+    await ch.set_permissions(guild.default_role, ban_members=True)
+    await ch.set_permissions(guild.default_role, overwrite=None)
+
+    # Without MANAGE_ROLES, replacing or deleting overwrites fails with 50013.
+    env.backend.delete_overwrite(ch.id, env.bot.user.id)
+    _revoke_guild_permissions(env, manage_roles=True)
+    with pytest.raises(discord.Forbidden) as exc:
+        await ch.edit(overwrites={guild.default_role: discord.PermissionOverwrite(send_messages=False)})
+    assert exc.value.code == 50013
+    with pytest.raises(discord.Forbidden) as exc:
+        await ch.set_permissions(guild.default_role, overwrite=None)
+    assert exc.value.code == 50013
+
+    # Administrator bypasses all overwrite restrictions, including MANAGE_ROLES overwrites.
+    admin_role = env.guild.create_role("Admin", permissions=discord.Permissions(administrator=True))
+    env.backend.edit_member(
+        env.guild.id,
+        env.bot.user.id,
+        {"role_ids": [*env.backend.get_guild(env.guild.id).members[env.bot.user.id].role_ids, admin_role.id]},
+    )
+    await ch.set_permissions(guild.default_role, manage_roles=True, ban_members=True)
+
+
+async def test_channel_move_sync_permissions_limits_and_atomicity(env, channel):
+    """S07: lock_permissions syncing, destination/source checks, 40009, and batch atomicity."""
+    from discord.http import Route
+
+    guild = env.bot.get_guild(env.guild.id)
+    ch = env.bot.get_channel(channel.id)
+
+    # Moving into a category with sync_permissions copies the category's overwrites.
+    quiet = await guild.create_category(
+        "quiet", overwrites={guild.default_role: discord.PermissionOverwrite(send_messages=False)}
+    )
+    await env.settle()
+    await ch.move(category=quiet, end=True, sync_permissions=True)
+    moved = await env.bot.fetch_channel(ch.id)
+    assert moved.category_id == quiet.id
+    assert moved.overwrites_for(guild.default_role).send_messages is False
+
+    # Two channels changing parent_id in one request fails with 400 / 40009 and mutates neither.
+    other_cat = await guild.create_category("other")
+    a = await guild.create_text_channel("a")
+    b = await guild.create_text_channel("b")
+    await env.settle()
+    with pytest.raises(discord.HTTPException) as exc:
+        await env.bot.http.request(
+            Route("PATCH", "/guilds/{guild_id}/channels", guild_id=guild.id),
+            json=[
+                {"id": str(a.id), "parent_id": str(other_cat.id)},
+                {"id": str(b.id), "parent_id": str(other_cat.id)},
+            ],
+        )
+    assert (exc.value.status, exc.value.code) == (400, 40009)
+    assert env.backend.get_channel(a.id).parent_id is None
+    assert env.backend.get_channel(b.id).parent_id is None
+
+    # Destination denying manage_channels rejects with 403 / 50001 and writes nothing in the batch.
+    protected = await guild.create_category(
+        "protected", overwrites={guild.me: discord.PermissionOverwrite(manage_channels=False)}
+    )
+    await env.settle()
+    orig_pos = env.backend.get_channel(a.id).position
+    before_updates = sum(
+        kind == "GATEWAY" and name == "CHANNEL_UPDATE" for kind, name, _ in env.backend.transcript
+    )
+    with pytest.raises(discord.Forbidden) as exc:
+        await env.bot.http.request(
+            Route("PATCH", "/guilds/{guild_id}/channels", guild_id=guild.id),
+            json=[
+                {"id": str(a.id), "position": 99},
+                {"id": str(b.id), "parent_id": str(protected.id), "position": 0},
+            ],
+        )
+    assert exc.value.code == 50001
+    assert env.backend.get_channel(a.id).position == orig_pos
+    assert env.backend.get_channel(b.id).parent_id is None
+    after_updates = sum(
+        kind == "GATEWAY" and name == "CHANNEL_UPDATE" for kind, name, _ in env.backend.transcript
+    )
+    assert after_updates == before_updates
+
+    # Position-only entry does NOT require view_channel on the channel being reordered.
+    hidden = env.guild.create_text_channel(
+        "hidden", overwrites={guild.default_role: discord.PermissionOverwrite(view_channel=False)}
+    )
+    await env.bot.http.request(
+        Route("PATCH", "/guilds/{guild_id}/channels", guild_id=guild.id),
+        json=[{"id": str(hidden.id), "position": 0}],
+    )
+    assert env.backend.get_channel(hidden.id).position == 0
+
+    # Moving a hidden channel across categories DOES fail with 403 / 50001.
+    with pytest.raises(discord.Forbidden) as exc:
+        await env.bot.http.request(
+            Route("PATCH", "/guilds/{guild_id}/channels", guild_id=guild.id),
+            json=[{"id": str(hidden.id), "parent_id": str(other_cat.id)}],
+        )
+    assert exc.value.code == 50001
+
+    # lock_permissions=True requires manage_roles.
+    _revoke_guild_permissions(env, manage_roles=True)
+    with pytest.raises(discord.Forbidden) as exc:
+        await env.bot.http.request(
+            Route("PATCH", "/guilds/{guild_id}/channels", guild_id=guild.id),
+            json=[{"id": str(a.id), "parent_id": str(other_cat.id), "lock_permissions": True}],
+        )
+    assert exc.value.code == 50013
+    assert env.backend.get_channel(a.id).parent_id is None

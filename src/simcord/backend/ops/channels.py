@@ -113,12 +113,13 @@ class ChannelMixin(BackendBase):
         return channel
 
     def reorder_channels(self, guild_id: int, updates: Iterable[Mapping[str, Any]]) -> None:
-        """Apply ``{id, position, parent_id?}`` updates from the bulk-move endpoint.
+        """Apply ``{id, position, parent_id?, lock_permissions?}`` updates from the bulk-move endpoint.
 
         discord.py routes any position-carrying channel move through
         ``PATCH /guilds/{id}/channels`` (sending the whole sibling ordering), and
         attaches ``parent_id``/``lock_permissions`` to the moved channel.
-        ``lock_permissions`` is accepted and ignored — overwrites are unchanged.
+        When ``lock_permissions`` is true and the channel has a parent category,
+        overwrites are synced to a copy of the parent category's overwrites.
         """
         changed: list[Channel] = []
         for item in updates:
@@ -134,6 +135,13 @@ class ChannelMixin(BackendBase):
                 if channel.parent_id != new_parent:
                     channel.parent_id = new_parent
                     moved = True
+            if item.get("lock_permissions") is True and channel.parent_id is not None:
+                parent = self.channels.get(channel.parent_id)
+                if parent is not None and parent.guild_id == guild_id:
+                    synced = [Overwrite(o.target_id, o.type, o.allow, o.deny) for o in parent.overwrites]
+                    if channel.overwrites != synced:
+                        channel.overwrites = synced
+                        moved = True
             if moved:
                 changed.append(channel)
         for channel in changed:

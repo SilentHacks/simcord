@@ -21,7 +21,13 @@ from .._inputs import (
     timestamp,
 )
 from ..router import RequestContext, route
-from .channels import CHANNEL_VALIDATORS, forum_tags, parse_overwrites, validate_channel_fields
+from .channels import (
+    CHANNEL_VALIDATORS,
+    forum_tags,
+    parse_overwrites,
+    require_overwrite_authority,
+    validate_channel_fields,
+)
 
 
 @route("POST", "/guilds")
@@ -121,6 +127,13 @@ def create_guild_channel(ctx: RequestContext) -> Any:
     )
     validate_channel_fields(body, body.get("type", ChannelType.TEXT))
     overwrites = parse_overwrites(ctx, body.get("permission_overwrites", []))
+    if overwrites:
+        require_overwrite_authority(
+            ctx,
+            guild_id,
+            parent_id=body.get("parent_id"),
+            overwrites=overwrites,
+        )
     fields: dict[str, Any] = {}
     for key in ("topic", "rate_limit_per_user", "bitrate", "user_limit", "rtc_region"):
         if body.get(key) is not None:
