@@ -62,7 +62,8 @@ def _require_event_create_permissions(
     if entity_type == 3:
         ctx.require_guild_permissions(guild_id, "create_events")
         return
-    assert channel_id is not None
+    if channel_id is None:
+        raise errors.invalid_form_body("channel_id is required for stage/voice events")
     channel = ctx.backend.get_channel(channel_id)
     if channel.guild_id != guild_id:
         raise errors.unknown_channel()
@@ -82,7 +83,8 @@ def _require_event_mutate_permissions(
         else:
             ctx.require_guild_permissions(guild_id, "manage_events")
         return
-    assert channel_id is not None
+    if channel_id is None:
+        raise errors.invalid_form_body("channel_id is required for stage/voice events")
     channel = ctx.backend.get_channel(channel_id)
     if channel.guild_id != guild_id:
         raise errors.unknown_channel()

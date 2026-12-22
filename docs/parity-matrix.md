@@ -66,11 +66,11 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Audit logs | ✅ | Recorded for ban/kick/role/member/channel/event actions; `guild.audit_logs()`, filtering |
 | Polls | ✅ | Message-level poll object; `actor.vote`, expiry (route + `advance_time`), vote events |
 | Scheduled events | ✅ | CRUD + subscribe/unsubscribe; auto status transitions via `advance_time` |
-| Voice state | ✅ | State only — never audio; join/leave/move/mute, request-to-speak, `VOICE_STATE_UPDATE`; `Guild.fetch_voice_state` |
+| Voice state | ✅ | State only — never audio; join/leave/move/mute, request-to-speak, `VOICE_STATE_UPDATE`; `Member.fetch_voice` (requires `connect`) |
 | Stage instances | ✅ | `StageChannel.create_instance`/`fetch_instance`, `StageInstance.edit`/`delete`, gateway events |
 | Invites | ✅ | Create/list/fetch/delete, gateway events |
 | Emojis & stickers | ✅ | Guild expression CRUD, update events; application-owned emojis (`Client.create_application_emoji`, `fetch_application_emojis`) |
-| Auto-moderation | ✅ | Rule CRUD + keyword & mention-spam execution (block/alert) on send |
+| Auto-moderation | ✅ | Rule CRUD (`enabled=False` default; timeout requires `moderate_members`) + keyword & mention-spam execution on send (`message_content` gates execution text) |
 | Time control (`advance_time`) | ✅ | Shared UTC/monotonic clock, chronological resource deadlines and bot timers, SDK expiry/sleep/calendar loops in selected contexts; allocation does not advance time; one live Env per loop |
 | Rate limit simulation | ❌ | Deliberate: tests stay fast; use `inject_error` for 429 paths |
 | Sharding simulation | ✅ | `AutoShardedClient`/`AutoShardedBot`; full and partial shard sets, Discord guild routing, per-shard READY/chunking/presence/latency/controls; no multi-process IPC |
@@ -85,6 +85,9 @@ Archived-thread `limit` caps at 100 (Discord does not document an upper bound).
 Scheduled-event subscriber paging (`GET /guilds/{guild_id}/scheduled-events/{event_id}/users`)
 follows Discord's documented ascending-by-user-ID order; discord.py's own paging
 expects the opposite order and repeats rows above 100.
+Requests targeting another application's ID on command and application-emoji routes
+fail loudly with `RouteNotImplemented` rather than guessing an undocumented Discord
+error code (monetization and guild command-permission routes retain `404` / `10002`).
 
 <!-- inputs:begin (generated — do not edit by hand) -->
 
