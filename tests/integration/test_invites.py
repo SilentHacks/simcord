@@ -113,35 +113,17 @@ async def test_invite_expires_on_virtual_clock_and_max_age_zero_persists(env, ch
     assert (await env.bot.fetch_invite(permanent.code)).code == permanent.code
 
 
-async def test_invite_expires_by_uses_and_channel_deletion(env, channel):
-    """Invites expire at max_uses and are dropped when their channel is deleted."""
+async def test_channel_deletion_drops_only_its_own_invites(env, channel):
+    """Invites are dropped when their channel is deleted."""
     sibling = env.guild.create_text_channel("sibling")
     await env.settle()
     ch = env.bot.get_channel(channel.id)
-    sib = env.bot.get_channel(sibling.id)
     guild = env.bot.get_guild(env.guild.id)
-
-    two_use = await ch.create_invite(max_uses=2, max_age=0)
-    unlimited = await ch.create_invite(max_uses=0, max_age=0)
-    sib_inv = await sib.create_invite(max_age=0)
-    await env.settle()
-
-    # First use keeps the 2-use invite alive.
-    env.backend.use_invite(two_use.code)
-    assert (await env.bot.fetch_invite(two_use.code)).code == two_use.code
-
-    # Second use exhausts max_uses and removes the invite.
-    env.backend.use_invite(two_use.code)
-    with pytest.raises(discord.HTTPException):
-        await env.bot.fetch_invite(two_use.code)
-    assert two_use.code not in {i.code for i in await guild.invites()}
-
-    # Unlimited invite stays usable across uses until its channel is deleted.
-    env.backend.use_invite(unlimited.code)
-    assert (await env.bot.fetch_invite(unlimited.code)).code == unlimited.code
+    invite = await ch.create_invite(max_age=0)
+    kept = await env.bot.get_channel(sibling.id).create_invite(max_age=0)
 
     await ch.delete()
     await env.settle()
-    assert [i.code for i in await guild.invites()] == [sib_inv.code]
+    assert [i.code for i in await guild.invites()] == [kept.code]
     with pytest.raises(discord.HTTPException):
-        await env.bot.fetch_invite(unlimited.code)
+        await env.bot.fetch_invite(invite.code)

@@ -1,1 +1,1 @@
-Invites with a non-zero `max_age` now expire on the virtual clock (`advance_time`), and invites with a non-zero `max_uses` expire once exhausted; `max_age=0` invites never expire. Tests that advance virtual time past an invite's `max_age` (default 86400 seconds) must create it with `max_age=0` if the invite should remain valid.
+Invites with a non-zero `max_age` now expire on the virtual clock (`advance_time`); `max_age=0` invites never expire. Tests that advance virtual time past an invite's `max_age` must create it with `max_age=0` if the invite should remain valid.

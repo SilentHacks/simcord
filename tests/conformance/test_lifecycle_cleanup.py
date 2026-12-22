@@ -8,7 +8,8 @@ finally runs ``assert_no_dangling_ids`` over the entire backend store.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import dataclasses
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
 from typing import Any
 
@@ -16,8 +17,11 @@ import discord
 import pytest
 from discord.ext import commands
 from discord.http import Route
+from sortedcontainers import SortedList
 
 import simcord
+from simcord.backend import models
+from simcord.backend._deadlines import Deadlines
 from simcord.backend.models import Poll, PollAnswer
 from simcord.backend.state import Backend
 from simcord.enums import ChannelType, OverwriteType
@@ -285,10 +289,9 @@ def assert_no_dangling_ids(backend: Backend) -> None:
     for eid in backend._event_order:
         if eid not in all_event_ids:
             errors.append(f"_event_order contains deleted event {eid}")
-    if hasattr(backend, "_invite_order"):
-        for code in backend._invite_order:
-            if code not in backend.invites:
-                errors.append(f"_invite_order contains deleted invite {code!r}")
+    for code in backend._invite_order:
+        if code not in backend.invites:
+            errors.append(f"_invite_order contains deleted invite {code!r}")
 
     for cid, mid in backend._poll_deadlines._live:
         msg = backend.messages.get(cid, {}).get(mid)
@@ -298,11 +301,10 @@ def assert_no_dangling_ids(backend: Backend) -> None:
         guild = backend.guilds.get(gid)
         if guild is None or eid not in guild.scheduled_events:
             errors.append(f"_event_deadlines contains stale ({gid}, {eid})")
-    if hasattr(backend, "_invite_deadlines"):
-        for code in backend._invite_deadlines._live:
-            inv = backend.invites.get(code)
-            if inv is None or inv.expires_at is None:
-                errors.append(f"_invite_deadlines contains stale {code!r}")
+    for code in backend._invite_deadlines._live:
+        inv = backend.invites.get(code)
+        if inv is None or inv.expires_at is None:
+            errors.append(f"_invite_deadlines contains stale {code!r}")
 
     # ---------------------------------------------------- interactions & SKUs
     for token, iid in backend.interaction_tokens.items():
@@ -873,24 +875,6 @@ async def _row_invite_expires_by_time(env: simcord.Env) -> None:
     assert [i.code for i in await env.bot.get_guild(guild.id).invites()] == [permanent.code]
 
 
-async def _row_invite_expires_by_uses(env: simcord.Env) -> None:
-    guild = env.create_guild("InvUsesGuild")
-    ch = guild.create_text_channel("lobby")
-    await env.settle()
-    one_use = await env.bot.get_channel(ch.id).create_invite(max_uses=1, max_age=0)
-    await env.settle()
-
-    env.backend.use_invite(one_use.code)
-
-    assert await env.bot.get_guild(guild.id).invites() == []
-    with pytest.raises(discord.HTTPException):
-        await env.bot.fetch_invite(one_use.code)
-    assert one_use.code not in env.backend.invites
-
-    await env.restart_bot(_make_bot())
-    assert await env.bot.get_guild(guild.id).invites() == []
-
-
 async def _row_scheduled_event_deleted_clears_stage_link(env: simcord.Env) -> None:
     guild = env.create_guild("StageEvGuild")
     stage = guild.create_stage_channel("stage")
@@ -944,7 +928,6 @@ LIFECYCLE_ROWS = [
     pytest.param("command_dropped_bulk_sync", _row_command_dropped_bulk_sync),
     pytest.param("dm_closed_and_reopened", _row_dm_closed_and_reopened),
     pytest.param("invite_expires_by_time", _row_invite_expires_by_time),
-    pytest.param("invite_expires_by_uses", _row_invite_expires_by_uses),
     pytest.param("scheduled_event_deleted_clears_stage_link", _row_scheduled_event_deleted_clears_stage_link),
 ]
 
@@ -961,3 +944,136 @@ async def test_parent_child_lifecycle_cleanup(
     async with simcord.run(bot) as env:
         await runner(env)
         assert_no_dangling_ids(env.backend)
+
+
+#: Every model field holding another object's ID. Adding a field fails the test
+#: below until ``assert_no_dangling_ids`` checks it or its docstring says why
+#: Discord keeps the reference; then list it here.
+REVIEWED_ID_FIELDS = {
+    "AuditLogEntry.target_id",
+    "AuditLogEntry.user_id",
+    "AutoModRule.creator_id",
+    "AutoModRule.guild_id",
+    "Channel.guild_id",
+    "Channel.last_message_id",
+    "Channel.owner_id",
+    "Channel.parent_id",
+    "Channel.recipient_ids",
+    "Entitlement.application_id",
+    "Entitlement.guild_id",
+    "Entitlement.sku_id",
+    "Entitlement.user_id",
+    "Guild.afk_channel_id",
+    "Guild.channel_ids",
+    "Guild.owner_id",
+    "Guild.public_updates_channel_id",
+    "Guild.rules_channel_id",
+    "Guild.system_channel_id",
+    "Guild.thread_ids",
+    "GuildEmoji.role_ids",
+    "GuildEmoji.user_id",
+    "Interaction.channel_id",
+    "Interaction.followup_ids",
+    "Interaction.guild_id",
+    "Interaction.message_id",
+    "Interaction.source_message_id",
+    "Interaction.target_channel_id",
+    "Interaction.target_id",
+    "Interaction.user_id",
+    "Invite.channel_id",
+    "Invite.guild_id",
+    "Invite.inviter_id",
+    "Member.role_ids",
+    "Member.user_id",
+    "Message.author_id",
+    "Message.channel_id",
+    "Message.mention_role_ids",
+    "Message.mention_user_ids",
+    "Message.ping_role_ids",
+    "Message.ping_user_ids",
+    "Message.reply_author_id",
+    "Message.webhook_id",
+    "MessageSticker.guild_id",
+    "Overwrite.target_id",
+    "PollAnswer.answer_id",
+    "Reaction.user_ids",
+    "SKU.application_id",
+    "ScheduledEvent.channel_id",
+    "ScheduledEvent.creator_id",
+    "ScheduledEvent.guild_id",
+    "ScheduledEvent.user_ids",
+    "StageInstance.channel_id",
+    "StageInstance.guild_id",
+    "StageInstance.scheduled_event_id",
+    "Sticker.guild_id",
+    "Sticker.user_id",
+    "SystemMessageMetadata.channel_id",
+    "SystemMessageMetadata.recipient_id",
+    "SystemMessageMetadata.referenced_channel_id",
+    "SystemMessageMetadata.referenced_message_id",
+    "VoiceState.channel_id",
+    "VoiceState.guild_id",
+    "VoiceState.session_id",
+    "VoiceState.user_id",
+    "Webhook.channel_id",
+    "Webhook.creator_id",
+    "Webhook.guild_id",
+    "Webhook.webhook_user_id",
+}
+REVIEWED_STORES = {
+    "_channel_order",
+    "_entitlement_deadlines",
+    "_entitlement_guilds",
+    "_entitlement_ids",
+    "_entitlement_order",
+    "_entitlement_users",
+    "_event_deadlines",
+    "_event_order",
+    "_guild_order",
+    "_invite_deadlines",
+    "_invite_order",
+    "_message_ids",
+    "_message_order",
+    "_poll_deadlines",
+    "_reserved_ids",
+    "_sequences",
+    "application_emojis",
+    "channels",
+    "command_permissions",
+    "commands",
+    "degradations",
+    "dm_channels",
+    "entitlements",
+    "faults",
+    "guilds",
+    "http_requests",
+    "interaction_tokens",
+    "interactions",
+    "invites",
+    "messages",
+    "permission_checks",
+    "skus",
+    "stage_instances",
+    "subscribers",
+    "transcript",
+    "users",
+    "webhook_tokens",
+    "webhooks",
+}
+
+
+def test_new_id_fields_and_stores_must_be_reviewed():
+    fields = {
+        f"{model.__name__}.{field.name}"
+        for model in vars(models).values()
+        if isinstance(model, type) and dataclasses.is_dataclass(model)
+        for field in dataclasses.fields(model)
+        if field.name.endswith(("_id", "_ids"))
+    }
+    assert fields == REVIEWED_ID_FIELDS
+    stores = {
+        name
+        for name, value in vars(Backend()).items()
+        if isinstance(value, (Mapping, list, set, SortedList, Deadlines))
+    }
+    assert stores == REVIEWED_STORES

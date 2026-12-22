@@ -68,7 +68,7 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Scheduled events | ✅ | CRUD + subscribe/unsubscribe; auto status transitions via `advance_time` |
 | Voice state | ✅ | State only — never audio; join/leave/move/mute, request-to-speak, `VOICE_STATE_UPDATE`; disconnects on member kick/ban/prune/leave and deleted voice/stage channels; `Member.fetch_voice` (requires `connect`) |
 | Stage instances | ✅ | `StageChannel.create_instance`/`fetch_instance`, `StageInstance.edit`/`delete`, gateway events |
-| Invites | ✅ | Create/list/fetch/delete, gateway events; expire on virtual clock (`max_age`) or `max_uses`, and drop on channel/guild delete |
+| Invites | ✅ | Create/list/fetch/delete, gateway events; expire on virtual clock (`max_age`; joining through an invite is not simulated, so `max_uses` never runs out), and drop on channel/guild delete |
 | Emojis & stickers | ✅ | Guild expression CRUD, update events; application-owned emojis (`Client.create_application_emoji`, `fetch_application_emojis`) |
 | Auto-moderation | ✅ | Rule CRUD (`enabled=False` default; timeout requires `moderate_members`) + keyword & mention-spam execution on send (`message_content` gates execution text) |
 | Time control (`advance_time`) | ✅ | Shared UTC/monotonic clock, chronological resource deadlines and bot timers, SDK expiry/sleep/calendar loops in selected contexts; allocation does not advance time; one live Env per loop |
@@ -95,7 +95,7 @@ Where Discord does not document secondary gateway events for parent-child clean-
 channel references, or command-permission overrides on channel deletion; stripping role
 overwrites, emoji role lists, AutoMod exemptions, or command permissions on role deletion;
 dropping thread membership on member removal; expiring
-invites by `max_age` or `max_uses`; or clearing a stage instance's `scheduled_event_id`
+invites by `max_age`; or clearing a stage instance's `scheduled_event_id`
 when the event is deleted), SimCord policy removes the dependent state silently without
 emitting extra undocumented events (`CHANNEL_DELETE` already lets discord.py evict child
 threads and voice/stage scheduled events; category deletion emits `CHANNEL_UPDATE` per

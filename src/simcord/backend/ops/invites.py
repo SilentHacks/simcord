@@ -106,14 +106,6 @@ class InviteMixin(BackendBase):
             raise errors.unknown_invite()
         return invite
 
-    def use_invite(self, code: str) -> Invite:
-        """Record one invite use and expire it once ``max_uses`` is reached."""
-        invite = self.get_invite(code)
-        invite.uses += 1
-        if invite.max_uses > 0 and invite.uses >= invite.max_uses:
-            self._drop_invite(code, emit=False)
-        return invite
-
     def delete_invite(self, code: str) -> Invite:
         invite = self.get_invite(code)
         self._drop_invite(code, emit=True)
