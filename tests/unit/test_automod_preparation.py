@@ -45,7 +45,16 @@ def test_nested_inputs_and_payloads_are_independent(edit):
 
 @pytest.mark.parametrize("method", ["POST", "PATCH", "GET", "LIST"])
 def test_http_responses_logs_and_events_do_not_alias_rules(method):
-    backend, guild, rule, body = _world(["original"])
+    backend = Backend()
+    guild = backend.create_guild("AutoMod")
+    body = {
+        "name": "Keywords",
+        "event_type": 1,
+        "trigger_type": 1,
+        "trigger_metadata": {"keyword_filter": ["original"], "allow_list": ["safe"]},
+        "actions": [{"type": 1, "metadata": {"custom_message": "blocked"}}],
+    }
+    rule = backend.create_auto_mod_rule(guild.id, backend.bot_user.id, body)
     path = f"/guilds/{guild.id}/auto-moderation/rules"
     if method in ("PATCH", "GET"):
         path += f"/{rule.id}"
@@ -61,11 +70,14 @@ def test_http_responses_logs_and_events_do_not_alias_rules(method):
     history = deepcopy(backend.transcript)
     request = deepcopy(backend.http_requests[-1].json)
     body["trigger_metadata"]["keyword_filter"][:] = ["caller"]
-    body["actions"][0]["metadata"]["extra"].append("caller")
+    body["trigger_metadata"]["allow_list"].append("caller")
+    body["actions"][0]["metadata"]["custom_message"] = "caller"
     response["trigger_metadata"]["keyword_filter"][:] = ["consumer"]
-    response["actions"][0]["metadata"]["extra"].append("consumer")
+    response["trigger_metadata"]["allow_list"].append("consumer")
+    response["actions"][0]["metadata"]["custom_message"] = "consumer"
     assert stored.trigger_metadata["keyword_filter"] == ["original"]
-    assert stored.actions[0]["metadata"]["extra"] == ["original"]
+    assert stored.trigger_metadata["allow_list"] == ["safe"]
+    assert stored.actions[0]["metadata"]["custom_message"] == "blocked"
     assert backend.transcript == history
     assert backend.http_requests[-1].json == request
     assert backend._auto_mod_match(stored, "original") == "original"

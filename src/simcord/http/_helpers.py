@@ -345,21 +345,12 @@ def poll_from_wire(ctx: RequestContext, wire: dict[str, Any]) -> Poll:
     )
 
 
-# Message bodies have one strict source of truth: all modelled fields are
-# validated and persisted; upload attachment metadata is rebuilt from files.
-_STICKER_ID = partial(integer, minimum=1, maximum=(1 << 64) - 1)
-_MESSAGE_SCHEMA = {
-    "content": nullable(text_value),
-    "embed": nullable(object_value),
-    "embeds": nullable(array_of(object_value)),
-    "components": nullable(array_of(object_value)),
-    "flags": nullable(integer),
-    "message_reference": nullable(object_value),
-    "poll": nullable(object_value),
-    "sticker_ids": array_of(_STICKER_ID),
-    "tts": strict_bool,
-    "allowed_mentions": nullable(object_value),
-}
+def _object_list(value: Any, name: str) -> list[dict[str, Any]]:
+    if not isinstance(value, (list, tuple)):
+        raise errors.invalid_form_body(f"{name} must be an array")
+    for index, item in enumerate(value):
+        object_value(item, f"{name}.{index}")
+    return value if isinstance(value, list) else list(value)
 
 
 def _attachments_list(value: Any, name: str) -> list[dict[str, Any]]:
@@ -371,6 +362,21 @@ def _attachments_list(value: Any, name: str) -> list[dict[str, Any]]:
     return value
 
 
+# Message bodies have one strict source of truth: all modelled fields are
+# validated and persisted; upload attachment metadata is rebuilt from files.
+_STICKER_ID = partial(integer, minimum=1, maximum=(1 << 64) - 1)
+_MESSAGE_SCHEMA = {
+    "content": nullable(text_value),
+    "embed": nullable(object_value),
+    "embeds": nullable(_object_list),
+    "components": nullable(_object_list),
+    "flags": nullable(integer),
+    "message_reference": nullable(object_value),
+    "poll": nullable(object_value),
+    "sticker_ids": array_of(_STICKER_ID),
+    "tts": strict_bool,
+    "allowed_mentions": nullable(object_value),
+}
 _MESSAGE_IGNORED = {
     "nonce": nullable(nonce_value),
     "enforce_nonce": boolean,
@@ -378,8 +384,8 @@ _MESSAGE_IGNORED = {
 }
 _EDIT_MESSAGE_SCHEMA = {
     "content": nullable(text_value),
-    "embeds": nullable(array_of(object_value)),
-    "components": nullable(array_of(object_value)),
+    "embeds": nullable(_object_list),
+    "components": nullable(_object_list),
     "attachments": nullable(_attachments_list),
     "flags": nullable(integer),
     "allowed_mentions": nullable(object_value),
