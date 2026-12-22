@@ -196,6 +196,28 @@ async with simcord.run(bot, strict_sync=False) as env:
 
 Prefer the strict default in integration tests.
 
+## Locales and translations
+
+Set a user's Discord client locale with `env.create_user("yumi", locale="ja")` (accepting either a supported Discord locale string or `discord.Locale`) and a guild's locale with `env.create_guild("Tokyo", preferred_locale="ja")`. Every interaction — slash commands, autocomplete, context menus, buttons, selects, modals, and DMs — carries `interaction.locale` from the user and `interaction.guild_locale` from the guild (`None` in DMs).
+
+```python
+await bot.tree.set_translator(MyTranslator())
+await bot.tree.sync()
+
+guild = env.create_guild("Global", preferred_locale=discord.Locale.japanese)
+channel = guild.create_text_channel("general")
+user = guild.add_member(env.create_user("yumi", locale="ja"))
+
+res = await user.slash(channel, "greet")
+assert res.response.content == "こんにちは"
+
+user.set_locale(discord.Locale.german)
+guild.set_preferred_locale("de")
+await env.settle()
+```
+
+Invalid locale strings raise `SetupError`. User and guild locales persist across `env.restart_bot()`.
+
 ## Continue
 
 - [Interactions guide](interactions.md)

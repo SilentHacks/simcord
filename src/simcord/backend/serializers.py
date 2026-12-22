@@ -135,7 +135,7 @@ def user_payload(user: User) -> user_types.User:
             "public_flags": user.public_flags,
             "verified": True,
             "mfa_enabled": False,
-            "locale": "en-US",
+            "locale": user.locale,
             "flags": 0,
         },
     )

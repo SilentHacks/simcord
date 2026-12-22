@@ -71,7 +71,7 @@ def base_payload(
         "data": data,
         "channel_id": str(channel_id),
         "channel": dict(serializers.channel_payload(backend, channel)),
-        "locale": "en-US",
+        "locale": backend.get_user(user_id).locale,
         "entitlements": backend.interaction_entitlements(user_id, guild_id),
         "authorizing_integration_owners": {},
         "context": 0 if guild_id is not None else 1,
@@ -83,7 +83,7 @@ def base_payload(
         member["permissions"] = str(backend.compute_permissions(guild_id, user_id, channel_id))
         payload["guild_id"] = str(guild_id)
         payload["member"] = member
-        payload["guild_locale"] = "en-US"
+        payload["guild_locale"] = guild.preferred_locale
         payload["app_permissions"] = str(
             backend.compute_permissions(guild_id, backend.bot_user.id, channel_id)
         )

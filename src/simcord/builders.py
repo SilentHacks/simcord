@@ -42,6 +42,16 @@ if TYPE_CHECKING:
     from .env import Env
 
 
+_SUPPORTED_LOCALES: frozenset[str] = frozenset(loc.value for loc in discord.Locale)
+
+
+def _normalize_locale(locale: str | discord.Locale) -> str:
+    value = locale.value if isinstance(locale, discord.Locale) else locale
+    if not isinstance(value, str) or value not in _SUPPORTED_LOCALES:
+        raise SetupError(f"unsupported locale {locale!r}")
+    return value
+
+
 class UserHandle:
     """A virtual human user (independent of any guild)."""
 
@@ -81,6 +91,15 @@ class UserHandle:
     def avatar(self) -> str | None:
         """The avatar image hash; ``None`` falls back to a default avatar."""
         return self._user.avatar
+
+    @property
+    def locale(self) -> str:
+        """The user's Discord client locale (sent as ``interaction.locale``)."""
+        return self._user.locale
+
+    def set_locale(self, locale: str | discord.Locale) -> None:
+        """Change this user's Discord client locale for subsequent interactions."""
+        self._user.locale = _normalize_locale(locale)
 
     @property
     def mention(self) -> str:
@@ -319,6 +338,18 @@ class GuildHandle:
     @property
     def name(self) -> str:
         return self._guild.name
+
+    @property
+    def preferred_locale(self) -> str:
+        """The guild's preferred locale (sent as ``interaction.guild_locale``)."""
+        return self._guild.preferred_locale
+
+    def set_preferred_locale(self, locale: str | discord.Locale) -> None:
+        """Update the guild's preferred locale and emit ``GUILD_UPDATE``."""
+        normalized = _normalize_locale(locale)
+        self._env.backend.edit_guild(self.id, {"preferred_locale": normalized})
+        if self._env._started:
+            self._env._mark_mutation()
 
     @property
     def unavailable(self) -> bool:

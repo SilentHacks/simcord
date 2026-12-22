@@ -63,6 +63,15 @@ class MemberActor:
         return self.user.mention
 
     @property
+    def locale(self) -> str:
+        """The member's Discord client locale (sent as ``interaction.locale``)."""
+        return self.user.locale
+
+    def set_locale(self, locale: str | discord.Locale) -> None:
+        """Change this member's Discord client locale for subsequent interactions."""
+        self.user.set_locale(locale)
+
+    @property
     def member(self) -> discord.Member | None:
         cached = self._env.bot.get_guild(self.guild.id)
         return cached.get_member(self.id) if cached else None

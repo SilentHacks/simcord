@@ -39,6 +39,7 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | App command permissions | ✅ | [Seed command or application overrides](guides/testing-slash-commands.md#command-permission-overrides) with `guild.set_command_permissions`, including `guild.all_channels`. Read one command or all customized targets in a guild. Updates dispatch `APPLICATION_COMMAND_PERMISSIONS_UPDATE`. The OAuth2 permission edit route remains unsupported. |
 | Context menus (user & message) | ✅ | |
 | Autocomplete | ✅ | Focused options must be declared and have autocomplete enabled |
+| Interaction locales & i18n | ✅ | User `locale` and guild `preferred_locale` propagate to `interaction.locale` and `interaction.guild_locale` (`None` in DMs) across all interaction types; supports `discord.app_commands.Translator` and `interaction.translate()`. |
 | Interaction lifecycle | ✅ | Three-second initial deadline (`10062`), fetchable thinking originals, stable-ID completion, first-followup visibility inheritance, distinct component-update defers, `@original` ops, `40060` double-ack, `10008` deleted messages and `10015` expired continuation tokens |
 | Ephemeral semantics | ✅ | Visibility-aware history and component access |
 | Buttons / selects / modals | ✅ | Real `View` dispatch; disabled/missing rejected |

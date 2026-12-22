@@ -41,7 +41,7 @@ from ._settlement import (
 )
 from .backend import Backend
 from .backend.errors import SetupError
-from .builders import GuildHandle, UserHandle
+from .builders import GuildHandle, UserHandle, _normalize_locale
 from .monetization import EntitlementHandle, SKUHandle, _fixture_id
 from .types import HttpLogEntry
 
@@ -944,6 +944,7 @@ class Env:
         discriminator: str = "0",
         public_flags: discord.PublicUserFlags | None = None,
         avatar: str | None = None,
+        locale: str | discord.Locale = "en-US",
     ) -> UserHandle:
         """Create a virtual user.
 
@@ -955,8 +956,10 @@ class Env:
         ``name``/username); ``discriminator`` is the legacy four-digit tag
         (``"0"`` for migrated accounts); ``public_flags`` carries badge flags
         such as ``verified_bot``; ``avatar`` is the avatar image hash
-        (``None`` falls back to a default avatar).
+        (``None`` falls back to a default avatar); ``locale`` sets the user's
+        Discord client locale reported on ``interaction.locale``.
         """
+        normalized_locale = _normalize_locale(locale)
         return UserHandle(
             self,
             self.backend.make_user(
@@ -967,6 +970,7 @@ class Env:
                 discriminator=discriminator,
                 public_flags=public_flags.value if public_flags is not None else 0,
                 avatar=avatar,
+                locale=normalized_locale,
             ),
         )
 
@@ -1086,7 +1090,7 @@ class Env:
         verification_level: discord.VerificationLevel | None = None,
         notifications: discord.NotificationLevel | None = None,
         content_filter: discord.ContentFilter | None = None,
-        preferred_locale: str | None = None,
+        preferred_locale: str | discord.Locale | None = None,
         afk_timeout: int | None = None,
         unavailable: bool = False,
         allow_requests: bool = False,
@@ -1137,7 +1141,7 @@ class Env:
         if content_filter is not None:
             settings["explicit_content_filter"] = content_filter.value
         if preferred_locale is not None:
-            settings["preferred_locale"] = preferred_locale
+            settings["preferred_locale"] = _normalize_locale(preferred_locale)
         if afk_timeout is not None:
             settings["afk_timeout"] = afk_timeout
         handle = GuildHandle(
