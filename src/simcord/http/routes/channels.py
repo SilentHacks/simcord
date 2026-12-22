@@ -75,17 +75,34 @@ def _reject_nsfw(ctx: RequestContext) -> None:
         raise UnsupportedField(ctx.method, ctx.path, ["nsfw"], note="NSFW channels are not supported.")
 
 
-def validate_channel_fields(body: dict[str, Any], channel_type: int) -> None:
+_THREAD_TYPES = (ChannelType.NEWS_THREAD, ChannelType.PUBLIC_THREAD, ChannelType.PRIVATE_THREAD)
+
+
+def validate_channel_fields(
+    body: dict[str, Any], channel_type: int, *, allow_empty_name: bool = False
+) -> None:
     """Validate captured channel limits before allocating or mutating state."""
     failures: dict[str, Any] = {}
-    for field, maximum in (("name", 100), ("topic", 4096 if channel_type == ChannelType.FORUM else 1024)):
-        value = body.get(field)
-        if isinstance(value, str) and len(value) > maximum:
-            failures[field] = {
+    name = body.get("name")
+    if isinstance(name, str):
+        if not name and not allow_empty_name:
+            failures["name"] = {
                 "_errors": [
-                    {"code": "BASE_TYPE_MAX_LENGTH", "message": f"Must be {maximum} or fewer in length."}
+                    {"code": "BASE_TYPE_BAD_LENGTH", "message": "Must be between 1 and 100 in length."}
                 ]
             }
+        elif len(name) > 100:
+            failures["name"] = {
+                "_errors": [{"code": "BASE_TYPE_MAX_LENGTH", "message": "Must be 100 or fewer in length."}]
+            }
+    topic_max = 4096 if channel_type == ChannelType.FORUM else 1024
+    topic = body.get("topic")
+    if isinstance(topic, str) and len(topic) > topic_max:
+        failures["topic"] = {
+            "_errors": [
+                {"code": "BASE_TYPE_MAX_LENGTH", "message": f"Must be {topic_max} or fewer in length."}
+            ]
+        }
     slowmode = body.get("rate_limit_per_user")
     if slowmode is not None:
         slowmode = integer(slowmode, "rate_limit_per_user")
@@ -162,7 +179,7 @@ def edit_channel(ctx: RequestContext) -> Any:
                 ctx.method, ctx.path, ["flags"], note="Pinning is only supported on forum threads."
             )
         ctx.require_channel_permissions(channel.id, "manage_threads")
-    validate_channel_fields(body, channel.type)
+    validate_channel_fields(body, channel.type, allow_empty_name=channel.is_thread)
     # Scalar fields mapped 1:1 onto the Channel model. Voice fields only reach
     # this handler for voice/stage channels (discord.py omits them otherwise).
     # parent_id arrives only when position is absent: discord.py routes any edit
@@ -349,11 +366,14 @@ def create_thread(ctx: RequestContext) -> Any:
         validate=_THREAD_VALIDATORS,
         reject={"nsfw": "NSFW channels are not supported."},
     )
+    thread_type = body.get("type", ChannelType.PUBLIC_THREAD)
+    if thread_type not in _THREAD_TYPES:
+        raise errors.invalid_form_body("type must be a thread channel type")
     thread = backend.create_thread(
         channel.id,
         body["name"],
         backend.bot_user.id,
-        type=body.get("type", 11),
+        type=thread_type,
         auto_archive_duration=body.get("auto_archive_duration", 1440),
         rate_limit_per_user=body.get("rate_limit_per_user") or 0,
     )

@@ -248,6 +248,8 @@ class ChannelMixin(BackendBase):
         rate_limit_per_user: int = 0,
         broadcast: bool = True,
     ) -> Channel:
+        if type not in (ChannelType.NEWS_THREAD, ChannelType.PUBLIC_THREAD, ChannelType.PRIVATE_THREAD):
+            raise errors.invalid_form_body("type must be a thread channel type")
         parent = self.get_channel(parent_id)
         if parent.type == ChannelType.NEWS and type == ChannelType.PUBLIC_THREAD:
             type = ChannelType.NEWS_THREAD

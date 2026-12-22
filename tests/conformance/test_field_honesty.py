@@ -460,6 +460,13 @@ async def test_missing_fields_raise_discord_400(env, channel, method, template, 
             "/guilds/{guild_id}/voice-states/{user_id}",
             lambda w: {"channel_id": w.voice, "suppress": True},
         ),
+        ("PATCH", "/channels/{channel_id}", lambda w: {"name": ""}),
+        ("POST", "/guilds/{guild_id}/channels", lambda w: {"name": ""}),
+        ("POST", "/channels/{channel_id}/threads", lambda w: {"name": ""}),
+        ("POST", "/channels/{channel_id}/messages/{message_id}/threads", lambda w: {"name": ""}),
+        ("POST", "/channels/{channel_id}/threads", lambda w: {"name": "x", "type": 5}),
+        ("POST", "/channels/{channel_id}/threads", lambda w: {"name": "x", "type": 0}),
+        ("POST", "/channels/{channel_id}/threads", lambda w: {"name": "x", "type": -1}),
     ],
 )
 def test_malformed_body_does_not_change_existing_state(method, template, make_body):
@@ -470,6 +477,20 @@ def test_malformed_body_does_not_change_existing_state(method, template, make_bo
         router.dispatch(world.backend, method, path, json=make_body(world))
     assert (caught.value.status, caught.value.code) == (400, 50035)
     assert state(world.backend) == before
+
+
+async def test_rejected_channel_and_thread_sdk_calls_leave_state_unchanged(env, channel):
+    cached = env.bot.get_channel(channel.id)
+    for call in (
+        lambda: cached.edit(name=""),
+        lambda: cached.create_thread(name=""),
+        lambda: cached.create_thread(name="x", type=discord.ChannelType.text),
+    ):
+        before = state(env.backend)
+        with pytest.raises(discord.HTTPException) as caught:
+            await call()
+        assert (caught.value.status, caught.value.code) == (400, 50035)
+        assert state(env.backend) == before
 
 
 @pytest.mark.parametrize("wait", [None, "false", "true"])

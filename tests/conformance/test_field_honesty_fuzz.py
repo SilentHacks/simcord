@@ -270,10 +270,6 @@ _JUNK_VALUES: tuple[Any, ...] = (None, "", True, -1, 5, "bad", [], ["bad"], [1],
 # Every entry must still fail today (so fixing it forces removal here) and the
 # list must be empty before SimCord 5.
 _PENDING_JUNK_FAILURES: dict[tuple[str, str, str], str] = {
-    ("PATCH", "/channels/{channel_id}", "name"): "M1",
-    ("POST", "/channels/{channel_id}/messages/{message_id}/threads", "name"): "M1",
-    ("POST", "/channels/{channel_id}/threads", "name"): "M1",
-    ("POST", "/channels/{channel_id}/threads", "type"): "M1",
     ("POST", "/guilds/{guild_id}/bulk-ban", "user_ids"): "S46",
 }
 
