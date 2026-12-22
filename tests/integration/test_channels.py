@@ -264,7 +264,7 @@ async def test_overwrite_authority_across_create_edit_put_and_delete(env, channe
             deny=0,
         ),
     )
-    await ch.set_permissions(guild.default_role, ban_members=True)
+    await ch.set_permissions(guild.default_role, ban_members=True, manage_roles=True)
     await ch.set_permissions(guild.default_role, overwrite=None)
 
     # Without MANAGE_ROLES, replacing or deleting overwrites fails with 50013.
@@ -285,6 +285,22 @@ async def test_overwrite_authority_across_create_edit_put_and_delete(env, channe
         {"role_ids": [*env.backend.get_guild(env.guild.id).members[env.bot.user.id].role_ids, admin_role.id]},
     )
     await ch.set_permissions(guild.default_role, manage_roles=True, ban_members=True)
+
+
+async def test_category_permissions_count_for_editing_but_not_creating(env):
+    """S06: creation counts guild permissions only; an existing channel also counts its category."""
+    guild = env.bot.get_guild(env.guild.id)
+    category = await guild.create_category(
+        "staff", overwrites={guild.me: discord.PermissionOverwrite(ban_members=True)}
+    )
+    child = await guild.create_text_channel("child", category=category, overwrites={})
+    _revoke_guild_permissions(env, ban_members=True)
+    wanted = {guild.default_role: discord.PermissionOverwrite(ban_members=False)}
+
+    with pytest.raises(discord.Forbidden):
+        await guild.create_text_channel("other", category=category, overwrites=wanted)
+    assert [c.name for c in category.channels] == ["child"]
+    await child.edit(overwrites=wanted)
 
 
 async def test_channel_move_sync_permissions_limits_and_atomicity(env, channel):

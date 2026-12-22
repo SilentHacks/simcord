@@ -88,6 +88,8 @@ expects the opposite order and repeats rows above 100.
 Requests targeting another application's ID on command and application-emoji routes
 fail loudly with `RouteNotImplemented` rather than guessing an undocumented Discord
 error code (monetization and guild command-permission routes retain `404` / `10002`).
+Discord documents that only administrators can set `MANAGE_ROLES` in overwrites when
+creating a channel; SimCord applies the same rule when editing one.
 
 <!-- inputs:begin (generated — do not edit by hand) -->
 

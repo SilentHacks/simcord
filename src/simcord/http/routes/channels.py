@@ -75,7 +75,6 @@ def require_overwrite_authority(
     guild_id: int,
     *,
     channel: Channel | None = None,
-    parent_id: int | None = None,
     overwrites: Iterable[Overwrite] = (),
     replace_all: bool = False,
 ) -> None:
@@ -83,10 +82,11 @@ def require_overwrite_authority(
 
     - Editing/setting/deleting overwrites on an existing channel requires
       ``MANAGE_ROLES`` on that channel.
+    - On an existing channel, a ``MANAGE_ROLES`` overwrite for the bot lifts the
+      limits below.
     - Non-administrators cannot set ``MANAGE_ROLES`` inside channel overwrites.
-    - Non-administrators without a ``MANAGE_ROLES`` overwrite on the channel
-      can only allow/deny permission bits they hold in the guild or parent
-      category.
+    - Other bits must be held in the guild, or for an existing channel in its
+      parent category.
     """
     backend = ctx.backend
     bot_id = backend.bot_user.id
@@ -124,16 +124,13 @@ def require_overwrite_authority(
             requested |= (ov.allow ^ old_allow) | (ov.deny ^ old_deny)
     if not requested:
         return
-    if requested & flag("manage_roles"):
-        raise errors.missing_permissions()
     if channel is not None and _has_manage_roles_overwrite(guild, channel, bot_id):
         return
+    if requested & flag("manage_roles"):
+        raise errors.missing_permissions()
     held = guild_perms
-    effective_parent = channel.parent_id if channel is not None else parent_id
-    if effective_parent is not None and effective_parent in backend.channels:
-        parent = backend.channels[effective_parent]
-        if parent.guild_id == guild_id:
-            held |= backend.compute_permissions(guild_id, bot_id, parent.id)
+    if channel is not None and channel.parent_id in backend.channels:
+        held |= backend.compute_permissions(guild_id, bot_id, channel.parent_id)
     if requested & ~held:
         raise errors.missing_permissions()
 
