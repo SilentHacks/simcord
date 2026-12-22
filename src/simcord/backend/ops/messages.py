@@ -681,7 +681,7 @@ class MessageMixin(BackendBase):
             trigger_type=int(body["trigger_type"]),
             trigger_metadata=body.get("trigger_metadata") or {},
             actions=body.get("actions") or [],
-            enabled=bool(body.get("enabled", True)),
+            enabled=bool(body.get("enabled", False)),
             exempt_roles=[int(r) for r in body.get("exempt_roles") or []],
             exempt_channels=[int(c) for c in body.get("exempt_channels") or []],
         )

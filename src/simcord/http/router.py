@@ -208,6 +208,11 @@ class RequestContext:
             guild_id, self.backend.bot_user.id, None, *names, denied_code=denied_code, any_of=any_of
         )
 
+    def require_own_application(self) -> None:
+        """Fail loudly when an application-scoped route targets another application's ID."""
+        if self.int_arg("application_id") != self.backend.application_id:
+            raise RouteNotImplemented(self.method, self.path)
+
     def require_message(
         self, channel_id: int, message_id: int, *names: str, denied_code: int = 50013
     ) -> Message:

@@ -226,3 +226,83 @@ async def test_all_matching_rules_emit_actions_in_filter_order(env, channel, ali
         (str(first.id), "later", 2),
         (str(second.id), "earlier", 1),
     ]
+
+
+async def test_automod_rule_default_disabled_and_timeout_requires_moderate_members(env):
+    """S55: rules default to enabled=False and TIMEOUT actions require MODERATE_MEMBERS."""
+    import pytest
+    from discord.http import Route
+
+    guild_id = env.guild.id
+    url = f"/guilds/{guild_id}/auto-moderation/rules"
+    created = await env.bot.http.request(
+        Route("POST", url),
+        json={
+            "name": "Default Disabled",
+            "event_type": 1,
+            "trigger_type": 1,
+            "trigger_metadata": {"keyword_filter": ["spam"]},
+            "actions": [{"type": 1}],
+        },
+    )
+    assert created["enabled"] is False
+
+    # TIMEOUT action requires moderate_members on both create and edit.
+    mask = ~discord.Permissions(moderate_members=True).value
+    for role in env.backend.get_guild(guild_id).roles.values():
+        role.permissions &= mask
+
+    with pytest.raises(discord.Forbidden) as exc:
+        await env.bot.http.request(
+            Route("POST", url),
+            json={
+                "name": "No Mod Perms",
+                "event_type": 1,
+                "trigger_type": 1,
+                "trigger_metadata": {"keyword_filter": ["spam"]},
+                "actions": [{"type": 3, "metadata": {"duration_seconds": 60}}],
+                "enabled": True,
+            },
+        )
+    assert exc.value.code == 50013
+    assert len(env.backend.get_guild(guild_id).auto_mod_rules) == 1
+
+    with pytest.raises(discord.Forbidden) as exc:
+        await env.bot.http.request(
+            Route("PATCH", f"{url}/{created['id']}"),
+            json={"actions": [{"type": 3, "metadata": {"duration_seconds": 60}}]},
+        )
+    assert exc.value.code == 50013
+    assert env.backend.get_auto_mod_rule(guild_id, int(created["id"])).actions == [{"type": 1}]
+
+    # Granting moderate_members allows creating and editing a TIMEOUT rule (for KEYWORD/MENTION_SPAM).
+    mod = env.guild.create_role("Mod", permissions=discord.Permissions(moderate_members=True))
+    env.backend.edit_member(
+        guild_id,
+        env.bot.user.id,
+        {"role_ids": [*env.backend.get_guild(guild_id).members[env.bot.user.id].role_ids, mod.id]},
+    )
+    with pytest.raises(discord.HTTPException) as bad_trigger:
+        await env.bot.http.request(
+            Route("POST", url),
+            json={
+                "name": "Bad Trigger Timeout",
+                "event_type": 1,
+                "trigger_type": 4,
+                "trigger_metadata": {"presets": [1]},
+                "actions": [{"type": 3, "metadata": {"duration_seconds": 60}}],
+            },
+        )
+    assert bad_trigger.value.status == 400
+
+    timed = await env.bot.http.request(
+        Route("POST", url),
+        json={
+            "name": "Timeout Rule",
+            "event_type": 1,
+            "trigger_type": 1,
+            "trigger_metadata": {"keyword_filter": ["spam"]},
+            "actions": [{"type": 3, "metadata": {"duration_seconds": 60}}],
+        },
+    )
+    assert timed["enabled"] is False and timed["actions"][0]["type"] == 3

@@ -60,36 +60,43 @@ def _bulk_upsert_commands(ctx: RequestContext, guild_id: int | None) -> list[dic
 
 @route("PUT", "/applications/{application_id}/commands")
 def bulk_upsert_global_commands(ctx: RequestContext) -> Any:
+    ctx.require_own_application()
     return _bulk_upsert_commands(ctx, None)
 
 
 @route("PUT", "/applications/{application_id}/guilds/{guild_id}/commands")
 def bulk_upsert_guild_commands(ctx: RequestContext) -> Any:
+    ctx.require_own_application()
     return _bulk_upsert_commands(ctx, ctx.int_arg("guild_id"))
 
 
 @route("GET", "/applications/{application_id}/commands")
 def get_global_commands(ctx: RequestContext) -> Any:
+    ctx.require_own_application()
     return list(ctx.backend.commands.get(None, {}).values())
 
 
 @route("GET", "/applications/{application_id}/guilds/{guild_id}/commands")
 def get_guild_commands(ctx: RequestContext) -> Any:
+    ctx.require_own_application()
     return list(ctx.backend.commands.get(ctx.int_arg("guild_id"), {}).values())
 
 
 @route("POST", "/applications/{application_id}/guilds/{guild_id}/commands")
 def create_guild_command(ctx: RequestContext) -> Any:
+    ctx.require_own_application()
     return ctx.backend.upsert_command(ctx.int_arg("guild_id"), _command_fields(ctx, ctx.json))
 
 
 @route("GET", "/applications/{application_id}/guilds/{guild_id}/commands/{command_id}")
 def get_guild_command(ctx: RequestContext) -> Any:
+    ctx.require_own_application()
     return ctx.backend.get_command(ctx.int_arg("guild_id"), ctx.int_arg("command_id"))
 
 
 @route("PATCH", "/applications/{application_id}/guilds/{guild_id}/commands/{command_id}")
 def edit_guild_command(ctx: RequestContext) -> Any:
+    ctx.require_own_application()
     return ctx.backend.upsert_command(
         ctx.int_arg("guild_id"),
         _command_fields(ctx, ctx.json, creating=False),
@@ -99,6 +106,7 @@ def edit_guild_command(ctx: RequestContext) -> Any:
 
 @route("DELETE", "/applications/{application_id}/guilds/{guild_id}/commands/{command_id}")
 def delete_guild_command(ctx: RequestContext) -> Any:
+    ctx.require_own_application()
     ctx.backend.delete_command(ctx.int_arg("guild_id"), ctx.int_arg("command_id"))
     return None
 
@@ -129,6 +137,7 @@ def _permission_payload(
 
 @route("GET", "/applications/{application_id}/guilds/{guild_id}/commands/{command_id}/permissions")
 def get_command_permissions(ctx: RequestContext) -> Any:
+    ctx.require_own_application()
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     command_id = ctx.int_arg("command_id")

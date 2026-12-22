@@ -125,3 +125,45 @@ async def test_slash_string_length_violation_has_code(channel, alice):
         await alice.slash(channel, "option-check", limit=1, label="x")
     assert exc.value.code == "option-length"
     assert exc.value.option == "label"
+
+
+async def test_foreign_application_id_fails_loudly_on_every_application_route(env):
+    """S57: every /applications/{application_id}/... route rejects another application's ID."""
+    from simcord.http import router
+
+    other_app = env.bot.application_id + 10000
+    guild_id = env.guild.id
+    cmd = env.backend.register_commands(guild_id, [{"name": "local", "description": "Local"}])[0]
+    emoji = env.backend.create_application_emoji("app_wave")
+    sku = env.backend.create_sku("Pro")
+    ent = env.backend.grant_entitlement(sku.id, user_id=env.bot.user.id)
+
+    # First check via the real SDK HTTP method from S57.
+    with pytest.raises((simcord.RouteNotImplemented, discord.HTTPException)):
+        await env.bot.http.get_global_commands(other_app)
+
+    # Exhaustively verify every registered {application_id} route rejects other_app.
+    app_routes = [
+        (method, template)
+        for method, entries in router._ROUTES.items()
+        for _, _, template in entries
+        if "{application_id}" in template
+    ]
+    assert app_routes
+    for method, template in app_routes:
+        path = (
+            template.replace("{application_id}", str(other_app))
+            .replace("{guild_id}", str(guild_id))
+            .replace("{command_id}", str(cmd["id"]))
+            .replace("{emoji_id}", str(emoji.id))
+            .replace("{entitlement_id}", str(ent.id))
+        )
+        body = (
+            []
+            if method == "PUT" and template.endswith("/commands")
+            else {"name": "x"}
+            if method in {"POST", "PATCH"}
+            else None
+        )
+        with pytest.raises((simcord.RouteNotImplemented, simcord.BackendError)):
+            router.dispatch(env.backend, method, path, json=body)

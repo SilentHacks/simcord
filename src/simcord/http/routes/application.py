@@ -75,6 +75,7 @@ def application_info(ctx: RequestContext) -> Any:
 
 @route("GET", "/applications/{application_id}/emojis")
 def list_application_emojis(ctx: RequestContext) -> Any:
+    ctx.require_own_application()
     backend = ctx.backend
     return {
         "items": [serializers.guild_emoji_payload(backend, e) for e in backend.application_emojis.values()]
@@ -83,6 +84,7 @@ def list_application_emojis(ctx: RequestContext) -> Any:
 
 @route("POST", "/applications/{application_id}/emojis")
 def create_application_emoji(ctx: RequestContext) -> Any:
+    ctx.require_own_application()
     backend = ctx.backend
     # image (CDN bytes) is accepted and discarded.
     body = ctx.fields({"name": text}, required=("name",), ignore={"image": nullable(text)})
@@ -92,12 +94,14 @@ def create_application_emoji(ctx: RequestContext) -> Any:
 
 @route("GET", "/applications/{application_id}/emojis/{emoji_id}")
 def get_application_emoji(ctx: RequestContext) -> Any:
+    ctx.require_own_application()
     backend = ctx.backend
     return serializers.guild_emoji_payload(backend, backend.get_application_emoji(ctx.int_arg("emoji_id")))
 
 
 @route("PATCH", "/applications/{application_id}/emojis/{emoji_id}")
 def edit_application_emoji(ctx: RequestContext) -> Any:
+    ctx.require_own_application()
     backend = ctx.backend
     emoji = backend.edit_application_emoji(ctx.int_arg("emoji_id"), ctx.fields({"name": text}).get("name"))
     return serializers.guild_emoji_payload(backend, emoji)
@@ -105,6 +109,7 @@ def edit_application_emoji(ctx: RequestContext) -> Any:
 
 @route("DELETE", "/applications/{application_id}/emojis/{emoji_id}")
 def delete_application_emoji(ctx: RequestContext) -> Any:
+    ctx.require_own_application()
     ctx.backend.delete_application_emoji(ctx.int_arg("emoji_id"))
 
 

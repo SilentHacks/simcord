@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import partial
 from typing import Any
 
-from ...backend import serializers
+from ...backend import errors, serializers
 from .._inputs import array_of, boolean, int_choice, integer, nullable, object_value, snowflake, text
 from ..router import RequestContext, route
 
@@ -63,6 +63,20 @@ def list_rules(ctx: RequestContext) -> Any:
     return [serializers.auto_mod_rule_payload(ctx.backend, r) for r in guild.auto_mod_rules.values()]
 
 
+def _require_action_permissions(
+    ctx: RequestContext,
+    guild_id: int,
+    actions: list[dict[str, Any]],
+    trigger_type: int,
+) -> None:
+    if any(action["type"] == 3 for action in actions):
+        if trigger_type not in (1, 5):
+            raise errors.invalid_form_body(
+                "TIMEOUT action can only be set up for KEYWORD and MENTION_SPAM rules"
+            )
+        ctx.require_guild_permissions(guild_id, "moderate_members")
+
+
 @route("POST", "/guilds/{guild_id}/auto-moderation/rules")
 def create_rule(ctx: RequestContext) -> Any:
     backend = ctx.backend
@@ -70,6 +84,7 @@ def create_rule(ctx: RequestContext) -> Any:
     ctx.require_guild_permissions(guild_id, _AUTOMOD_PERM)
     body = ctx.fields(_RULE_FIELDS, required=("name", "event_type", "trigger_type", "actions"))
     _vet_rule_nested(ctx, body)
+    _require_action_permissions(ctx, guild_id, body["actions"], body["trigger_type"])
     rule = backend.create_auto_mod_rule(guild_id, backend.bot_user.id, body)
     return serializers.auto_mod_rule_payload(backend, rule)
 
@@ -89,8 +104,13 @@ def edit_rule(ctx: RequestContext) -> Any:
     backend = ctx.backend
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, _AUTOMOD_PERM)
+    existing = backend.get_auto_mod_rule(guild_id, ctx.int_arg("rule_id"))
     body = ctx.fields(_RULE_FIELDS)
     _vet_rule_nested(ctx, body)
+    effective_actions = body.get("actions", existing.actions)
+    effective_trigger = body.get("trigger_type", existing.trigger_type)
+    if "actions" in body or "trigger_type" in body:
+        _require_action_permissions(ctx, guild_id, effective_actions, effective_trigger)
     field_map = {
         "name": "name",
         "event_type": "event_type",
@@ -104,7 +124,7 @@ def edit_rule(ctx: RequestContext) -> Any:
         changes["exempt_roles"] = body["exempt_roles"]
     if "exempt_channels" in body:
         changes["exempt_channels"] = body["exempt_channels"]
-    rule = backend.edit_auto_mod_rule(guild_id, ctx.int_arg("rule_id"), changes)
+    rule = backend.edit_auto_mod_rule(guild_id, existing.id, changes)
     return serializers.auto_mod_rule_payload(backend, rule)
 
 
