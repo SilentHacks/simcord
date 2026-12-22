@@ -434,3 +434,30 @@ async def test_ephemeral_messages_stay_hidden_across_replies_bulk_delete_and_rea
     ]
     assert len(after_bulk) == before_bulk
     assert ephemeral_id in env.backend.messages[ch.id] and record2.message_id in env.backend.messages[ch.id]
+
+
+async def test_closing_and_reopening_dm_channel(env, alice):
+    """S62: closing a DM clears its lookup entry so reopening creates a live DM cleanly."""
+    from discord.http import Route
+
+    user = await env.bot.fetch_user(alice.id)
+    dm = await user.create_dm()
+    await dm.send("before close")
+
+    await env.bot.http.request(Route("DELETE", "/channels/{channel_id}", channel_id=dm.id))
+    await env.settle()
+    assert alice.id not in env.backend.dm_channels
+
+    with pytest.raises(discord.NotFound) as exc:
+        await env.bot.fetch_channel(dm.id)
+    assert exc.value.code == 10003
+
+    reopened = await env.bot.http.start_private_message(user.id)
+    reopened_id = int(reopened["id"])
+    assert reopened_id in env.backend.channels
+    assert env.backend.dm_channels[alice.id] == reopened_id
+
+    # Sending through the reopened DM succeeds.
+    msg = await alice.send_dm("after reopen")
+    assert msg.channel.id == reopened_id
+    assert msg.content == "after reopen"

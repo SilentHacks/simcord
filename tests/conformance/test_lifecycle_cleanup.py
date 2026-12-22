@@ -918,8 +918,6 @@ async def _row_scheduled_event_deleted_clears_stage_link(env: simcord.Env) -> No
     assert env.bot.get_guild(guild.id).get_scheduled_event(ev.id) is None
 
 
-_XF = lambda reason: pytest.mark.xfail(strict=True, reason=reason)  # noqa: E731
-
 LIFECYCLE_ROWS = [
     pytest.param("category_deleted", _row_category_deleted),
     pytest.param("channel_deleted_threads", _row_channel_deleted_threads),
@@ -942,7 +940,7 @@ LIFECYCLE_ROWS = [
     pytest.param("command_deleted", _row_command_deleted),
     pytest.param("command_renamed_bulk_sync", _row_command_renamed_bulk_sync),
     pytest.param("command_dropped_bulk_sync", _row_command_dropped_bulk_sync),
-    pytest.param("dm_closed_and_reopened", _row_dm_closed_and_reopened, marks=_XF("Step 3 group 7: DMs")),
+    pytest.param("dm_closed_and_reopened", _row_dm_closed_and_reopened),
     pytest.param("invite_expires_by_time", _row_invite_expires_by_time),
     pytest.param("invite_expires_by_uses", _row_invite_expires_by_uses),
     pytest.param("scheduled_event_deleted_clears_stage_link", _row_scheduled_event_deleted_clears_stage_link),
