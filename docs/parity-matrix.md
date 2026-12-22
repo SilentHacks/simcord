@@ -81,6 +81,10 @@ SimCord policy: conflicting history cursors and malformed REST input without a
 recorded endpoint-specific code use Discord's `400` / `50035` (Invalid Form Body).
 A voice-state edit's supplied channel must match the user's connected channel.
 A stage's linked event must belong to that stage channel.
+Archived-thread `limit` caps at 100 (Discord does not document an upper bound).
+Scheduled-event subscriber paging (`GET /guilds/{guild_id}/scheduled-events/{event_id}/users`)
+follows Discord's documented ascending-by-user-ID order; discord.py's own paging
+expects the opposite order and repeats rows above 100.
 
 <!-- inputs:begin (generated — do not edit by hand) -->
 
@@ -175,6 +179,7 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | `POST /guilds` | `icon` | Guild images are not stored. |
 | `POST /guilds/{guild_id}/bulk-ban` | `delete_message_seconds` | Pending S11. |
 | `POST /guilds/{guild_id}/emojis` | `image` | Emoji images are not stored. |
+| `POST /guilds/{guild_id}/prune` | `days` | Offline prunes use role membership, not activity history. |
 | `POST /guilds/{guild_id}/scheduled-events` | `image` | Event cover images are not stored. |
 | `POST /interactions/{interaction_id}/{token}/callback` | `attachments` | New attachments use the uploaded files. |
 | `POST /interactions/{interaction_id}/{token}/callback` | `enforce_nonce` | Pending S29. |

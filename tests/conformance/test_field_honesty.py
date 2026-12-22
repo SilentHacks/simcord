@@ -754,3 +754,33 @@ def test_echoed_response_keys_in_embed_and_component_are_accepted():
         },
     )
     assert sent_v2["components"][0]["type"] == 13
+
+
+@pytest.mark.parametrize("callback_type", [10, 12])
+def test_unimplemented_documented_callback_types_raise_unsupported_field(callback_type):
+    world = build_world()
+    path = f"/interactions/{world.callback_id}/{world.callback_token}/callback"
+    before = state(world.backend)
+    with pytest.raises(router.UnsupportedField) as caught:
+        router.dispatch(world.backend, "POST", path, json={"type": callback_type})
+    assert caught.value.fields == ["type"]
+    assert state(world.backend) == before
+
+
+async def test_launch_activity_callback_raises_unsupported_field_not_httpexception(env, channel, alice):
+    caught_exc: list[BaseException] = []
+
+    @env.bot.tree.command(name="launch")
+    async def launch(interaction: discord.Interaction):
+        try:
+            await interaction.response.launch_activity()
+        except discord.HTTPException:  # pragma: no cover - would disguise a parity gap
+            pytest.fail("unimplemented callback type was disguised as discord.HTTPException")
+        except BaseException as exc:
+            caught_exc.append(exc)
+
+    await env.bot.tree.sync()
+    await alice.slash(channel, "launch")
+    assert len(caught_exc) == 1
+    assert isinstance(caught_exc[0], router.UnsupportedField)
+    assert caught_exc[0].fields == ["type"]

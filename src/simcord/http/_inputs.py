@@ -265,6 +265,9 @@ NO_EFFECT = {
     ("GET", _GUILD + "/prune", "query"): {
         "days": "Offline prune estimates use role membership, not activity history."
     },
+    ("POST", _GUILD + "/prune", "body"): {
+        "days": "Offline prunes use role membership, not activity history."
+    },
     ("POST", "/guilds", "body"): {"icon": "Guild images are not stored."},
     ("POST", _GUILD + "/emojis", "body"): {"image": "Emoji images are not stored."},
     ("POST", "/applications/{application_id}/emojis", "body"): {"image": "Emoji images are not stored."},

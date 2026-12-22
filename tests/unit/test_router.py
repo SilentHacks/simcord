@@ -167,3 +167,41 @@ def test_id_wildcards_do_not_swallow_unimplemented_literal_routes():
         with pytest.raises(router.RouteNotImplemented) as caught:
             router.dispatch(backend, "GET", path, params=params)
         assert (caught.value.method, caught.value.path) == ("GET", path)
+
+
+def test_http_request_records_inline_query_params():
+    backend = Backend()
+    guild = backend.create_guild("g")
+    channel = backend.create_channel(guild.id, "general")
+    router.dispatch(backend, "GET", f"/channels/{channel.id}/messages?limit=1")
+    entry = backend.http_requests[-1]
+    assert entry.path == f"/channels/{channel.id}/messages"
+    assert entry.params == {"limit": "1"}
+
+
+def test_literal_route_beats_non_id_wildcard_regardless_of_registration_order(monkeypatch):
+    monkeypatch.setattr(router, "_ROUTES", {})
+
+    @router.route("GET", "/items/{key}")
+    def wildcard(ctx):
+        return ("wildcard", ctx.args["key"])
+
+    @router.route("GET", "/items/special")
+    def literal(ctx):
+        return ("literal",)
+
+    backend = Backend()
+    assert router.dispatch(backend, "GET", "/items/special") == ("literal",)
+    assert router.dispatch(backend, "GET", "/items/other") == ("wildcard", "other")
+
+
+def test_dispatch_does_not_swallow_raw_handler_bugs(monkeypatch):
+    monkeypatch.setattr(router, "_ROUTES", {})
+
+    @router.route("GET", "/boom")
+    def buggy(ctx):
+        raise RuntimeError("internal bug")
+
+    backend = Backend()
+    with pytest.raises(RuntimeError, match="internal bug"):
+        router.dispatch(backend, "GET", "/boom")

@@ -306,10 +306,11 @@ def dispatch(
     message_content_access: bool = True,
 ) -> Any:
     path, _, query_string = path.partition("?")
+    logged_params = copy.deepcopy(params or {})
+    if query_string:
+        logged_params = {**dict(parse_qsl(query_string, keep_blank_values=True)), **logged_params}
     entry_index = len(backend.http_requests)
-    backend.http_requests.append(
-        HttpLogEntry(method, path, copy.deepcopy(params or {}), copy.deepcopy(json), reason)
-    )
+    backend.http_requests.append(HttpLogEntry(method, path, logged_params, copy.deepcopy(json), reason))
     backend.transcript.append(
         ("HTTP", f"{method} {path}", copy.deepcopy(json) if isinstance(json, dict) else None)
     )

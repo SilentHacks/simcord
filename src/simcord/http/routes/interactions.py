@@ -31,6 +31,10 @@ _AUTOCOMPLETE_CHOICE_SCHEMA = {
     "value": _choice_value,
     "name_localizations": nullable(string_map),
 }
+_UNIMPLEMENTED_CALLBACK_TYPES = {
+    10: "Premium required interaction callbacks are not supported.",
+    12: "Activity launch interaction callbacks are not supported.",
+}
 
 
 @route("POST", "/interactions/{interaction_id}/{token}/callback")
@@ -106,6 +110,13 @@ def interaction_callback(ctx: RequestContext) -> Any:
     elif callback_type == CallbackType.PONG:
         ctx.fields(body=data)
         record.pong()
+    elif callback_type in _UNIMPLEMENTED_CALLBACK_TYPES:
+        raise UnsupportedField(
+            ctx.method,
+            ctx.path,
+            ["type"],
+            note=_UNIMPLEMENTED_CALLBACK_TYPES[callback_type],
+        )
     else:
         raise errors.invalid_form_body(f"unknown interaction callback type {callback_type}")
     if not ctx.query.get("with_response", False):
