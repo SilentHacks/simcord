@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from ...backend import errors, serializers
+from ...enums import AuditLogAction
 from .._inputs import array_of, nullable, snowflake, text
 from ..router import RequestContext, route
 
@@ -41,6 +42,7 @@ def create_emoji(ctx: RequestContext) -> Any:
         backend.bot_user.id,
         role_ids=body.get("roles", []),
     )
+    ctx.audit(guild_id, AuditLogAction.EMOJI_CREATE, target_id=emoji.id, after=backend.audit_fields(emoji))
     return serializers.guild_emoji_payload(backend, emoji)
 
 
@@ -65,7 +67,15 @@ def edit_emoji(ctx: RequestContext) -> Any:
         changes["name"] = body["name"]
     if "roles" in body:
         changes["role_ids"] = body["roles"] or []
+    before = backend.audit_fields(existing)
     emoji = backend.edit_emoji(guild_id, existing.id, changes)
+    ctx.audit(
+        guild_id,
+        AuditLogAction.EMOJI_UPDATE,
+        target_id=emoji.id,
+        before=before,
+        after=backend.audit_fields(emoji),
+    )
     return serializers.guild_emoji_payload(backend, emoji)
 
 
@@ -76,6 +86,12 @@ def delete_emoji(ctx: RequestContext) -> Any:
     existing = ctx.backend.get_emoji(guild_id, ctx.int_arg("emoji_id"))
     _require_expression_mutation(ctx, guild_id, existing.user_id)
     ctx.backend.delete_emoji(guild_id, existing.id)
+    ctx.audit(
+        guild_id,
+        AuditLogAction.EMOJI_DELETE,
+        target_id=existing.id,
+        before=ctx.backend.audit_fields(existing),
+    )
 
 
 @route("GET", "/guilds/{guild_id}/stickers")
@@ -135,6 +151,9 @@ def create_sticker(ctx: RequestContext) -> Any:
         filename=filename,
         content_type=content_type,
     )
+    ctx.audit(
+        guild_id, AuditLogAction.STICKER_CREATE, target_id=sticker.id, after=backend.audit_fields(sticker)
+    )
     return serializers.sticker_payload(backend, sticker)
 
 
@@ -154,7 +173,15 @@ def edit_sticker(ctx: RequestContext) -> Any:
     existing = backend.get_sticker(guild_id, ctx.int_arg("sticker_id"))
     _require_expression_mutation(ctx, guild_id, existing.user_id)
     changes = ctx.fields({"name": text, "description": nullable(text), "tags": text})
+    before = backend.audit_fields(existing)
     sticker = backend.edit_sticker(guild_id, existing.id, changes)
+    ctx.audit(
+        guild_id,
+        AuditLogAction.STICKER_UPDATE,
+        target_id=sticker.id,
+        before=before,
+        after=backend.audit_fields(sticker),
+    )
     return serializers.sticker_payload(backend, sticker)
 
 
@@ -165,3 +192,9 @@ def delete_sticker(ctx: RequestContext) -> Any:
     existing = ctx.backend.get_sticker(guild_id, ctx.int_arg("sticker_id"))
     _require_expression_mutation(ctx, guild_id, existing.user_id)
     ctx.backend.delete_sticker(guild_id, existing.id)
+    ctx.audit(
+        guild_id,
+        AuditLogAction.STICKER_DELETE,
+        target_id=existing.id,
+        before=ctx.backend.audit_fields(existing),
+    )

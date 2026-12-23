@@ -25,6 +25,7 @@ from .models import (
     Invite,
     Member,
     Message,
+    Overwrite,
     Poll,
     Role,
     ScheduledEvent,
@@ -216,11 +217,13 @@ def member_payload(
     return cast("member_types.MemberWithUser", payload)
 
 
-def overwrite_payloads(channel: Channel) -> list[dict[str, Any]]:
-    return [
-        {"id": str(o.target_id), "type": o.type, "allow": str(o.allow), "deny": str(o.deny)}
-        for o in channel.overwrites
-    ]
+def overwrite_payload(overwrite: Overwrite) -> dict[str, Any]:
+    return {
+        "id": str(overwrite.target_id),
+        "type": overwrite.type,
+        "allow": str(overwrite.allow),
+        "deny": str(overwrite.deny),
+    }
 
 
 def channel_payload(backend: BackendBase, channel: Channel) -> channel_types.GuildChannel:
@@ -231,7 +234,7 @@ def channel_payload(backend: BackendBase, channel: Channel) -> channel_types.Gui
         "type": channel.type,
         "name": channel.name,
         "position": channel.position,
-        "permission_overwrites": overwrite_payloads(channel),
+        "permission_overwrites": [overwrite_payload(o) for o in channel.overwrites],
         "parent_id": str(channel.parent_id) if channel.parent_id else None,
         "topic": channel.topic,
         "rate_limit_per_user": channel.rate_limit_per_user,
@@ -559,7 +562,7 @@ def audit_log_entry_payload(entry: AuditLogEntry) -> dict[str, Any]:
     return {
         "id": str(entry.id),
         "action_type": entry.action_type,
-        "user_id": str(entry.user_id),
+        "user_id": str(entry.user_id) if entry.user_id is not None else None,
         "target_id": str(entry.target_id) if entry.target_id is not None else None,
         "reason": entry.reason,
         "changes": list(entry.changes),
@@ -567,22 +570,139 @@ def audit_log_entry_payload(entry: AuditLogEntry) -> dict[str, Any]:
     }
 
 
-def audit_log_payload(backend: BackendBase, entries: list[AuditLogEntry]) -> dict[str, Any]:
-    """A GET /audit-logs response in the requested order, plus referenced users."""
-    user_ids: set[int] = set()
-    for entry in entries:
-        user_ids.add(entry.user_id)
-        if entry.target_id is not None and entry.target_id in backend.users:
-            user_ids.add(entry.target_id)
+#: Each resource's payload fields that audit-log changes report, under Discord's own names.
+_AUDIT_FIELDS: dict[type, tuple[str, ...]] = {
+    Guild: (
+        "name",
+        "description",
+        "preferred_locale",
+        "afk_channel_id",
+        "afk_timeout",
+        "system_channel_id",
+        "rules_channel_id",
+        "public_updates_channel_id",
+        "verification_level",
+        "default_message_notifications",
+        "explicit_content_filter",
+    ),
+    Channel: (
+        "name",
+        "type",
+        "topic",
+        "parent_id",
+        "permission_overwrites",
+        "rate_limit_per_user",
+        "bitrate",
+        "user_limit",
+        "rtc_region",
+        "available_tags",
+        "applied_tags",
+        "flags",
+        "archived",
+        "locked",
+        "auto_archive_duration",
+        "invitable",
+    ),
+    Overwrite: ("id", "type", "allow", "deny"),
+    Member: ("nick", "mute", "deaf", "communication_disabled_until"),
+    Role: ("name", "permissions", "color", "colors", "hoist", "mentionable"),
+    Invite: ("code", "channel_id", "inviter_id", "max_uses", "uses", "max_age", "temporary"),
+    Webhook: ("name", "type", "channel_id", "application_id"),
+    GuildEmoji: ("name", "roles"),
+    Sticker: ("name", "description", "tags", "type", "format_type", "available"),
+    StageInstance: ("topic", "privacy_level"),
+    ScheduledEvent: (
+        "name",
+        "description",
+        "channel_id",
+        "privacy_level",
+        "scheduled_start_time",
+        "scheduled_end_time",
+        "status",
+        "entity_type",
+        "entity_metadata",
+    ),
+    AutoModRule: (
+        "name",
+        "event_type",
+        "trigger_type",
+        "trigger_metadata",
+        "actions",
+        "enabled",
+        "exempt_roles",
+        "exempt_channels",
+    ),
+}
+
+
+def audit_fields(backend: BackendBase, resource: Any) -> dict[str, Any]:
+    """A snapshot of what the audit log can say about ``resource``."""
+    payload: dict[str, Any]
+    match resource:
+        case Guild():
+            payload = dict(guild_payload(backend, resource))
+        case Channel():
+            payload = dict(channel_payload(backend, resource))
+            payload.update(payload.get("thread_metadata", {}))
+            if not resource.is_thread:
+                # discord.py matches the overwrite kind against "0" and "1" here.
+                payload["permission_overwrites"] = [
+                    {**overwrite, "type": str(int(overwrite["type"]))}
+                    for overwrite in payload.get("permission_overwrites", [])
+                ]
+        case Overwrite():
+            payload = overwrite_payload(resource)
+        case Member():
+            payload = {**vars(resource), "communication_disabled_until": resource.timed_out_until}
+        case Role():
+            payload = dict(role_payload(resource))
+        case Invite():
+            payload = {**invite_payload(backend, resource), "inviter_id": str(resource.inviter_id)}
+        case Webhook():
+            payload = webhook_payload(backend, resource)
+        case GuildEmoji():
+            payload = guild_emoji_payload(backend, resource)
+        case Sticker():
+            payload = sticker_payload(backend, resource)
+        case StageInstance():
+            payload = stage_instance_payload(resource)
+        case ScheduledEvent():
+            payload = scheduled_event_payload(backend, resource)
+        case AutoModRule():
+            payload = auto_mod_rule_payload(backend, resource)
+        case _:
+            raise TypeError(f"{type(resource).__name__} has no audit-log fields")
+    return deepcopy({key: payload[key] for key in _AUDIT_FIELDS[type(resource)] if key in payload})
+
+
+def audit_log_payload(backend: BackendBase, guild: Guild, entries: list[AuditLogEntry]) -> dict[str, Any]:
+    """A GET /audit-logs response in the requested order, plus the objects it refers to."""
+    ids = {id_ for entry in entries for id_ in (entry.user_id, entry.target_id) if id_ is not None}
+    # An overwrite entry names its role or member in the options.
+    ids |= {int(entry.options["id"]) for entry in entries if "id" in entry.options}
     return {
         "audit_log_entries": [audit_log_entry_payload(e) for e in entries],
-        "users": [user_payload(backend.users[uid]) for uid in user_ids if uid in backend.users],
+        "users": [user_payload(user) for uid, user in backend.users.items() if uid in ids],
         "integrations": [],
-        "webhooks": [],
-        "threads": [],
+        "webhooks": [
+            webhook_payload(backend, webhook, include_token=False)
+            for webhook in backend.webhooks.values()
+            if webhook.id in ids
+        ],
+        "threads": [
+            thread_payload(backend, backend.channels[thread_id])
+            for thread_id in guild.thread_ids
+            if thread_id in ids
+        ],
         "application_commands": [],
-        "auto_moderation_rules": [],
-        "guild_scheduled_events": [],
+        "auto_moderation_rules": [
+            auto_mod_rule_payload(backend, rule) for rule in guild.auto_mod_rules.values() if rule.id in ids
+        ],
+        "guild_scheduled_events": [
+            scheduled_event_payload(backend, event)
+            for event in guild.scheduled_events.values()
+            if event.id in ids
+        ],
     }
 
 

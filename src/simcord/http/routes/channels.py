@@ -362,24 +362,17 @@ def edit_channel(ctx: RequestContext) -> Any:
             overwrites=overwrites,
             replace_all=True,
         )
-    old = {key: getattr(channel, key) for key in changes}
+    before = backend.audit_fields(channel)
     channel = backend.edit_channel(
         channel.id, changes, overwrites=overwrites, thread_metadata=thread_metadata
     )
-    if channel.guild_id is not None:
-        audit_changes = [
-            {"key": key, "old_value": old[key], "new_value": getattr(channel, key)}
-            for key in changes
-            if old[key] != getattr(channel, key)
-        ]
-        if audit_changes:
-            backend.record_audit_log(
-                channel.guild_id,
-                AuditLogAction.CHANNEL_UPDATE,
-                target_id=channel.id,
-                changes=audit_changes,
-                reason=ctx.reason,
-            )
+    ctx.audit(
+        channel.guild_id,
+        AuditLogAction.THREAD_UPDATE if channel.is_thread else AuditLogAction.CHANNEL_UPDATE,
+        target_id=channel.id,
+        before=before,
+        after=backend.audit_fields(channel),
+    )
     return dict(serializers.channel_payload(backend, channel))
 
 
@@ -458,7 +451,21 @@ def bulk_update_channels(ctx: RequestContext) -> Any:
                 if not (ch_perms & manage_roles):
                     raise errors.missing_permissions()
 
+    channels = [backend.channels[cid] for cid in backend.get_guild(guild_id).channel_ids]
+    before = [(channel, channel.position, backend.audit_fields(channel)) for channel in channels]
     backend.reorder_channels(guild_id, updates)
+    for channel, _, fields in before:
+        # A new parent (with any permissions synced from it) is a channel update;
+        # position is not among the audited fields.
+        ctx.audit(
+            guild_id,
+            AuditLogAction.CHANNEL_UPDATE,
+            target_id=channel.id,
+            before=fields,
+            after=backend.audit_fields(channel),
+        )
+    if moved := sum(channel.position != position for channel, position, _ in before):
+        ctx.audit(guild_id, AuditLogAction.CHANNEL_POSITION_UPDATE, options={"count": str(moved)})
 
 
 @route("DELETE", "/channels/{channel_id}")
@@ -466,17 +473,45 @@ def delete_channel(ctx: RequestContext) -> Any:
     backend = ctx.backend
     channel = _require_channel_management(ctx)
     payload = dict(serializers.channel_payload(backend, channel))
-    guild_id, channel_id, name = channel.guild_id, channel.id, channel.name
+    before = backend.audit_fields(channel)
     backend.delete_channel(channel.id)
-    if guild_id is not None:
-        backend.record_audit_log(
-            guild_id,
-            AuditLogAction.CHANNEL_DELETE,
-            target_id=channel_id,
-            changes=[{"key": "name", "old_value": name}],
-            reason=ctx.reason,
-        )
+    ctx.audit(
+        channel.guild_id,
+        AuditLogAction.THREAD_DELETE if channel.is_thread else AuditLogAction.CHANNEL_DELETE,
+        target_id=channel.id,
+        before=before,
+    )
     return payload
+
+
+def _audit_overwrite(
+    ctx: RequestContext, channel: Channel, old: Overwrite | None, new: Overwrite | None
+) -> None:
+    overwrite = new or old
+    if overwrite is None:
+        return
+    options = {"id": str(overwrite.target_id), "type": str(int(overwrite.type))}
+    if overwrite.type == OverwriteType.ROLE:
+        assert channel.guild_id is not None
+        role = ctx.backend.get_guild(channel.guild_id).roles.get(overwrite.target_id)
+        if role is not None:
+            options["role_name"] = role.name
+    ctx.audit(
+        channel.guild_id,
+        AuditLogAction.CHANNEL_OVERWRITE_CREATE
+        if old is None
+        else AuditLogAction.CHANNEL_OVERWRITE_DELETE
+        if new is None
+        else AuditLogAction.CHANNEL_OVERWRITE_UPDATE,
+        target_id=channel.id,
+        before=ctx.backend.audit_fields(old) if old is not None else None,
+        after=ctx.backend.audit_fields(new) if new is not None else None,
+        options=options,
+    )
+
+
+def _overwrite_for(channel: Channel, target_id: int) -> Overwrite | None:
+    return next((o for o in channel.overwrites if o.target_id == target_id), None)
 
 
 @route("PUT", "/channels/{channel_id}/permissions/{target_id}")
@@ -498,7 +533,9 @@ def edit_overwrite(ctx: RequestContext) -> Any:
         deny=body.get("deny", 0),
     )
     require_overwrite_authority(ctx, channel.guild_id, channel=channel, overwrites=[overwrite])
+    old = _overwrite_for(channel, target_id)
     ctx.backend.set_overwrite(channel.id, overwrite)
+    _audit_overwrite(ctx, channel, old, overwrite)
 
 
 @route("DELETE", "/channels/{channel_id}/permissions/{target_id}")
@@ -507,7 +544,9 @@ def delete_overwrite(ctx: RequestContext) -> Any:
     if channel.guild_id is None:
         raise errors.cannot_execute_on_channel_type()
     require_overwrite_authority(ctx, channel.guild_id, channel=channel)
+    old = _overwrite_for(channel, ctx.int_arg("target_id"))
     ctx.backend.delete_overwrite(channel.id, ctx.int_arg("target_id"))
+    _audit_overwrite(ctx, channel, old, None)
 
 
 @route("POST", "/channels/{channel_id}/typing")
@@ -577,7 +616,17 @@ def create_thread(ctx: RequestContext) -> Any:
         auto_archive_duration=body.get("auto_archive_duration", 1440),
         rate_limit_per_user=body.get("rate_limit_per_user") or 0,
     )
-    return dict(serializers.thread_payload(backend, thread))
+    return _created_thread(ctx, thread)
+
+
+def _created_thread(ctx: RequestContext, thread: Channel) -> dict[str, Any]:
+    ctx.audit(
+        thread.guild_id,
+        AuditLogAction.THREAD_CREATE,
+        target_id=thread.id,
+        after=ctx.backend.audit_fields(thread),
+    )
+    return dict(serializers.thread_payload(ctx.backend, thread))
 
 
 def _create_forum_post(ctx: RequestContext, forum_id: int, body: dict[str, Any]) -> dict[str, Any]:
@@ -601,7 +650,7 @@ def _create_forum_post(ctx: RequestContext, forum_id: int, body: dict[str, Any])
         ],
         broadcast=not starter.is_ephemeral,
     )
-    payload = dict(serializers.thread_payload(backend, thread))
+    payload = _created_thread(ctx, thread)
     payload["message"] = message_response(ctx, message)
     return payload
 
@@ -627,7 +676,7 @@ def create_thread_from_message(ctx: RequestContext) -> Any:
         auto_archive_duration=body.get("auto_archive_duration", 1440),
         rate_limit_per_user=body.get("rate_limit_per_user") or 0,
     )
-    return dict(serializers.thread_payload(backend, thread))
+    return _created_thread(ctx, thread)
 
 
 @route("PUT", "/channels/{channel_id}/thread-members/@me")
@@ -715,7 +764,29 @@ def follow_channel(ctx: RequestContext) -> Any:
     body = ctx.fields({"webhook_channel_id": snowflake}, required=("webhook_channel_id",))
     destination = ctx.require_channel_permissions(body["webhook_channel_id"], "manage_webhooks")
     webhook = backend.create_webhook(destination.id, source.name or "Webhook", backend.bot_user.id)
+    _audit_webhook(ctx, webhook, after=backend.audit_fields(webhook))
     return {"channel_id": str(source.id), "webhook_id": str(webhook.id)}
+
+
+def _audit_webhook(
+    ctx: RequestContext,
+    webhook: Webhook,
+    *,
+    before: dict[str, Any] | None = None,
+    after: dict[str, Any] | None = None,
+) -> None:
+    ctx.audit(
+        webhook.guild_id,
+        AuditLogAction.WEBHOOK_CREATE
+        if before is None
+        else AuditLogAction.WEBHOOK_DELETE
+        if after is None
+        else AuditLogAction.WEBHOOK_UPDATE,
+        target_id=webhook.id,
+        before=before,
+        after=after,
+        anonymous="token" in ctx.args,
+    )
 
 
 @route("POST", "/channels/{channel_id}/webhooks")
@@ -730,6 +801,7 @@ def create_webhook(ctx: RequestContext) -> Any:
         backend.bot_user.id,
         application_id=backend.application_id,
     )
+    _audit_webhook(ctx, webhook, after=backend.audit_fields(webhook))
     return serializers.webhook_payload(backend, webhook)
 
 
@@ -788,7 +860,20 @@ def edit_webhook(ctx: RequestContext) -> Any:
         destination = ctx.require_channel_permissions(changes["channel_id"], "manage_webhooks")
         if destination.guild_id != webhook.guild_id:
             raise errors.missing_access()
-    return serializers.webhook_payload(backend, backend.edit_webhook(webhook.id, changes))
+    return serializers.webhook_payload(backend, _edit_webhook(ctx, webhook, changes))
+
+
+def _edit_webhook(ctx: RequestContext, webhook: Webhook, changes: dict[str, Any]) -> Webhook:
+    before = ctx.backend.audit_fields(webhook)
+    ctx.backend.edit_webhook(webhook.id, changes)
+    _audit_webhook(ctx, webhook, before=before, after=ctx.backend.audit_fields(webhook))
+    return webhook
+
+
+def _delete_webhook(ctx: RequestContext, webhook: Webhook) -> None:
+    before = ctx.backend.audit_fields(webhook)
+    ctx.backend.delete_webhook(webhook.id)
+    _audit_webhook(ctx, webhook, before=before)
 
 
 @route("PATCH", "/webhooks/{webhook_id}/{token}")
@@ -799,9 +884,7 @@ def edit_webhook_with_token(ctx: RequestContext) -> Any:
     changes = ctx.fields(
         {"name": text}, reject={"channel_id": "Moving a webhook requires bot authentication."}
     )
-    return serializers.webhook_payload(
-        backend, backend.edit_webhook(webhook.id, changes), include_token=False
-    )
+    return serializers.webhook_payload(backend, _edit_webhook(ctx, webhook, changes), include_token=False)
 
 
 @route("DELETE", "/webhooks/{webhook_id}")
@@ -809,7 +892,7 @@ def delete_webhook(ctx: RequestContext) -> Any:
     backend = ctx.backend
     webhook = backend.get_webhook(ctx.int_arg("webhook_id"))
     ctx.require_channel_permissions(webhook.channel_id, "manage_webhooks")
-    backend.delete_webhook(webhook.id)
+    _delete_webhook(ctx, webhook)
 
 
 @route("DELETE", "/webhooks/{webhook_id}/{token}")
@@ -817,4 +900,4 @@ def delete_webhook_with_token(ctx: RequestContext) -> Any:
     backend = ctx.backend
     webhook = backend.get_webhook(ctx.int_arg("webhook_id"))
     _require_token(webhook, ctx.args["token"])
-    backend.delete_webhook(webhook.id)
+    _delete_webhook(ctx, webhook)

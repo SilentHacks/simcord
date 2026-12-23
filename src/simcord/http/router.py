@@ -94,6 +94,11 @@ class RequestContext:
     def int_arg(self, name: str) -> int:
         return int(self.args[name])
 
+    def audit(self, guild_id: int | None, action: int, **entry: Any) -> None:
+        """Log this request, with its reason, once the change and its events are done."""
+        if guild_id is not None:
+            self.backend.record_audit_log(guild_id, action, reason=self.reason, **entry)
+
     def fields(
         self,
         schema: Mapping[str, Validator] | None = None,

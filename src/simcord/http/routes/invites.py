@@ -6,6 +6,7 @@ from functools import partial
 from typing import Any
 
 from ...backend import serializers
+from ...enums import AuditLogAction
 from .._inputs import boolean, integer
 from ..router import RequestContext, route
 
@@ -32,6 +33,8 @@ def create_invite(ctx: RequestContext) -> Any:
         max_age=body.get("max_age", 86400),
         temporary=body.get("temporary", False),
     )
+    # Discord leaves an invite entry's target null: its code is in the changes.
+    ctx.audit(invite.guild_id, AuditLogAction.INVITE_CREATE, after=backend.audit_fields(invite))
     return serializers.invite_payload(backend, invite)
 
 
@@ -73,4 +76,5 @@ def delete_invite(ctx: RequestContext) -> Any:
     if not backend.has_permission_flags(invite.guild_id, backend.bot_user.id, None, "manage_guild"):
         ctx.require_channel_permissions(invite.channel_id, "manage_channels")
     backend.delete_invite(invite.code)
+    ctx.audit(invite.guild_id, AuditLogAction.INVITE_DELETE, before=backend.audit_fields(invite))
     return serializers.invite_payload(backend, invite, with_inviter=False)

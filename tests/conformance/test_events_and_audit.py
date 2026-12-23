@@ -44,6 +44,8 @@ class Audit:
     target: str | None
     changes: str = ""
     options: str = ""
+    #: False for a request made with a webhook token, which no user sent.
+    by_bot: bool = True
 
 
 @dataclass(frozen=True)
@@ -51,7 +53,11 @@ class Row:
     spec: str
     events: str
     listeners: str
-    audit: Audit | None = None
+    audit: Audit | tuple[Audit, ...] = ()
+
+    @property
+    def audits(self) -> tuple[Audit, ...]:
+        return (self.audit,) if isinstance(self.audit, Audit) else self.audit
 
 
 def _seed_poll(w: World) -> None:
@@ -415,88 +421,202 @@ async def _perform(spec: RoutePermissionSpec) -> Observed:
 
 
 ROWS: tuple[Row, ...] = (
-    Row("create_channel", "CHANNEL_CREATE", "guild_channel_create", Audit(10, "new", "name")),
-    Row("create_channel_with_overwrites", "CHANNEL_CREATE", "guild_channel_create", Audit(10, "new", "name")),
+    Row(
+        "create_channel",
+        "CHANNEL_CREATE",
+        "guild_channel_create",
+        Audit(10, "new", "flags name permission_overwrites rate_limit_per_user type"),
+    ),
+    Row(
+        "create_channel_with_overwrites",
+        "CHANNEL_CREATE",
+        "guild_channel_create",
+        Audit(10, "new", "flags name permission_overwrites rate_limit_per_user type"),
+    ),
     Row("edit_channel", "CHANNEL_UPDATE", "guild_channel_update", Audit(11, "text", "topic")),
-    Row("edit_channel_overwrites", "CHANNEL_UPDATE", "guild_channel_update"),
+    Row(
+        "edit_channel_overwrites",
+        "CHANNEL_UPDATE",
+        "guild_channel_update",
+        Audit(11, "text", "permission_overwrites"),
+    ),
     Row(
         "delete_channel",
         "CHANNEL_DELETE THREAD_LIST_SYNC",
         "guild_channel_delete thread_delete raw_thread_delete",
-        Audit(12, "text", "name"),
+        Audit(12, "text", "flags name permission_overwrites rate_limit_per_user type"),
     ),
-    Row("put_overwrite", "CHANNEL_UPDATE", "guild_channel_update"),
+    Row(
+        "put_overwrite",
+        "CHANNEL_UPDATE",
+        "guild_channel_update",
+        Audit(13, "text", "allow deny id type", options="id role_name type"),
+    ),
     Row("delete_overwrite", "CHANNEL_UPDATE", "guild_channel_update"),
     Row("reorder_channels_position_only", "", ""),
-    Row("move_channel_with_lock_permissions", "CHANNEL_UPDATE", "guild_channel_update"),
+    Row(
+        "move_channel_with_lock_permissions",
+        "CHANNEL_UPDATE",
+        "guild_channel_update",
+        Audit(11, "text", "parent_id permission_overwrites"),
+    ),
     Row(
         "begin_prune",
         "VOICE_STATE_UPDATE GUILD_MEMBER_REMOVE",
         "voice_state_update member_remove raw_member_remove",
-        Audit(21, "gid", options="delete_member_days members_removed"),
+        Audit(21, None, options="delete_member_days members_removed"),
     ),
-    Row("delete_invite", "INVITE_DELETE", "invite_delete"),
-    Row("create_emoji", "GUILD_EMOJIS_UPDATE", "guild_emojis_update"),
-    Row("edit_own_emoji", "GUILD_EMOJIS_UPDATE", "guild_emojis_update"),
-    Row("edit_other_emoji", "GUILD_EMOJIS_UPDATE", "guild_emojis_update"),
-    Row("delete_own_emoji", "GUILD_EMOJIS_UPDATE", "guild_emojis_update"),
-    Row("delete_other_emoji", "GUILD_EMOJIS_UPDATE", "guild_emojis_update"),
-    Row("edit_own_sticker", "GUILD_STICKERS_UPDATE", "guild_stickers_update"),
-    Row("edit_other_sticker", "GUILD_STICKERS_UPDATE", "guild_stickers_update"),
-    Row("delete_own_sticker", "GUILD_STICKERS_UPDATE", "guild_stickers_update"),
-    Row("delete_other_sticker", "GUILD_STICKERS_UPDATE", "guild_stickers_update"),
+    Row(
+        "delete_invite",
+        "INVITE_DELETE",
+        "invite_delete",
+        Audit(42, None, "channel_id code inviter_id max_age max_uses temporary uses"),
+    ),
+    Row("create_emoji", "GUILD_EMOJIS_UPDATE", "guild_emojis_update", Audit(60, "new", "name roles")),
+    Row("edit_own_emoji", "GUILD_EMOJIS_UPDATE", "guild_emojis_update", Audit(61, "emoji", "name")),
+    Row("edit_other_emoji", "GUILD_EMOJIS_UPDATE", "guild_emojis_update", Audit(61, "emoji", "name")),
+    Row("delete_own_emoji", "GUILD_EMOJIS_UPDATE", "guild_emojis_update", Audit(62, "emoji", "name roles")),
+    Row("delete_other_emoji", "GUILD_EMOJIS_UPDATE", "guild_emojis_update", Audit(62, "emoji", "name roles")),
+    Row("edit_own_sticker", "GUILD_STICKERS_UPDATE", "guild_stickers_update", Audit(91, "sticker", "name")),
+    Row("edit_other_sticker", "GUILD_STICKERS_UPDATE", "guild_stickers_update", Audit(91, "sticker", "name")),
+    Row(
+        "delete_own_sticker",
+        "GUILD_STICKERS_UPDATE",
+        "guild_stickers_update",
+        Audit(92, "sticker", "available format_type name tags type"),
+    ),
+    Row(
+        "delete_other_sticker",
+        "GUILD_STICKERS_UPDATE",
+        "guild_stickers_update",
+        Audit(92, "sticker", "available format_type name tags type"),
+    ),
     Row("edit_user_voice_state", "VOICE_STATE_UPDATE", "voice_state_update"),
-    Row("create_stage_instance", "STAGE_INSTANCE_CREATE", "stage_instance_create"),
-    Row("edit_stage_instance", "STAGE_INSTANCE_UPDATE", "stage_instance_update"),
-    Row("delete_stage_instance", "STAGE_INSTANCE_DELETE", "stage_instance_delete"),
-    Row("create_external_event", "GUILD_SCHEDULED_EVENT_CREATE", "scheduled_event_create", Audit(100, "new")),
-    Row("create_voice_event", "GUILD_SCHEDULED_EVENT_CREATE", "scheduled_event_create", Audit(100, "new")),
-    Row("create_stage_event", "GUILD_SCHEDULED_EVENT_CREATE", "scheduled_event_create", Audit(100, "new")),
+    Row(
+        "create_stage_instance",
+        "STAGE_INSTANCE_CREATE",
+        "stage_instance_create",
+        Audit(83, "new", "privacy_level topic", options="channel_id"),
+    ),
+    Row(
+        "edit_stage_instance",
+        "STAGE_INSTANCE_UPDATE",
+        "stage_instance_update",
+        Audit(84, "new", "topic", options="channel_id"),
+    ),
+    Row(
+        "delete_stage_instance",
+        "STAGE_INSTANCE_DELETE",
+        "stage_instance_delete",
+        Audit(85, "new", "privacy_level topic", options="channel_id"),
+    ),
+    Row(
+        "create_external_event",
+        "GUILD_SCHEDULED_EVENT_CREATE",
+        "scheduled_event_create",
+        Audit(
+            100,
+            "new",
+            "entity_metadata entity_type name privacy_level scheduled_end_time scheduled_start_time status",
+        ),
+    ),
+    Row(
+        "create_voice_event",
+        "GUILD_SCHEDULED_EVENT_CREATE",
+        "scheduled_event_create",
+        Audit(100, "new", "channel_id entity_type name privacy_level scheduled_start_time status"),
+    ),
+    Row(
+        "create_stage_event",
+        "GUILD_SCHEDULED_EVENT_CREATE",
+        "scheduled_event_create",
+        Audit(100, "new", "channel_id entity_type name privacy_level scheduled_start_time status"),
+    ),
     Row(
         "edit_own_external_event",
         "GUILD_SCHEDULED_EVENT_UPDATE",
         "scheduled_event_update",
-        Audit(101, "event"),
+        Audit(101, "event", "name"),
     ),
     Row(
         "edit_other_external_event",
         "GUILD_SCHEDULED_EVENT_UPDATE",
         "scheduled_event_update",
-        Audit(101, "event"),
+        Audit(101, "event", "name"),
     ),
     Row(
         "delete_own_external_event",
         "GUILD_SCHEDULED_EVENT_DELETE",
         "scheduled_event_delete",
-        Audit(102, "event"),
+        Audit(
+            102,
+            "event",
+            "entity_metadata entity_type name privacy_level scheduled_end_time scheduled_start_time status",
+        ),
     ),
     Row(
         "delete_other_external_event",
         "GUILD_SCHEDULED_EVENT_DELETE",
         "scheduled_event_delete",
-        Audit(102, "event"),
+        Audit(
+            102,
+            "event",
+            "entity_metadata entity_type name privacy_level scheduled_end_time scheduled_start_time status",
+        ),
     ),
-    Row("create_automod_block_rule", "AUTO_MODERATION_RULE_CREATE", "automod_rule_create"),
-    Row("create_automod_timeout_rule", "AUTO_MODERATION_RULE_CREATE", "automod_rule_create"),
-    Row("edit_automod_timeout_rule", "AUTO_MODERATION_RULE_UPDATE", "automod_rule_update"),
-    Row("delete_automod_rule", "AUTO_MODERATION_RULE_DELETE", "automod_rule_delete"),
+    Row(
+        "create_automod_block_rule",
+        "AUTO_MODERATION_RULE_CREATE",
+        "automod_rule_create",
+        Audit(
+            140,
+            "new",
+            "actions enabled event_type exempt_channels exempt_roles name trigger_metadata trigger_type",
+        ),
+    ),
+    Row(
+        "create_automod_timeout_rule",
+        "AUTO_MODERATION_RULE_CREATE",
+        "automod_rule_create",
+        Audit(
+            140,
+            "new",
+            "actions enabled event_type exempt_channels exempt_roles name trigger_metadata trigger_type",
+        ),
+    ),
+    Row(
+        "edit_automod_timeout_rule",
+        "AUTO_MODERATION_RULE_UPDATE",
+        "automod_rule_update",
+        Audit(141, "rule", "actions"),
+    ),
+    Row(
+        "delete_automod_rule",
+        "AUTO_MODERATION_RULE_DELETE",
+        "automod_rule_delete",
+        Audit(
+            142,
+            "rule",
+            "actions enabled event_type exempt_channels exempt_roles name trigger_metadata trigger_type",
+        ),
+    ),
     Row("edit_guild", "GUILD_UPDATE", "guild_update", Audit(1, "gid", "name")),
     Row(
         "create_role",
         "GUILD_ROLE_CREATE GUILD_ROLE_UPDATE GUILD_ROLE_UPDATE",
         "guild_role_create guild_role_update guild_role_update",
-        Audit(30, "new", "name"),
+        Audit(30, "new", "color colors hoist mentionable name permissions"),
     ),
     Row("edit_role", "GUILD_ROLE_UPDATE", "guild_role_update", Audit(31, "role", "name")),
-    Row("delete_role", "GUILD_ROLE_DELETE", "guild_role_delete", Audit(32, "role", "name")),
-    Row("reorder_roles", "", ""),
-    Row("add_member_role", "GUILD_MEMBER_UPDATE", "member_update", Audit(25, "member_uid", options="$add")),
     Row(
-        "remove_member_role",
-        "GUILD_MEMBER_UPDATE",
-        "member_update",
-        Audit(25, "member_uid", options="$remove"),
+        "delete_role",
+        "GUILD_ROLE_DELETE",
+        "guild_role_delete",
+        Audit(32, "role", "color colors hoist mentionable name permissions"),
     ),
+    Row("reorder_roles", "", ""),
+    Row("add_member_role", "GUILD_MEMBER_UPDATE", "member_update", Audit(25, "member_uid", "$add")),
+    Row("remove_member_role", "GUILD_MEMBER_UPDATE", "member_update", Audit(25, "member_uid", "$remove")),
     Row(
         "kick_member",
         "VOICE_STATE_UPDATE GUILD_MEMBER_REMOVE",
@@ -516,7 +636,7 @@ ROWS: tuple[Row, ...] = (
         "voice_state_update member_remove raw_member_remove member_ban",
         Audit(22, "member_uid"),
     ),
-    Row("edit_own_nick", "GUILD_MEMBER_UPDATE", "member_update"),
+    Row("edit_own_nick", "GUILD_MEMBER_UPDATE", "member_update", Audit(24, "new", "nick")),
     Row("edit_member_nick", "GUILD_MEMBER_UPDATE", "member_update", Audit(24, "member_uid", "nick")),
     Row(
         "timeout_member",
@@ -534,12 +654,40 @@ ROWS: tuple[Row, ...] = (
     ),
     Row("pin_message", "CHANNEL_PINS_UPDATE MESSAGE_CREATE", "guild_channel_pins_update message"),
     Row("unpin_message", "CHANNEL_PINS_UPDATE", "guild_channel_pins_update"),
-    Row("create_invite", "INVITE_CREATE", "invite_create"),
-    Row("create_webhook", "WEBHOOKS_UPDATE", "webhooks_update"),
-    Row("edit_webhook", "WEBHOOKS_UPDATE", "webhooks_update"),
-    Row("delete_webhook", "WEBHOOKS_UPDATE", "webhooks_update"),
-    Row("create_public_thread", "THREAD_CREATE THREAD_LIST_SYNC MESSAGE_CREATE", "thread_create message"),
-    Row("create_private_thread", "THREAD_CREATE THREAD_LIST_SYNC MESSAGE_CREATE", "thread_create message"),
+    Row(
+        "create_invite",
+        "INVITE_CREATE",
+        "invite_create",
+        Audit(40, None, "channel_id code inviter_id max_age max_uses temporary uses"),
+    ),
+    Row(
+        "create_webhook",
+        "WEBHOOKS_UPDATE",
+        "webhooks_update",
+        Audit(50, "new", "application_id channel_id name type"),
+    ),
+    Row("edit_webhook", "WEBHOOKS_UPDATE", "webhooks_update", Audit(51, "webhook", "name")),
+    Row("delete_webhook", "WEBHOOKS_UPDATE", "webhooks_update", Audit(52, "webhook", "channel_id name type")),
+    Row(
+        "create_public_thread",
+        "THREAD_CREATE THREAD_LIST_SYNC MESSAGE_CREATE",
+        "thread_create message",
+        Audit(
+            110,
+            "new",
+            "applied_tags archived auto_archive_duration flags locked name parent_id rate_limit_per_user type",
+        ),
+    ),
+    Row(
+        "create_private_thread",
+        "THREAD_CREATE THREAD_LIST_SYNC MESSAGE_CREATE",
+        "thread_create message",
+        Audit(
+            110,
+            "new",
+            "applied_tags archived auto_archive_duration flags invitable locked name parent_id rate_limit_per_user type",
+        ),
+    ),
     Row("clear_reactions", "MESSAGE_REACTION_REMOVE_ALL", "raw_reaction_clear reaction_clear"),
     Row(
         "rename_channel",
@@ -547,32 +695,66 @@ ROWS: tuple[Row, ...] = (
         "guild_channel_update message",
         Audit(11, "text", "name"),
     ),
-    Row("rename_thread", "THREAD_UPDATE", "raw_thread_update thread_update", Audit(11, "thread", "name")),
-    Row("archive_thread", "THREAD_UPDATE THREAD_LIST_SYNC", "raw_thread_update thread_update"),
-    Row("unarchive_thread", "THREAD_UPDATE THREAD_LIST_SYNC", "raw_thread_update thread_join"),
+    Row("rename_thread", "THREAD_UPDATE", "raw_thread_update thread_update", Audit(111, "thread", "name")),
+    Row(
+        "archive_thread",
+        "THREAD_UPDATE THREAD_LIST_SYNC",
+        "raw_thread_update thread_update",
+        Audit(111, "thread", "archived"),
+    ),
+    Row(
+        "unarchive_thread",
+        "THREAD_UPDATE THREAD_LIST_SYNC",
+        "raw_thread_update thread_join",
+        Audit(111, "thread", "archived"),
+    ),
     Row(
         "delete_thread",
         "THREAD_DELETE THREAD_LIST_SYNC",
         "raw_thread_delete thread_delete",
-        Audit(12, "thread", "name"),
+        Audit(
+            112,
+            "thread",
+            "applied_tags archived auto_archive_duration flags locked name parent_id rate_limit_per_user type",
+        ),
     ),
-    Row("update_overwrite", "CHANNEL_UPDATE", "guild_channel_update"),
-    Row("delete_existing_overwrite", "CHANNEL_UPDATE", "guild_channel_update"),
-    Row("move_channel_to_new_position", "CHANNEL_UPDATE", "guild_channel_update"),
-    Row("move_channel_and_position", "CHANNEL_UPDATE", "guild_channel_update"),
-    Row("move_role", "GUILD_ROLE_UPDATE", "guild_role_update"),
-    Row("set_member_roles", "GUILD_MEMBER_UPDATE", "member_update", Audit(25, "member_uid", options="$add")),
+    Row(
+        "update_overwrite",
+        "CHANNEL_UPDATE",
+        "guild_channel_update",
+        Audit(14, "text", "allow deny", options="id role_name type"),
+    ),
+    Row(
+        "delete_existing_overwrite",
+        "CHANNEL_UPDATE",
+        "guild_channel_update",
+        Audit(15, "text", "allow deny id type", options="id role_name type"),
+    ),
+    Row(
+        "move_channel_to_new_position",
+        "CHANNEL_UPDATE",
+        "guild_channel_update",
+        Audit(16, None, options="count"),
+    ),
+    Row(
+        "move_channel_and_position",
+        "CHANNEL_UPDATE",
+        "guild_channel_update",
+        (Audit(11, "text", "parent_id"), Audit(16, None, options="count")),
+    ),
+    Row("move_role", "GUILD_ROLE_UPDATE", "guild_role_update", Audit(33, None, options="count")),
+    Row("set_member_roles", "GUILD_MEMBER_UPDATE", "member_update", Audit(25, "member_uid", "$add")),
     Row(
         "move_member",
         "GUILD_MEMBER_UPDATE VOICE_STATE_UPDATE",
         "member_update voice_state_update",
-        Audit(26, "member_uid", options="channel_id count"),
+        Audit(26, None, options="channel_id count"),
     ),
     Row(
         "disconnect_member",
         "GUILD_MEMBER_UPDATE VOICE_STATE_UPDATE",
         "member_update voice_state_update",
-        Audit(27, "member_uid"),
+        Audit(27, None, options="count"),
     ),
     Row("typing", "TYPING_START", "typing raw_typing"),
     Row("edit_message", "MESSAGE_UPDATE", "raw_message_edit message_edit"),
@@ -585,17 +767,43 @@ ROWS: tuple[Row, ...] = (
     Row(
         "clear_one_reaction", "MESSAGE_REACTION_REMOVE_EMOJI", "raw_reaction_clear_emoji reaction_clear_emoji"
     ),
-    Row("create_forum_post", "THREAD_CREATE THREAD_LIST_SYNC MESSAGE_CREATE", "thread_create message"),
     Row(
-        "create_thread_from_message", "THREAD_CREATE THREAD_LIST_SYNC MESSAGE_CREATE", "thread_create message"
+        "create_forum_post",
+        "THREAD_CREATE THREAD_LIST_SYNC MESSAGE_CREATE",
+        "thread_create message",
+        Audit(
+            110,
+            "new",
+            "applied_tags archived auto_archive_duration flags locked name parent_id rate_limit_per_user type",
+        ),
+    ),
+    Row(
+        "create_thread_from_message",
+        "THREAD_CREATE THREAD_LIST_SYNC MESSAGE_CREATE",
+        "thread_create message",
+        Audit(
+            110,
+            "msg",
+            "applied_tags archived auto_archive_duration flags locked name parent_id rate_limit_per_user type",
+        ),
     ),
     Row("join_thread", "THREAD_MEMBERS_UPDATE", "thread_join"),
     Row("leave_thread", "THREAD_MEMBERS_UPDATE", "thread_remove"),
     Row("add_thread_member", "THREAD_MEMBERS_UPDATE", "thread_member_join"),
     Row("remove_thread_member", "THREAD_MEMBERS_UPDATE", "raw_thread_member_remove thread_member_remove"),
-    Row("follow_channel", "WEBHOOKS_UPDATE", "webhooks_update"),
-    Row("edit_webhook_with_token", "WEBHOOKS_UPDATE", "webhooks_update"),
-    Row("delete_webhook_with_token", "WEBHOOKS_UPDATE", "webhooks_update"),
+    Row("follow_channel", "WEBHOOKS_UPDATE", "webhooks_update", Audit(50, "new", "channel_id name type")),
+    Row(
+        "edit_webhook_with_token",
+        "WEBHOOKS_UPDATE",
+        "webhooks_update",
+        Audit(51, "webhook", "name", by_bot=False),
+    ),
+    Row(
+        "delete_webhook_with_token",
+        "WEBHOOKS_UPDATE",
+        "webhooks_update",
+        Audit(52, "webhook", "channel_id name type", by_bot=False),
+    ),
     Row("execute_webhook", "MESSAGE_CREATE", "message"),
     Row("edit_original_response", "MESSAGE_UPDATE", "raw_message_edit message_edit"),
     Row("delete_original_response", "MESSAGE_DELETE", "raw_message_delete message_delete"),
@@ -607,7 +815,12 @@ ROWS: tuple[Row, ...] = (
     Row("leave_guild", "GUILD_DELETE", "guild_remove"),
     Row("edit_profile", "USER_UPDATE", ""),
     Row("open_dm", "", ""),
-    Row("create_sticker", "GUILD_STICKERS_UPDATE", "guild_stickers_update"),
+    Row(
+        "create_sticker",
+        "GUILD_STICKERS_UPDATE",
+        "guild_stickers_update",
+        Audit(90, "new", "available description format_type name tags type"),
+    ),
     Row("edit_own_voice_state", "VOICE_STATE_UPDATE", "voice_state_update"),
     Row("create_application_emoji", "", ""),
     Row("edit_application_emoji", "", ""),
@@ -627,36 +840,36 @@ ROWS: tuple[Row, ...] = (
 async def test_route_sends_exactly_its_events_and_audit_entry(row: Row):
     seen = await _perform(SPECS[row.spec])
     # Policy where Discord documents no order: the change first, the audit entry last.
-    assert seen.events == [*row.events.split(), *([AUDIT_EVENT] if row.audit else [])]
+    assert seen.events == [*row.events.split(), *([AUDIT_EVENT] * len(row.audits))]
     assert seen.listeners == row.listeners.split()
-    if row.audit is None:
-        assert (seen.entries, seen.recorded) == ([], [])
-        return
+    assert len(seen.recorded) == len(row.audits)
+    for audit, entry in zip(row.audits, seen.recorded, strict=True):
+        _check_entry(seen, audit, entry)
 
-    (entry,) = seen.recorded
-    target = getattr(seen.world, row.audit.target) if row.audit.target not in (None, "new") else None
-    if row.audit.target == "new":
-        assert entry.target_id is not None and entry.target_id not in vars(seen.world).values()
+
+def _check_entry(seen: Observed, audit: Audit, entry: AuditLogEntry) -> None:
+    known = vars(seen.world)
+    if audit.target == "new":
+        assert entry.target_id is not None and entry.target_id not in known.values()
     else:
-        assert entry.target_id == target
-    assert (entry.action_type, entry.user_id, entry.reason) == (
-        row.audit.action,
-        seen.world.backend.bot_user.id,
-        REASON,
-    )
-    assert {change["key"] for change in entry.changes} == set(row.audit.changes.split())
-    assert set(entry.options) == set(row.audit.options.split())
+        assert entry.target_id == (known[audit.target] if audit.target else None)
+    assert (entry.action_type, entry.reason) == (audit.action, REASON)
+    assert entry.user_id == (seen.world.backend.bot_user.id if audit.by_bot else None)
+    assert {change["key"] for change in entry.changes} == set(audit.changes.split())
+    assert set(entry.options) == set(audit.options.split())
 
     # discord.py reads the same entry from the live event and from guild.audit_logs().
-    assert [item.id for item in seen.entries] == [entry.id, entry.id]
-    for item in seen.entries:
-        assert (item.action.value, item.reason) == (row.audit.action, REASON)
-        assert item.user is not None and item.user.id == entry.user_id
+    items = [item for item in seen.entries if item.id == entry.id]
+    assert len(items) == 2
+    for item in items:
+        assert (item.action.value, item.reason, item.user_id) == (audit.action, REASON, entry.user_id)
+        assert (item.user is not None) == audit.by_bot
         assert len(item.before) == len(item.after)
         assert (len(item.after) > 0) == bool(entry.changes)
-        if row.audit.options:
+        # discord.py 2.7.1 does not know actions 16 and 33, so gives them no extra or target.
+        if audit.options and audit.action not in (16, 33):
             assert item.extra is not None
-        if row.audit.target is not None:
+        if audit.target is not None:
             assert item.target.id == entry.target_id
 
 

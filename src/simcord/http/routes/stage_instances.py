@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ...backend import errors, serializers
+from ...enums import AuditLogAction
 from .._inputs import boolean, int_choice, nullable, snowflake, text
 from ..router import RequestContext, route
 
@@ -37,6 +38,13 @@ def create_stage_instance(ctx: RequestContext) -> Any:
         privacy_level=body.get("privacy_level", 2),
         scheduled_event_id=event_id,
     )
+    ctx.audit(
+        instance.guild_id,
+        AuditLogAction.STAGE_INSTANCE_CREATE,
+        target_id=instance.id,
+        after=backend.audit_fields(instance),
+        options={"channel_id": str(channel.id)},
+    )
     return serializers.stage_instance_payload(instance)
 
 
@@ -58,11 +66,29 @@ def edit_stage_instance(ctx: RequestContext) -> Any:
         changes["topic"] = body["topic"]
     if "privacy_level" in body:
         changes["privacy_level"] = int(body["privacy_level"])
-    return serializers.stage_instance_payload(backend.edit_stage_instance(channel_id, changes))
+    before = backend.audit_fields(backend.get_stage_instance(channel_id))
+    instance = backend.edit_stage_instance(channel_id, changes)
+    ctx.audit(
+        instance.guild_id,
+        AuditLogAction.STAGE_INSTANCE_UPDATE,
+        target_id=instance.id,
+        before=before,
+        after=backend.audit_fields(instance),
+        options={"channel_id": str(channel_id)},
+    )
+    return serializers.stage_instance_payload(instance)
 
 
 @route("DELETE", "/stage-instances/{channel_id}")
 def delete_stage_instance(ctx: RequestContext) -> Any:
     channel_id = ctx.int_arg("channel_id")
     ctx.require_channel_permissions(channel_id, *_STAGE_MOD_PERMS)
+    instance = ctx.backend.get_stage_instance(channel_id)
     ctx.backend.delete_stage_instance(channel_id)
+    ctx.audit(
+        instance.guild_id,
+        AuditLogAction.STAGE_INSTANCE_DELETE,
+        target_id=instance.id,
+        before=ctx.backend.audit_fields(instance),
+        options={"channel_id": str(channel_id)},
+    )

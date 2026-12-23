@@ -117,13 +117,12 @@ def bulk_delete_messages(ctx: RequestContext) -> Any:
     if not 2 <= len(ids) <= 100:
         raise errors.invalid_form_body("messages: Must be between 2 and 100 in length")
     deleted = backend.bulk_delete_messages(channel.id, ids)
-    if channel.guild_id is not None and deleted:
-        backend.record_audit_log(
+    if deleted:
+        ctx.audit(
             channel.guild_id,
             AuditLogAction.MESSAGE_BULK_DELETE,
             target_id=channel.id,
             options={"count": str(len(deleted))},
-            reason=ctx.reason,
         )
 
 

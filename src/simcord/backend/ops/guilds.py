@@ -305,7 +305,8 @@ class GuildMixin(BackendBase):
             next_state = backend.prepare_voice_state(
                 guild_id, user_id, destination, mute=prepared.mute, deaf=prepared.deaf
             )
-        member.nick = prepared.nick
+        # discord.py clears a nickname by sending an empty one.
+        member.nick = prepared.nick or None
         member.role_ids = prepared.role_ids
         member.timed_out_until = prepared.timed_out_until
         member.mute = prepared.mute

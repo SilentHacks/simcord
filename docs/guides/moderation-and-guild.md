@@ -10,9 +10,10 @@ driven through real discord.py code paths and is permission-checked exactly as o
 
 ## Audit logs
 
-Privileged actions the bot performs over the API — bans, kicks, role/member/channel/role
-edits, scheduled-event CRUD — are recorded in the guild audit log and announced via
-`on_audit_log_entry_create`. (Omnipotent test setup through builders is *not* logged, just as
+Privileged actions the bot performs over the API — bans, kicks, and changes to roles, members,
+channels, overwrites, threads, invites, webhooks, emojis, stickers, stages, scheduled events and
+auto-moderation rules — are recorded in the guild audit log and announced via
+`on_audit_log_entry_create`. A request that changes nothing writes no entry. (Omnipotent test setup through builders is *not* logged, just as
 Discord only logs real API actions.) The reason a bot passes is captured too:
 
 ```python

@@ -82,21 +82,15 @@ def edit_guild(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, "manage_guild")
     changes = ctx.fields(_GUILD_EDITABLE)
-    old = {key: getattr(backend.get_guild(guild_id), key) for key in changes}
+    before = backend.audit_fields(backend.get_guild(guild_id))
     guild = backend.edit_guild(guild_id, changes)
-    audit_changes = [
-        {"key": key, "old_value": old[key], "new_value": getattr(guild, key)}
-        for key in changes
-        if old[key] != getattr(guild, key)
-    ]
-    if audit_changes:
-        backend.record_audit_log(
-            guild_id,
-            AuditLogAction.GUILD_UPDATE,
-            target_id=guild_id,
-            changes=audit_changes,
-            reason=ctx.reason,
-        )
+    ctx.audit(
+        guild_id,
+        AuditLogAction.GUILD_UPDATE,
+        target_id=guild_id,
+        before=before,
+        after=backend.audit_fields(guild),
+    )
     return dict(serializers.guild_payload(backend, guild))
 
 
@@ -148,12 +142,11 @@ def create_guild_channel(ctx: RequestContext) -> Any:
         overwrites=overwrites,
         **fields,
     )
-    backend.record_audit_log(
+    ctx.audit(
         guild_id,
         AuditLogAction.CHANNEL_CREATE,
         target_id=channel.id,
-        changes=[{"key": "name", "new_value": channel.name}],
-        reason=ctx.reason,
+        after=backend.audit_fields(channel),
     )
     return dict(serializers.channel_payload(backend, channel))
 
@@ -216,9 +209,9 @@ def edit_member(ctx: RequestContext) -> Any:
     # to the backend so the write and its GUILD_MEMBER_UPDATE stay atomic — a
     # partial edit that 403s halfway would desync the bot's cache.
     changes: dict[str, Any] = {}
-    log: list[tuple[int, dict[str, Any], dict[str, Any]]] = []  # (action_type, changes, options)
-    old_nick, old_timeout, old_roles = member.nick, member.timed_out_until, list(member.role_ids)
-    old_mute, old_deaf = member.mute, member.deaf
+    before, old_roles = backend.audit_fields(member), list(member.role_ids)
+    voice = guild.voice_states.get(user_id)
+    old_channel = voice.channel_id if voice is not None else None
     if "nick" in body:
         perm = "change_nickname" if user_id == bot_id else "manage_nicknames"
         ctx.require_guild_permissions(guild_id, perm)
@@ -256,50 +249,40 @@ def edit_member(ctx: RequestContext) -> Any:
     member = backend.edit_member(
         guild_id, user_id, changes, move_voice="channel_id" in body, channel_id=target_channel
     )
-    if "channel_id" in body:
+    if target_channel != old_channel and "channel_id" in body:
+        # Discord leaves the target of both actions null: one entry can cover many members.
         if target_channel is None:
-            log.append((AuditLogAction.MEMBER_DISCONNECT, {}, {}))
+            ctx.audit(guild_id, AuditLogAction.MEMBER_DISCONNECT, options={"count": "1"})
         else:
-            log.append((AuditLogAction.MEMBER_MOVE, {}, {"channel_id": str(target_channel), "count": "1"}))
-
-    member_changes: list[dict[str, Any]] = []
-    if "nick" in changes and old_nick != member.nick:
-        member_changes.append({"key": "nick", "old_value": old_nick, "new_value": member.nick})
-    if "timed_out_until" in changes and old_timeout != member.timed_out_until:
-        member_changes.append(
-            {
-                "key": "communication_disabled_until",
-                "old_value": old_timeout,
-                "new_value": member.timed_out_until,
-            }
-        )
-    if "mute" in changes and old_mute != member.mute:
-        member_changes.append({"key": "mute", "old_value": old_mute, "new_value": member.mute})
-    if "deaf" in changes and old_deaf != member.deaf:
-        member_changes.append({"key": "deaf", "old_value": old_deaf, "new_value": member.deaf})
-    if member_changes:
-        log.append((AuditLogAction.MEMBER_UPDATE, {"_changes": member_changes}, {}))
-    if "role_ids" in changes:
-        added = [r for r in member.role_ids if r not in old_roles]
-        removed = [r for r in old_roles if r not in member.role_ids]
-        options: dict[str, Any] = {}
-        if added:
-            options["$add"] = [{"id": str(r), "name": backend.get_role(guild_id, r).name} for r in added]
-        if removed:
-            options["$remove"] = [{"id": str(r), "name": backend.get_role(guild_id, r).name} for r in removed]
-        if options:
-            log.append((AuditLogAction.MEMBER_ROLE_UPDATE, {}, options))
-
-    for action_type, extra, options in log:
-        backend.record_audit_log(
-            guild_id,
-            action_type,
-            target_id=user_id,
-            changes=extra.get("_changes", []),
-            options=options,
-            reason=ctx.reason,
-        )
+            ctx.audit(
+                guild_id,
+                AuditLogAction.MEMBER_MOVE,
+                options={"channel_id": str(target_channel), "count": "1"},
+            )
+    ctx.audit(
+        guild_id,
+        AuditLogAction.MEMBER_UPDATE,
+        target_id=user_id,
+        before=before,
+        after=backend.audit_fields(member),
+    )
+    _audit_roles(ctx, guild_id, user_id, old_roles, member.role_ids)
     return dict(serializers.member_payload(backend, guild, member))
+
+
+def _audit_roles(ctx: RequestContext, guild_id: int, user_id: int, old: list[int], new: list[int]) -> None:
+    """Log gained and lost roles, which take the place of a member's changed fields."""
+    roles = ctx.backend.get_guild(guild_id).roles
+    changes = [
+        {"key": key, "new_value": [{"id": str(r), "name": roles[r].name} for r in changed]}
+        for key, changed in (
+            ("$add", [r for r in new if r not in old]),
+            ("$remove", [r for r in old if r not in new]),
+        )
+        if changed
+    ]
+    if changes:
+        ctx.audit(guild_id, AuditLogAction.MEMBER_ROLE_UPDATE, target_id=user_id, changes=changes)
 
 
 @route("PATCH", "/guilds/{guild_id}/members/@me")
@@ -314,7 +297,15 @@ def edit_my_member(ctx: RequestContext) -> Any:
     body = ctx.fields({"nick": nullable(text)})
     if "nick" in body:
         ctx.require_guild_permissions(guild_id, "change_nickname")
+        before = backend.audit_fields(backend.get_member(guild_id, bot_id))
         member = backend.edit_member(guild_id, bot_id, {"nick": body["nick"]})
+        ctx.audit(
+            guild_id,
+            AuditLogAction.MEMBER_UPDATE,
+            target_id=bot_id,
+            before=before,
+            after=backend.audit_fields(member),
+        )
     else:
         member = backend.get_member(guild_id, bot_id)
     return dict(serializers.member_payload(backend, guild, member))
@@ -326,18 +317,13 @@ def add_member_role(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
     user_id = ctx.int_arg("user_id")
     ctx.require_guild_permissions(guild_id, "manage_roles")
-    backend.get_member(guild_id, user_id)
+    member = backend.get_member(guild_id, user_id)
     role = backend.get_role(guild_id, ctx.int_arg("role_id"))
     backend.require_role_assignable(guild_id, backend.bot_user.id, role.id)
     ctx.fields()
+    old = list(member.role_ids)
     backend.add_member_role(guild_id, user_id, role.id)
-    backend.record_audit_log(
-        guild_id,
-        AuditLogAction.MEMBER_ROLE_UPDATE,
-        target_id=user_id,
-        options={"$add": [{"id": str(role.id), "name": role.name}]},
-        reason=ctx.reason,
-    )
+    _audit_roles(ctx, guild_id, user_id, old, member.role_ids)
 
 
 @route("DELETE", "/guilds/{guild_id}/members/{user_id}/roles/{role_id}")
@@ -347,17 +333,11 @@ def remove_member_role(ctx: RequestContext) -> Any:
     user_id = ctx.int_arg("user_id")
     role_id = ctx.int_arg("role_id")
     ctx.require_guild_permissions(guild_id, "manage_roles")
-    backend.get_member(guild_id, user_id)
+    member = backend.get_member(guild_id, user_id)
     backend.require_role_assignable(guild_id, backend.bot_user.id, role_id)
-    role = backend.get_role(guild_id, role_id)
+    old = list(member.role_ids)
     backend.remove_member_role(guild_id, user_id, role_id)
-    backend.record_audit_log(
-        guild_id,
-        AuditLogAction.MEMBER_ROLE_UPDATE,
-        target_id=user_id,
-        options={"$remove": [{"id": str(role.id), "name": role.name}]},
-        reason=ctx.reason,
-    )
+    _audit_roles(ctx, guild_id, user_id, old, member.role_ids)
 
 
 @route("DELETE", "/guilds/{guild_id}/members/{user_id}")
@@ -368,7 +348,7 @@ def kick(ctx: RequestContext) -> Any:
     ctx.require_guild_permissions(guild_id, "kick_members")
     backend.require_hierarchy(guild_id, backend.bot_user.id, user_id)
     backend.remove_member(guild_id, user_id)
-    backend.record_audit_log(guild_id, AuditLogAction.MEMBER_KICK, target_id=user_id, reason=ctx.reason)
+    ctx.audit(guild_id, AuditLogAction.MEMBER_KICK, target_id=user_id)
 
 
 @route("PUT", "/guilds/{guild_id}/bans/{user_id}")
@@ -381,7 +361,7 @@ def ban(ctx: RequestContext) -> Any:
     backend.get_user(user_id)
     ctx.fields(ignore={"delete_message_seconds": DELETE_MESSAGE_SECONDS})
     backend.apply_ban(guild_id, user_id, ctx.reason)
-    backend.record_audit_log(guild_id, AuditLogAction.MEMBER_BAN, target_id=user_id, reason=ctx.reason)
+    ctx.audit(guild_id, AuditLogAction.MEMBER_BAN, target_id=user_id)
 
 
 @route("DELETE", "/guilds/{guild_id}/bans/{user_id}")
@@ -391,7 +371,7 @@ def unban(ctx: RequestContext) -> Any:
     user_id = ctx.int_arg("user_id")
     ctx.require_guild_permissions(guild_id, "ban_members")
     backend.remove_ban(guild_id, user_id)
-    backend.record_audit_log(guild_id, AuditLogAction.MEMBER_UNBAN, target_id=user_id, reason=ctx.reason)
+    ctx.audit(guild_id, AuditLogAction.MEMBER_UNBAN, target_id=user_id)
 
 
 @route("POST", "/guilds/{guild_id}/bulk-ban")
@@ -422,7 +402,7 @@ def bulk_ban(ctx: RequestContext) -> Any:
             failed.append(user_id)
             continue
         backend.apply_ban(guild_id, user_id, ctx.reason)
-        backend.record_audit_log(guild_id, AuditLogAction.MEMBER_BAN, target_id=user_id, reason=ctx.reason)
+        ctx.audit(guild_id, AuditLogAction.MEMBER_BAN, target_id=user_id)
         banned.append(user_id)
     return {
         "banned_users": [str(u) for u in banned],
@@ -463,13 +443,12 @@ def prune_members(ctx: RequestContext) -> Any:
     targets = _prunable(backend, guild)
     for user_id in targets:
         backend.remove_member(guild_id, user_id)
-    backend.record_audit_log(
-        guild_id,
-        AuditLogAction.MEMBER_PRUNE,
-        target_id=guild_id,
-        options={"delete_member_days": str(body.get("days", 7)), "members_removed": str(len(targets))},
-        reason=ctx.reason,
-    )
+    if targets:
+        ctx.audit(
+            guild_id,
+            AuditLogAction.MEMBER_PRUNE,
+            options={"delete_member_days": str(body.get("days", 7)), "members_removed": str(len(targets))},
+        )
     # discord.py serialises compute_prune_count as the string "true"/"false".
     compute = body.get("compute_prune_count", True)
     return {"pruned": len(targets) if compute else None}
@@ -636,13 +615,7 @@ def create_role(ctx: RequestContext) -> Any:
         mentionable=bool(body.get("mentionable", False)),
         color=color if color is not None else 0,
     )
-    backend.record_audit_log(
-        guild_id,
-        AuditLogAction.ROLE_CREATE,
-        target_id=role.id,
-        changes=[{"key": "name", "new_value": role.name}],
-        reason=ctx.reason,
-    )
+    ctx.audit(guild_id, AuditLogAction.ROLE_CREATE, target_id=role.id, after=backend.audit_fields(role))
     return dict(serializers.role_payload(role))
 
 
@@ -671,17 +644,15 @@ def edit_role(ctx: RequestContext) -> Any:
             changes["color"] = color
     if body.get("permissions") is not None:
         changes["permissions"] = body["permissions"]
-    old = {key: getattr(backend.get_role(guild_id, role_id), key) for key in changes}
+    before = backend.audit_fields(backend.get_role(guild_id, role_id))
     role = backend.edit_role(guild_id, role_id, changes)
-    audit_changes = [
-        {"key": key, "old_value": old[key], "new_value": getattr(role, key)}
-        for key in changes
-        if old[key] != getattr(role, key)
-    ]
-    if audit_changes:
-        backend.record_audit_log(
-            guild_id, AuditLogAction.ROLE_UPDATE, target_id=role_id, changes=audit_changes, reason=ctx.reason
-        )
+    ctx.audit(
+        guild_id,
+        AuditLogAction.ROLE_UPDATE,
+        target_id=role_id,
+        before=before,
+        after=backend.audit_fields(role),
+    )
     return dict(serializers.role_payload(role))
 
 
@@ -694,14 +665,9 @@ def delete_role(ctx: RequestContext) -> Any:
     ctx.backend.require_role_assignable(guild_id, ctx.backend.bot_user.id, role_id)
     if role.managed or role_id == guild_id:
         raise errors.missing_permissions()
+    before = ctx.backend.audit_fields(role)
     ctx.backend.delete_role(guild_id, role_id)
-    ctx.backend.record_audit_log(
-        guild_id,
-        AuditLogAction.ROLE_DELETE,
-        target_id=role_id,
-        changes=[{"key": "name", "old_value": role.name}],
-        reason=ctx.reason,
-    )
+    ctx.audit(guild_id, AuditLogAction.ROLE_DELETE, target_id=role_id, before=before)
 
 
 @route("GET", "/guilds/{guild_id}/roles")
@@ -734,5 +700,8 @@ def move_role_positions(ctx: RequestContext) -> Any:
             continue
         backend.require_role_assignable(guild_id, bot_id, int(item["id"]))
         backend.require_position_assignable(guild_id, bot_id, int(item["position"]))
+    old_positions = {role.id: role.position for role in guild.roles.values()}
     guild = backend.reorder_roles(guild_id, positions)
+    if moved := sum(role.position != old_positions[role.id] for role in guild.roles.values()):
+        ctx.audit(guild_id, AuditLogAction.ROLE_POSITION_UPDATE, options={"count": str(moved)})
     return [dict(r) for r in serializers.roles_payload(guild)]

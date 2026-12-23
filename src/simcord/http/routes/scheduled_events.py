@@ -136,8 +136,11 @@ def create_scheduled_event(ctx: RequestContext) -> Any:
         scheduled_end_time=body.get("scheduled_end_time"),
         entity_metadata=body.get("entity_metadata"),
     )
-    backend.record_audit_log(
-        guild_id, AuditLogAction.SCHEDULED_EVENT_CREATE, target_id=event.id, reason=ctx.reason
+    ctx.audit(
+        guild_id,
+        AuditLogAction.SCHEDULED_EVENT_CREATE,
+        target_id=event.id,
+        after=backend.audit_fields(event),
     )
     return serializers.scheduled_event_payload(backend, event)
 
@@ -181,9 +184,14 @@ def edit_scheduled_event(ctx: RequestContext) -> Any:
     new_channel = changes.get("channel_id", existing.channel_id)
     if new_type != existing.entity_type or new_channel != existing.channel_id:
         _require_event_mutate_permissions(ctx, guild_id, new_type, new_channel, existing.creator_id)
+    before = backend.audit_fields(existing)
     event = backend.edit_scheduled_event(guild_id, event_id, changes)
-    backend.record_audit_log(
-        guild_id, AuditLogAction.SCHEDULED_EVENT_UPDATE, target_id=event_id, reason=ctx.reason
+    ctx.audit(
+        guild_id,
+        AuditLogAction.SCHEDULED_EVENT_UPDATE,
+        target_id=event_id,
+        before=before,
+        after=backend.audit_fields(event),
     )
     return serializers.scheduled_event_payload(backend, event)
 
@@ -201,8 +209,11 @@ def delete_scheduled_event(ctx: RequestContext) -> Any:
         ctx, guild_id, existing.entity_type, existing.channel_id, existing.creator_id
     )
     backend.delete_scheduled_event(guild_id, event_id)
-    backend.record_audit_log(
-        guild_id, AuditLogAction.SCHEDULED_EVENT_DELETE, target_id=event_id, reason=ctx.reason
+    ctx.audit(
+        guild_id,
+        AuditLogAction.SCHEDULED_EVENT_DELETE,
+        target_id=event_id,
+        before=backend.audit_fields(existing),
     )
 
 

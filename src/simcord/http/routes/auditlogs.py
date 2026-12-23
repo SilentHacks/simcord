@@ -31,4 +31,4 @@ def get_audit_logs(ctx: RequestContext) -> Any:
             params.get("limit", 50),
         )
     )
-    return serializers.audit_log_payload(backend, entries)
+    return serializers.audit_log_payload(backend, guild, entries)

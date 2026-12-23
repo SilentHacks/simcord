@@ -6,6 +6,7 @@ from functools import partial
 from typing import Any
 
 from ...backend import errors, serializers
+from ...enums import AuditLogAction
 from .._inputs import array_of, boolean, int_choice, integer, nullable, object_value, snowflake, text
 from ..router import RequestContext, route
 
@@ -86,6 +87,12 @@ def create_rule(ctx: RequestContext) -> Any:
     _vet_rule_nested(ctx, body)
     _require_action_permissions(ctx, guild_id, body["actions"], body["trigger_type"])
     rule = backend.create_auto_mod_rule(guild_id, backend.bot_user.id, body)
+    ctx.audit(
+        guild_id,
+        AuditLogAction.AUTO_MODERATION_RULE_CREATE,
+        target_id=rule.id,
+        after=backend.audit_fields(rule),
+    )
     return serializers.auto_mod_rule_payload(backend, rule)
 
 
@@ -124,7 +131,15 @@ def edit_rule(ctx: RequestContext) -> Any:
         changes["exempt_roles"] = body["exempt_roles"]
     if "exempt_channels" in body:
         changes["exempt_channels"] = body["exempt_channels"]
+    before = backend.audit_fields(existing)
     rule = backend.edit_auto_mod_rule(guild_id, existing.id, changes)
+    ctx.audit(
+        guild_id,
+        AuditLogAction.AUTO_MODERATION_RULE_UPDATE,
+        target_id=rule.id,
+        before=before,
+        after=backend.audit_fields(rule),
+    )
     return serializers.auto_mod_rule_payload(backend, rule)
 
 
@@ -132,4 +147,7 @@ def edit_rule(ctx: RequestContext) -> Any:
 def delete_rule(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, _AUTOMOD_PERM)
-    ctx.backend.delete_auto_mod_rule(guild_id, ctx.int_arg("rule_id"))
+    rule = ctx.backend.get_auto_mod_rule(guild_id, ctx.int_arg("rule_id"))
+    before = ctx.backend.audit_fields(rule)
+    ctx.backend.delete_auto_mod_rule(guild_id, rule.id)
+    ctx.audit(guild_id, AuditLogAction.AUTO_MODERATION_RULE_DELETE, target_id=rule.id, before=before)
