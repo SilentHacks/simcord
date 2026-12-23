@@ -181,7 +181,12 @@ class RequestContext:
         return [self.fields(schema, ignore=ignore, body=item, required=required) for item in self.json]
 
     def require_channel_permissions(
-        self, channel_id: int, *names: str, denied_code: int = 50013, any_of: bool = False
+        self,
+        channel_id: int,
+        *names: str,
+        denied_code: int = 50013,
+        any_of: bool = False,
+        require_view: bool = True,
     ) -> Channel:
         """Check the bot has ``names`` (or any one if ``any_of``) in a channel; return the channel.
 
@@ -197,6 +202,7 @@ class RequestContext:
             *names,
             denied_code=denied_code,
             any_of=any_of,
+            require_view=require_view,
         )
         return channel
 

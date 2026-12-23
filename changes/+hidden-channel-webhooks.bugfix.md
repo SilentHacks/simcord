@@ -1,0 +1,1 @@
+`WEBHOOKS_UPDATE` now reaches the bot for channels it cannot view, and `TextChannel.webhooks()` and `Client.fetch_webhook()` work there when the bot has Manage Webhooks. Without that permission they raise `Forbidden` (`50013`).

@@ -91,6 +91,9 @@ The bot's cache follows Discord's [channel-obfuscation contract](https://docs.di
 channels it cannot view have the name `___hidden___`, the obfuscated flag, neutral
 sensitive fields and a synthetic `@everyone` overwrite denying `view_channel`.
 Guild channel listings omit those channels; fetching one directly is denied.
+`WEBHOOKS_UPDATE` is still delivered for obfuscated channels, and webhook reads
+(`GET /channels/{id}/webhooks`, `GET /webhooks/{id}`) succeed when the bot holds
+`MANAGE_WEBHOOKS` without `VIEW_CHANNEL`.
 Role and overwrite changes update this projection, including threads under a
 hidden parent. Categories remain visible when a child is visible, and a connected
 voice channel remains visible to the bot.

@@ -427,13 +427,19 @@ class BackendBase:
         *names: str,
         denied_code: int = 50013,
         any_of: bool = False,
+        require_view: bool = True,
     ) -> None:
         """Authorize normally, recording bot checks without changing Discord errors."""
         if denied_code not in (50013, 50001, 160002):
             raise ValueError("denied_code must be 50013, 50001 or 160002")
         bot = user_id == self.bot_user.id
         required = list(names) if guild_id is not None else []
-        if guild_id is not None and channel_id is not None and "view_channel" not in required:
+        if (
+            require_view
+            and guild_id is not None
+            and channel_id is not None
+            and "view_channel" not in required
+        ):
             required.insert(0, "view_channel")
         record: dict[str, Any] = {
             "actor_id": user_id,
@@ -451,8 +457,10 @@ class BackendBase:
                 raise errors.missing_access()
             perms = self.compute_permissions(guild_id, user_id, channel_id) if guild_id is not None else 0
             record["effective"] = perms
-            if channel_id is not None and not channel_accessible(
-                self, channel_id, user_id, permissions_value=perms
+            if (
+                require_view
+                and channel_id is not None
+                and not channel_accessible(self, channel_id, user_id, permissions_value=perms)
             ):
                 record["reason"] = "missing_access"
                 if not perms & permissions.flag("view_channel"):

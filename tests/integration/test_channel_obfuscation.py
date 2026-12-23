@@ -315,3 +315,61 @@ async def test_guild_create_seeds_projected_voice_departure(env, alice):
     backend.edit_channel(voice.id, {}, overwrites=deny_view(env.guild.id))
     await env.settle()
     assert env.bot.get_guild(env.guild.id).get_member(alice.id).voice is None
+
+
+async def test_hidden_channel_webhooks_update_and_rest_reads(env):
+    hidden = env.guild.create_text_channel(
+        "private-hooks",
+        overwrites={env.guild.default_role: discord.PermissionOverwrite(view_channel=False)},
+    )
+    hook = env.guild.create_webhook(hidden, "Captain Hook")
+    await env.settle()
+    assert env.bot.get_channel(hidden.id).name == "___hidden___"
+
+    updates: list[int] = []
+
+    @env.bot.event
+    async def on_webhooks_update(channel):
+        updates.append(channel.id)
+
+    # Without MANAGE_WEBHOOKS, WEBHOOKS_UPDATE still arrives for the hidden channel
+    # while REST webhook reads return 403/50013 and GET /channels/{id} returns 403/50001.
+    backend = env.backend
+    sim_guild = backend.get_guild(env.guild.id)
+    saved_perms = {r.id: r.permissions for r in sim_guild.roles.values()}
+    for role in list(sim_guild.roles.values()):
+        perms = discord.Permissions(role.permissions)
+        if perms.manage_webhooks or perms.administrator:
+            perms.manage_webhooks = False
+            perms.administrator = False
+            backend.edit_role(sim_guild.id, role.id, {"permissions": perms.value})
+    await env.settle()
+
+    backend.edit_webhook(hook.id, {"name": "Captain Hook 2"})
+    await env.settle()
+    assert updates == [hidden.id]
+
+    cached_guild = env.bot.get_guild(env.guild.id)
+    cached_hidden = env.bot.get_channel(hidden.id)
+    with pytest.raises(discord.Forbidden) as ch_err:
+        await cached_guild.fetch_channel(hidden.id)
+    assert ch_err.value.code == 50001
+    with pytest.raises(discord.Forbidden) as ch_wh_err:
+        await cached_hidden.webhooks()
+    assert ch_wh_err.value.code == 50013
+    with pytest.raises(discord.Forbidden) as wh_err:
+        await env.bot.fetch_webhook(hook.id)
+    assert wh_err.value.code == 50013
+
+    # With guild MANAGE_WEBHOOKS (and still no VIEW_CHANNEL), REST webhook reads succeed
+    # while GET /channels/{id} still fails with 403/50001.
+    for role_id, value in saved_perms.items():
+        backend.edit_role(sim_guild.id, role_id, {"permissions": value})
+    await env.settle()
+
+    assert [w.id for w in await cached_guild.webhooks()] == [hook.id]
+    assert [w.id for w in await cached_hidden.webhooks()] == [hook.id]
+    assert (await env.bot.fetch_webhook(hook.id)).name == "Captain Hook 2"
+    with pytest.raises(discord.Forbidden) as ch_err2:
+        await cached_guild.fetch_channel(hidden.id)
+    assert ch_err2.value.code == 50001

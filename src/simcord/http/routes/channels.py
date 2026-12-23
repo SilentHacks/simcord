@@ -732,7 +732,7 @@ def create_webhook(ctx: RequestContext) -> Any:
 def get_channel_webhooks(ctx: RequestContext) -> Any:
     backend = ctx.backend
     channel_id = ctx.int_arg("channel_id")
-    ctx.require_channel_permissions(channel_id, "manage_webhooks")
+    ctx.require_channel_permissions(channel_id, "manage_webhooks", require_view=False)
     return [
         serializers.webhook_payload(backend, w)
         for w in backend.webhooks.values()
@@ -761,7 +761,7 @@ def _require_token(webhook: Webhook, token: str) -> None:
 def get_webhook(ctx: RequestContext) -> Any:
     backend = ctx.backend
     webhook = backend.get_webhook(ctx.int_arg("webhook_id"))
-    ctx.require_channel_permissions(webhook.channel_id, "manage_webhooks")
+    ctx.require_channel_permissions(webhook.channel_id, "manage_webhooks", require_view=False)
     return serializers.webhook_payload(backend, webhook)
 
 

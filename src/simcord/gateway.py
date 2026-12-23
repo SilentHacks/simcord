@@ -312,6 +312,8 @@ class FakeGateway:
                 sched = guild.scheduled_events.get(int(event_id_raw)) if guild is not None else None
                 if sched is not None and sched.channel_id is not None:
                     return self._visible(sched.channel_id)
+        if event == "WEBHOOKS_UPDATE":
+            return True
         channel_id = payload.get("channel_id")
         return channel_id is None or self._visible(int(channel_id))
 
