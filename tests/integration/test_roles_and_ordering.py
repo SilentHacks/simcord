@@ -1,4 +1,5 @@
 import discord
+import pytest
 
 
 async def test_fetch_role(env):
@@ -256,3 +257,102 @@ async def test_delete_role_cleans_overwrites_emojis_automod_and_command_permissi
             "permissions": [{"id": str(kept.id), "type": 1, "permission": True}],
         }
     ]
+
+
+async def test_delete_role_events_leave_the_cache_consistent_at_each_step(env, alice):
+    """Recorded order: member updates, channel updates, then the role itself."""
+    doomed = env.guild.create_role("Doomed")
+    env.backend.add_member_role(env.guild.id, alice.id, doomed.id)
+    channel = env.guild.create_text_channel(
+        "room", overwrites={doomed: discord.PermissionOverwrite(send_messages=False)}
+    )
+    command = env.backend.register_commands(env.guild.id, [{"name": "solo", "description": "Solo"}])[0]
+    env.guild.set_command_permissions(int(command["id"]), {doomed: True})
+    await env.settle()
+
+    guild = env.bot.get_guild(env.guild.id)
+    seen = []
+
+    def snapshot(event, _payload):
+        cached = guild.get_channel(channel.id)
+        seen.append(
+            (
+                event,
+                doomed.id in guild.get_member(alice.id)._roles,
+                any(target.id == doomed.id for target in cached.overwrites),
+                guild.get_role(doomed.id) is not None,
+            )
+        )
+
+    listeners = []
+
+    @env.bot.listen()
+    async def on_member_update(before, after):
+        listeners.append(("member", after.id, [r.id for r in after.roles]))
+
+    @env.bot.listen()
+    async def on_guild_channel_update(before, after):
+        listeners.append(("channel", after.id, before.overwrites == after.overwrites))
+
+    @env.bot.listen()
+    async def on_guild_role_delete(role):
+        listeners.append(("role", role.id, role.name))
+
+    # Subscribed after the gateway, so each snapshot follows discord.py's own parser.
+    env.backend.subscribers.append(snapshot)
+    await guild.get_role(doomed.id).delete()
+    env.backend.subscribers.remove(snapshot)
+    await env.settle()
+
+    # Pruning the command's overrides sends nothing: no recording shows an event (policy).
+    assert [row for row in seen if row[0] != "GUILD_AUDIT_LOG_ENTRY_CREATE"] == [
+        ("GUILD_MEMBER_UPDATE", False, True, True),
+        ("CHANNEL_UPDATE", False, False, True),
+        ("GUILD_ROLE_DELETE", False, False, False),
+    ]
+    assert listeners == [
+        ("member", alice.id, [env.guild.id]),
+        ("channel", channel.id, False),
+        ("role", doomed.id, "Doomed"),
+    ]
+
+
+async def test_delete_role_that_revealed_a_channel_hides_it_again(env):
+    keys = env.guild.create_role("Keys")
+    env.backend.add_member_role(env.guild.id, env.bot.user.id, keys.id)
+    channel = env.guild.create_text_channel(
+        "vault",
+        overwrites={
+            env.guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            keys: discord.PermissionOverwrite(view_channel=True),
+        },
+    )
+    env.backend.get_channel(channel.id).topic = "plans"
+    await env.settle()
+    assert env.bot.get_channel(channel.id).name == "vault"
+
+    await env.bot.get_guild(env.guild.id).get_role(keys.id).delete()
+    await env.settle()
+
+    cached = env.bot.get_channel(channel.id)
+    assert (cached.name, cached.topic) == ("___hidden___", None)
+    with pytest.raises(discord.Forbidden) as exc:
+        await env.bot.fetch_channel(channel.id)
+    assert exc.value.code == 50001
+
+
+async def test_delete_role_that_blocked_a_channel_reveals_it(env):
+    blocked = env.guild.create_role("Blocked")
+    env.backend.add_member_role(env.guild.id, env.bot.user.id, blocked.id)
+    channel = env.guild.create_text_channel(
+        "lounge", overwrites={blocked: discord.PermissionOverwrite(view_channel=False)}
+    )
+    await env.settle()
+    assert env.bot.get_channel(channel.id).name == "___hidden___"
+
+    await env.bot.get_guild(env.guild.id).get_role(blocked.id).delete()
+    await env.settle()
+
+    cached = env.bot.get_channel(channel.id)
+    assert cached.name == "lounge"
+    assert cached.overwrites == {}
