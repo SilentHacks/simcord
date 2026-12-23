@@ -1,4 +1,8 @@
 import discord
+import pytest
+from discord.ext import commands
+
+import simcord
 
 
 def _rule_kwargs(keywords):
@@ -215,7 +219,8 @@ async def test_all_matching_rules_emit_actions_in_filter_order(env, channel, ali
     second = await guild.create_automod_rule(**_rule_kwargs(["earlier"]))
     await alice.send(channel, "earlier then later")
     await env.settle()
-    assert channel.history() == []
+    # The message was blocked; the alert action logged it to this channel.
+    assert [item.type for item in channel.history()] == [discord.MessageType.auto_moderation_action]
     executions = [
         payload
         for kind, event, payload in env.backend.transcript
@@ -230,7 +235,6 @@ async def test_all_matching_rules_emit_actions_in_filter_order(env, channel, ali
 
 async def test_automod_rule_default_disabled_and_timeout_requires_moderate_members(env):
     """S55: rules default to enabled=False and TIMEOUT actions require MODERATE_MEMBERS."""
-    import pytest
     from discord.http import Route
 
     guild_id = env.guild.id
@@ -306,3 +310,80 @@ async def test_automod_rule_default_disabled_and_timeout_requires_moderate_membe
         },
     )
     assert timed["enabled"] is False and timed["actions"][0]["type"] == 3
+
+
+async def _alert_run(*, content_intent, block):
+    """Trip a rule that alerts, and return what the bot's listeners saw."""
+    intents = discord.Intents.default()
+    intents.message_content = content_intent
+    bot = commands.Bot(command_prefix="!", intents=intents)
+    seen = []
+
+    @bot.listen()
+    async def on_message(message):
+        seen.append(message)
+
+    @bot.listen()
+    async def on_automod_action(execution):
+        seen.append(execution)
+
+    async with simcord.run(bot) as env:
+        guild = env.create_guild()
+        room, alerts = guild.create_text_channel("room"), guild.create_text_channel("alerts")
+        alice = guild.add_member(env.create_user("alice"))
+        kwargs = _rule_kwargs(["spam"])
+        alert = discord.AutoModRuleAction(channel_id=alerts.id)
+        kwargs["actions"] = [discord.AutoModRuleAction(), alert] if block else [alert]
+        await bot.get_guild(guild.id).create_automod_rule(**kwargs)
+        await alice.send(room, "please buy spam")
+        await env.settle()
+        assert len(room.history()) == (0 if block else 1)
+        (stored,) = alerts.history()
+        assert (stored.type, stored.author.id) == (discord.MessageType.auto_moderation_action, alice.id)
+        return seen, stored, room.last_message
+
+
+async def test_alert_action_posts_to_the_alert_channel():
+    seen, stored, original = await _alert_run(content_intent=True, block=False)
+    alert, execution, message = seen
+    (embed,) = alert.embeds
+    assert (alert.id, alert.content, embed.description) == (stored.id, "", "please buy spam")
+    assert {field.name: field.value for field in embed.fields} == {
+        "rule_name": "No badwords",
+        "channel_id": str(message.channel.id),
+        "keyword": "spam",
+        "keyword_matched_content": "spam",
+    }
+    assert (execution.content, execution.matched_content) == ("please buy spam", "spam")
+    assert (execution.alert_system_message_id, execution.message_id) == (alert.id, original.id)
+
+
+async def test_a_blocked_message_has_no_message_id_and_only_alerts_name_an_alert():
+    seen, stored, _ = await _alert_run(content_intent=True, block=True)
+    blocked, alert, execution = seen
+    assert (blocked.action.type, blocked.alert_system_message_id, blocked.message_id) == (
+        discord.AutoModRuleActionType.block_message,
+        None,
+        None,
+    )
+    assert (alert.id, execution.alert_system_message_id, execution.message_id) == (stored.id, stored.id, None)
+
+
+async def test_alerts_hide_user_text_without_message_content():
+    seen, stored, _ = await _alert_run(content_intent=False, block=True)
+    _, alert, execution = seen
+    assert (alert.id, alert.embeds) == (stored.id, [])
+    assert not execution.content and execution.matched_content is None
+    assert execution.matched_keyword == "spam"
+
+
+async def test_alert_action_needs_an_existing_channel(env, channel):
+    guild = env.bot.get_guild(env.guild.id)
+    elsewhere = env.create_guild("Other").create_text_channel("alerts")
+    for channel_id in (999, elsewhere.id):
+        kwargs = _rule_kwargs(["spam"])
+        kwargs["actions"] = [discord.AutoModRuleAction(channel_id=channel_id)]
+        with pytest.raises(discord.HTTPException) as caught:
+            await guild.create_automod_rule(**kwargs)
+        assert caught.value.code == 50035
+    assert await guild.fetch_automod_rules() == []

@@ -72,7 +72,7 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Stage instances | ✅ | `StageChannel.create_instance`/`fetch_instance`, `StageInstance.edit`/`delete`, gateway events |
 | Invites | ✅ | Create/list/fetch/delete, gateway events; expire on virtual clock (`max_age`; joining through an invite is not simulated, so `max_uses` never runs out), and drop on channel/guild delete |
 | Emojis & stickers | ✅ | Guild expression CRUD, update events; application-owned emojis (`Client.create_application_emoji`, `fetch_application_emojis`) |
-| Auto-moderation | ✅ | Rule CRUD (`enabled=False` default; timeout requires `moderate_members`) + keyword & mention-spam execution on send (`message_content` gates execution text) |
+| Auto-moderation | ✅ | Rule CRUD (`enabled=False` default; timeout requires `moderate_members`) + keyword & mention-spam execution on send, with alert messages (`message_content` gates execution text and the alert's embed). Discord documents the alert's message type but not its content, so its author (the member) and its embed are SimCord policy |
 | Time control (`advance_time`) | ✅ | Shared UTC/monotonic clock, chronological resource deadlines and bot timers, SDK expiry/sleep/calendar loops in selected contexts; allocation does not advance time; one live Env per loop |
 | Rate limit simulation | ❌ | Deliberate: tests stay fast; use `inject_error` for 429 paths |
 | Sharding simulation | ✅ | `AutoShardedClient`/`AutoShardedBot`; full and partial shard sets, Discord guild routing, per-shard READY/chunking/presence/latency/controls; no multi-process IPC |

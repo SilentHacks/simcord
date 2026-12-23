@@ -197,13 +197,16 @@ def _system_projection(
         MessageType.THREAD_CREATED: "thread",
         MessageType.THREAD_STARTER_MESSAGE: "thread",
     }.get(message_kind, "system")
-    system_text = message.content or ""
+    # Neither of these carries text of its own.
+    placeholders = {
+        MessageType.THREAD_STARTER_MESSAGE: "Thread starter message.",
+        MessageType.AUTO_MODERATION_ACTION: "automod took action.",
+    }
+    system_text = message.content or placeholders.get(message_kind, "")
     if message_kind == MessageType.CHANNEL_NAME_CHANGE:
         system_text = f"changed this channel's name: {system_text}."
     elif message_kind == MessageType.THREAD_CREATED:
         system_text = f"started a thread: {system_text}."
-    elif message_kind == MessageType.THREAD_STARTER_MESSAGE:
-        system_text = "Thread starter message."
     system: dict[str, Any] = {
         "kind": type_info["name"],
         "icon": icon,

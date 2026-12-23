@@ -103,7 +103,9 @@ Keywords follow Discord's wildcard rules: a bare `badword` matches only as a who
 while `*badword*` matches it as a substring anywhere (and `badword*` / `*badword` match as
 a prefix / suffix). Mention-spam rules (`AutoModRuleTriggerType.mention_spam` with a
 `mention_limit`) block a message whose user/role mention count exceeds the limit. Exempt
-roles and channels are honored; rules in a guild without auto-mod have zero effect.
+roles and channels are honored; rules in a guild without auto-mod have zero effect. A
+send-alert action posts the member's text to the alert channel as a `Message` of type
+`auto_moderation_action`; the bot sees its embed only with the `message_content` intent.
 
 ## Bulk message deletion
 

@@ -70,6 +70,11 @@ def _require_action_permissions(
     actions: list[dict[str, Any]],
     trigger_type: int,
 ) -> None:
+    for action in actions:
+        if action["type"] == 2:
+            alert = ctx.backend.channels.get(int((action.get("metadata") or {}).get("channel_id") or 0))
+            if alert is None or alert.guild_id != guild_id:
+                raise errors.invalid_form_body("An alert action needs an existing channel in this server")
     if any(action["type"] == 3 for action in actions):
         if trigger_type not in (1, 5):
             raise errors.invalid_form_body(

@@ -249,10 +249,7 @@ class MessageMixin(BackendBase):
     def commit_message(self, message: Message, *, broadcast: bool = True) -> Message:
         """Apply auto-mod, then install a prepared message and publish it."""
         channel = self.get_channel(message.channel_id)
-        mention_content = f"{message.content}\n{component_mentions(message.components)}"
-        if message.system_metadata is None and self._auto_mod_blocks(
-            channel, message.author_id, mention_content
-        ):
+        if message.system_metadata is None and self._auto_mod_blocks(channel, message):
             return Message(
                 id=message.id,
                 channel_id=message.channel_id,
@@ -717,33 +714,35 @@ class MessageMixin(BackendBase):
         del guild.auto_mod_rules[rule_id]
         self.emit("AUTO_MODERATION_RULE_DELETE", serializers.auto_mod_rule_payload(self, rule))
 
-    def _auto_mod_blocks(self, channel: Channel, author_id: int, content: str) -> bool:
-        """Evaluate enabled keyword rules; emit executions; return whether to block.
+    def _auto_mod_blocks(self, channel: Channel, message: Message) -> bool:
+        """Evaluate enabled rules, carry out their actions; return whether to block.
 
         Only non-bot messages in guild channels are evaluated, and only when the
         guild actually has rules — so guilds without auto-mod see no behaviour
         change.
         """
-        if channel.guild_id is None or author_id == self.bot_user.id or not content:
+        author_id = message.author_id
+        if channel.guild_id is None or author_id == self.bot_user.id:
             return False
         guild = self.guilds.get(channel.guild_id)
         if guild is None or not guild.auto_mod_rules:
             return False
         member = guild.members.get(author_id)
         role_ids = set(member.role_ids) if member else set()
-        blocked = False
+        content = f"{message.content}\n{component_mentions(message.components)}"
+        matches: list[tuple[AutoModRule, str]] = []
         for rule in guild.auto_mod_rules.values():
             if not rule.enabled:
                 continue
             if channel.id in rule.exempt_channels or role_ids & set(rule.exempt_roles):
                 continue
             matched = self._auto_mod_match(rule, content)
-            if matched is None:
-                continue
+            if matched is not None:
+                matches.append((rule, matched))
+        blocked = any(action["type"] == 1 for rule, _ in matches for action in rule.actions)
+        for rule, matched in matches:
             for action in rule.actions:
-                self._emit_auto_mod_execution(rule, channel, author_id, content, matched, action)
-                if int(action.get("type", 0)) == 1:  # BLOCK_MESSAGE
-                    blocked = True
+                self._execute_auto_mod_action(rule, channel, message, matched, action, blocked=blocked)
         return blocked
 
     def _auto_mod_match(self, rule: AutoModRule, content: str) -> str | None:
@@ -811,26 +810,66 @@ class MessageMixin(BackendBase):
                 return keyword
         return None
 
-    def _emit_auto_mod_execution(
+    def _execute_auto_mod_action(
         self,
         rule: AutoModRule,
         channel: Channel,
-        user_id: int,
-        content: str,
+        message: Message,
         keyword: str,
         action: dict[str, Any],
+        *,
+        blocked: bool,
     ) -> None:
-        self.emit(
-            "AUTO_MODERATION_ACTION_EXECUTION",
-            {
-                "guild_id": str(channel.guild_id),
-                "action": action,
-                "rule_id": str(rule.id),
-                "rule_trigger_type": rule.trigger_type,
-                "user_id": str(user_id),
-                "channel_id": str(channel.id),
-                "content": content,
-                "matched_keyword": keyword or None,
-                "matched_content": keyword or None,
-            },
+        payload = {
+            "guild_id": str(channel.guild_id),
+            "action": action,
+            "rule_id": str(rule.id),
+            "rule_trigger_type": rule.trigger_type,
+            "user_id": str(message.author_id),
+            "channel_id": str(channel.id),
+            "content": message.content,
+            "matched_keyword": keyword or None,
+            "matched_content": keyword or None,
+        }
+        if not blocked:
+            payload["message_id"] = str(message.id)
+        if action["type"] == 2:  # SEND_ALERT_MESSAGE
+            alert = self._post_auto_mod_alert(rule, channel, message, keyword, action)
+            if alert is not None:
+                payload["alert_system_message_id"] = str(alert.id)
+        self.emit("AUTO_MODERATION_ACTION_EXECUTION", payload)
+
+    def _post_auto_mod_alert(
+        self, rule: AutoModRule, channel: Channel, message: Message, keyword: str, action: dict[str, Any]
+    ) -> Message | None:
+        """Log the user's content to the action's channel.
+
+        Discord documents the message type but not the message, so its author and
+        embed are SimCord policy.
+        """
+        target = self.channels.get(int((action.get("metadata") or {}).get("channel_id") or 0))
+        if target is None or target.guild_id != channel.guild_id:
+            return None
+        fields = {
+            "rule_name": rule.name,
+            "channel_id": str(channel.id),
+            "keyword": keyword,
+            "keyword_matched_content": keyword,
+        }
+        return self.create_message(
+            target.id,
+            message.author_id,
+            embeds=[
+                {
+                    "type": "auto_moderation_message",
+                    "description": message.content,
+                    "fields": [
+                        {"name": name, "value": value, "inline": False}
+                        for name, value in fields.items()
+                        if value
+                    ],
+                }
+            ],
+            message_type=MessageType.AUTO_MODERATION_ACTION,
+            system_metadata=SystemMessageMetadata(),
         )
