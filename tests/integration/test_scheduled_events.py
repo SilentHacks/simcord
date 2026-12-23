@@ -65,6 +65,31 @@ async def test_subscribe_and_status_change(env, channel, alice):
     assert event.id not in env.backend.get_guild(env.guild.id).scheduled_events
 
 
+async def test_repeated_subscription_changes_nothing(env, alice):
+    bob = env.guild.add_member(env.create_user("bob"))
+    event = env.guild.create_scheduled_event(
+        "Standup", start_time=START.isoformat(), channel=env.guild.create_voice_channel("Hall")
+    )
+    seen = []
+
+    async def on_add(_event, user):
+        seen.append(("add", user.id))
+
+    async def on_remove(_event, user):
+        seen.append(("remove", user.id))
+
+    env.bot.add_listener(on_add, "on_scheduled_event_user_add")
+    env.bot.add_listener(on_remove, "on_scheduled_event_user_remove")
+    await alice.unsubscribe_event(event)  # never subscribed
+    await alice.subscribe_event(event)
+    await alice.subscribe_event(event)
+    await bob.subscribe_event(event)
+    await alice.unsubscribe_event(event)
+    await alice.unsubscribe_event(event)
+    await env.settle()
+    assert seen == [("add", alice.id), ("add", bob.id), ("remove", alice.id)]
+
+
 async def test_voice_channel_event(env, channel):
     voice = env.guild.create_voice_channel("Stage Hall")
     await env.settle()

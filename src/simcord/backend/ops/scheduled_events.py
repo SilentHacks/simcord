@@ -136,6 +136,8 @@ class ScheduledEventMixin(BackendBase):
         self, guild_id: int, event_id: int, user_id: int, subscribed: bool
     ) -> None:
         event = self.get_scheduled_event(guild_id, event_id)
+        if (user_id in event.user_ids) == subscribed:
+            return
         if subscribed:
             event.user_ids.add(user_id)
         else:
