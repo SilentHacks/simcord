@@ -724,7 +724,12 @@ def create_webhook(ctx: RequestContext) -> Any:
     channel = ctx.require_channel_permissions(ctx.int_arg("channel_id"), "manage_webhooks")
     # avatar (CDN image) is accepted and discarded.
     body = ctx.fields({"name": text}, required=("name",), ignore={"avatar": nullable(text)})
-    webhook = backend.create_webhook(channel.id, body["name"], backend.bot_user.id)
+    webhook = backend.create_webhook(
+        channel.id,
+        body["name"],
+        backend.bot_user.id,
+        application_id=backend.application_id,
+    )
     return serializers.webhook_payload(backend, webhook)
 
 

@@ -11,7 +11,14 @@ from .base import BackendBase
 
 
 class WebhookMixin(BackendBase):
-    def create_webhook(self, channel_id: int, name: str, creator_id: int) -> Webhook:
+    def create_webhook(
+        self,
+        channel_id: int,
+        name: str,
+        creator_id: int,
+        *,
+        application_id: int | None = None,
+    ) -> Webhook:
         channel = self.get_channel(channel_id)
         webhook_id = self.snowflake()
         # A webhook authors its own messages: on real Discord the message's
@@ -27,6 +34,7 @@ class WebhookMixin(BackendBase):
             name=name,
             creator_id=creator_id,
             webhook_user_id=webhook_id,
+            application_id=application_id,
         )
         self.webhooks[webhook.id] = webhook
         self.webhook_tokens[webhook.token] = webhook.id

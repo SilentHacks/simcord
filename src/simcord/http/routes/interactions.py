@@ -10,7 +10,7 @@ import math
 from typing import Any
 
 from ...backend import errors
-from ...backend.models import EPHEMERAL_FLAG, Interaction
+from ...backend.models import EPHEMERAL_FLAG, Interaction, Webhook
 from ...components import ComponentValidationError, validate_modal, walk_components
 from ...enums import CallbackType
 from .._helpers import bot_message, edit_bot_message, message_response, vet_modal
@@ -143,15 +143,29 @@ def interaction_callback(ctx: RequestContext) -> Any:
     return response
 
 
-def _incoming_webhook_body(ctx: RequestContext) -> tuple[dict[str, Any], bool]:
+def _is_interactive_component(component: dict[str, Any]) -> bool:
+    ctype = component.get("type")
+    if ctype == 2:
+        # Link (5) and Premium SKU (6) buttons are non-interactive.
+        return component.get("style") not in {5, 6}
+    return ctype in {3, 5, 6, 7, 8}
+
+
+def _incoming_webhook_body(ctx: RequestContext, webhook: Webhook) -> tuple[dict[str, Any], bool]:
     body = {} if ctx.json is None else dict(object_value(ctx.json, "body"))
+    # Application-owned webhooks support V1/V2 Link and interactive components
+    # regardless of whether with_components is passed.
+    if webhook.application_id is not None:
+        return body, True
     with_components = ctx.query.get("with_components", False)
     if not with_components:
         body.pop("components", None)
     elif body.get("components") is not None:
         components = array_of(object_value)(body["components"], "components")
-        if any(component.get("type") in {2, 3, 5, 6, 7, 8} for component in walk_components(components)):
-            raise errors.invalid_form_body("non-application webhooks cannot send interactive components")
+        if any(_is_interactive_component(component) for component in walk_components(components)):
+            raise errors.invalid_form_body(
+                "Webhooks that are not owned by an application cannot use interactive message components"
+            )
     return body, with_components
 
 
@@ -175,7 +189,7 @@ def execute_webhook(ctx: RequestContext) -> Any:
         record.followup_ids.append(message.id)
         return message_response(ctx, message, exempt_root=True)
     webhook = _incoming_webhook(ctx)
-    body, _ = _incoming_webhook_body(ctx)
+    body, _ = _incoming_webhook_body(ctx, webhook)
     message = bot_message(
         ctx,
         webhook.channel_id,
@@ -203,7 +217,7 @@ def _interaction_message(ctx: RequestContext) -> Any:
     return ctx.backend.get_message(record.channel_id, message_id)
 
 
-def _incoming_webhook(ctx: RequestContext) -> Any:
+def _incoming_webhook(ctx: RequestContext) -> Webhook:
     backend = ctx.backend
     webhook_id = backend.webhook_tokens.get(ctx.args["token"])
     if webhook_id is None or webhook_id != ctx.int_arg("webhook_id"):
@@ -211,10 +225,10 @@ def _incoming_webhook(ctx: RequestContext) -> Any:
     return backend.webhooks[webhook_id]
 
 
-def _incoming_message(ctx: RequestContext) -> Any:
-    webhook = _incoming_webhook(ctx)
-    message = ctx.backend.get_message(webhook.channel_id, ctx.int_arg("message_id"))
-    if message.webhook_id != webhook.id:
+def _incoming_message(ctx: RequestContext, webhook: Webhook | None = None) -> Any:
+    resolved = _incoming_webhook(ctx) if webhook is None else webhook
+    message = ctx.backend.get_message(resolved.channel_id, ctx.int_arg("message_id"))
+    if message.webhook_id != resolved.id:
         raise errors.unknown_message()
     return message
 
@@ -261,8 +275,9 @@ def edit_followup(ctx: RequestContext) -> Any:
         message = _interaction_message(ctx)
         message = edit_bot_message(ctx, message)
         return message_response(ctx, message, exempt_root=True)
-    message = _incoming_message(ctx)
-    body, with_components = _incoming_webhook_body(ctx)
+    webhook = _incoming_webhook(ctx)
+    message = _incoming_message(ctx, webhook)
+    body, with_components = _incoming_webhook_body(ctx, webhook)
     message = edit_bot_message(ctx, message, body=body)
     response = message_response(ctx, message, exempt_root=True)
     if not with_components:

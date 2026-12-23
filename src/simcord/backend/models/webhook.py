@@ -12,3 +12,4 @@ class Webhook:
     name: str
     creator_id: int
     webhook_user_id: int  # the synthetic user webhook messages are authored as
+    application_id: int | None = None

@@ -520,7 +520,7 @@ def webhook_payload(backend: BackendBase, webhook: Webhook, *, include_token: bo
         "guild_id": str(webhook.guild_id) if webhook.guild_id else None,
         "name": webhook.name,
         "avatar": None,
-        "application_id": None,
+        "application_id": str(webhook.application_id) if webhook.application_id is not None else None,
         "user": user_payload(backend.users[webhook.creator_id]),
     }
     if include_token:
