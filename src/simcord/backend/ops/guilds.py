@@ -405,20 +405,21 @@ class GuildMixin(BackendBase):
         self.get_role(guild_id, role_id)
         if role_id == guild_id:  # the @everyone role shares the guild id and can't be deleted
             raise errors.invalid_form_body("Cannot delete the @everyone role")
+        # Commit every reference first so each event, in Discord's recorded order
+        # (members, channels, role), describes the finished deletion.
         del guild.roles[role_id]
-        for member in guild.members.values():
-            if role_id in member.role_ids:
-                member.role_ids.remove(role_id)
+        members = [member for member in guild.members.values() if role_id in member.role_ids]
+        for member in members:
+            member.role_ids.remove(role_id)
+        channels = []
         for channel_id in guild.channel_ids:
-            channel = self.channels.get(channel_id)
-            if channel is not None and any(
-                o.type == OverwriteType.ROLE and o.target_id == role_id for o in channel.overwrites
-            ):
-                channel.overwrites = [
-                    o
-                    for o in channel.overwrites
-                    if not (o.type == OverwriteType.ROLE and o.target_id == role_id)
-                ]
+            channel = self.channels[channel_id]
+            kept = [
+                o for o in channel.overwrites if not (o.type == OverwriteType.ROLE and o.target_id == role_id)
+            ]
+            if len(kept) != len(channel.overwrites):
+                channel.overwrites = kept
+                channels.append(channel)
         for emoji in guild.emojis.values():
             if role_id in emoji.role_ids:
                 emoji.role_ids.remove(role_id)
@@ -427,15 +428,16 @@ class GuildMixin(BackendBase):
                 rule.exempt_roles.remove(role_id)
         for key in [k for k in self.command_permissions if k[0] == guild_id]:
             entries = self.command_permissions[key]
-            if not entries:
-                continue
             filtered = [
                 entry for entry in entries if not (int(entry["type"]) == 1 and int(entry["id"]) == role_id)
             ]
-            if len(filtered) != len(entries):
-                if filtered:
-                    self.command_permissions[key] = filtered
-                else:
-                    del self.command_permissions[key]
+            if filtered:
+                self.command_permissions[key] = filtered
+            else:
+                del self.command_permissions[key]
         self.project_permissions(guild_id)
+        for member in members:
+            self.announce_member_update(guild_id, member.user_id)
+        for channel in channels:
+            cast("Backend", self).announce_channel_update(channel.id)
         self.emit("GUILD_ROLE_DELETE", {"guild_id": str(guild_id), "role_id": str(role_id)})
