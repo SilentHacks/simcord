@@ -563,7 +563,6 @@ class MessageMixin(BackendBase):
     ) -> _PreparedMessageEdit:
         """Validate and own incoming edits without changing canonical state."""
         message = self.get_message(channel_id, message_id)
-
         channel = self.get_channel(channel_id)
         content = fields["content"] if "content" in fields else message.content
         embeds = fields["embeds"] if "embeds" in fields else message.embeds

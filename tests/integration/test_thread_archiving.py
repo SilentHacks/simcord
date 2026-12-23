@@ -266,6 +266,14 @@ async def test_members_still_send_and_forward_unless_the_thread_is_locked(env, r
             assert await _is_archived(env, thread) is locked
 
 
+async def test_a_service_notice_does_not_reopen_an_archived_thread(env, room, alice):
+    thread = await room.create_thread(name="old", type=PUBLIC)
+    await thread.edit(archived=True)
+    await thread.add_user(discord.Object(alice.id))
+    assert (await anext(thread.history())).type is discord.MessageType.recipient_add
+    assert await _is_archived(env, thread)
+
+
 async def test_deleting_an_archived_thread_reaches_the_bot(env, room):
     seen = []
 

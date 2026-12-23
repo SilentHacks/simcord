@@ -52,7 +52,6 @@ def send_message(ctx: RequestContext) -> Any:
     channel_id = ctx.int_arg("channel_id")
     _send_permissions(ctx, channel_id)
     prepared = prepare_bot_message(ctx, channel_id, ordinary_send=True)
-
     return message_response(ctx, commit_bot_message(ctx, channel_id, prepared))
 
 
