@@ -20,12 +20,18 @@ async def test_stage_instance_lifecycle(env):
 
     await instance.delete()
     await env.settle()
-    try:
-        await cached.fetch_instance()
-    except discord.HTTPException:
-        pass
-    else:
-        raise AssertionError("stage instance should be gone after delete")
+    http = env.bot.http
+    for attempt in (
+        cached.fetch_instance,
+        lambda: http.edit_stage_instance(stage.id, topic="Again"),
+        lambda: http.delete_stage_instance(stage.id),
+    ):
+        with pytest.raises(discord.NotFound) as caught:
+            await attempt()
+        assert caught.value.code == 10067
+    with pytest.raises(discord.NotFound) as caught:
+        await http.get_stage_instance(123)
+    assert caught.value.code == 10003
 
 
 async def test_duplicate_stage_instance_rejected(env):

@@ -247,3 +247,58 @@ async def test_scheduled_event_create_list_fetch_edit_delete_permissions(env):
         channel=guild.get_channel(stage.id),
     )
     await st_ev.delete()
+
+
+_SCHEDULED, _ACTIVE, _COMPLETED, _CANCELED = discord.EventStatus
+
+
+@pytest.mark.parametrize("new", list(discord.EventStatus))
+@pytest.mark.parametrize("old", list(discord.EventStatus))
+async def test_event_status_moves_only_forward(env, old, new):
+    guild = env.bot.get_guild(env.guild.id)
+    event = await guild.create_scheduled_event(
+        name="Standup",
+        start_time=START,
+        end_time=END,
+        entity_type=discord.EntityType.external,
+        location="HQ",
+    )
+    if old is not _SCHEDULED:
+        await env.bot.http.edit_scheduled_event(
+            guild.id, event.id, status=(old if old is not _COMPLETED else _ACTIVE).value
+        )
+    if old is _COMPLETED:
+        await env.bot.http.edit_scheduled_event(guild.id, event.id, status=old.value)
+    model = env.backend.get_scheduled_event(guild.id, event.id)
+    seen, entries = len(env.backend.transcript), len(env.guild.audit_log())
+
+    change = env.bot.http.edit_scheduled_event(guild.id, event.id, name="Changed", status=new.value)
+    allowed = {(_SCHEDULED, _ACTIVE), (_ACTIVE, _COMPLETED), (_SCHEDULED, _CANCELED)}
+    allowed |= {(_SCHEDULED, _SCHEDULED), (_ACTIVE, _ACTIVE)}  # saying the same again
+    if (old, new) in allowed:
+        await change
+        assert (model.name, model.status) == ("Changed", new.value)
+        return
+    with pytest.raises(discord.HTTPException) as caught:
+        await change
+    final = old in (_COMPLETED, _CANCELED)
+    assert (caught.value.status, caught.value.code) == (400, 180000 if final else 50035)
+    assert (model.name, model.status) == ("Standup", old.value)
+    assert [name for kind, name, _ in env.backend.transcript[seen:] if kind == "GATEWAY"] == []
+    assert len(env.guild.audit_log()) == entries
+
+
+async def test_a_finished_event_can_still_be_deleted_but_not_renamed(env):
+    guild = env.bot.get_guild(env.guild.id)
+    hall = env.guild.create_voice_channel("Hall")
+    event = env.guild.create_scheduled_event(
+        "Standup", start_time=env.backend.iso_after(60), end_time=env.backend.iso_after(120), channel=hall
+    )
+    await env.advance_time(120)
+    fetched = await guild.fetch_scheduled_event(event.id)
+    assert fetched.status is _COMPLETED
+    with pytest.raises(discord.HTTPException) as caught:
+        await fetched.edit(name="Changed")
+    assert caught.value.code == 180000
+    await fetched.delete()
+    assert event.id not in env.backend.get_guild(guild.id).scheduled_events

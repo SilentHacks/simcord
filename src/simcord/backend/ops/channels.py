@@ -615,7 +615,7 @@ class ChannelMixin(BackendBase):
     def get_stage_instance(self, channel_id: int) -> StageInstance:
         instance = self.stage_instances.get(channel_id)
         if instance is None:
-            raise errors.unknown_channel()
+            raise errors.BackendError(404, 10067, "Unknown Stage Instance")
         return instance
 
     def edit_stage_instance(self, channel_id: int, changes: Mapping[str, Any]) -> StageInstance:

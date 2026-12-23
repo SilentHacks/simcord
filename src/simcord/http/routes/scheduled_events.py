@@ -24,6 +24,8 @@ _EVENT_CREATE_FIELDS = {
     "privacy_level": int_choice(2),
 }
 _EVENT_EDIT_FIELDS = {**_EVENT_CREATE_FIELDS, "status": int_choice(1, 2, 3, 4)}
+#: The statuses each status may change to; a completed or cancelled event is final.
+_NEXT_STATUS = {1: (2, 4), 2: (3,)}
 _ENTITY_METADATA_SCHEMA = {"location": nullable(text)}
 
 
@@ -167,6 +169,10 @@ def edit_scheduled_event(ctx: RequestContext) -> Any:
         ctx, guild_id, existing.entity_type, existing.channel_id, existing.creator_id
     )
     body = ctx.fields(_EVENT_EDIT_FIELDS)
+    if existing.status not in _NEXT_STATUS:
+        raise errors.BackendError(400, 180000, "Cannot update a finished event")
+    if body.get("status", existing.status) not in (existing.status, *_NEXT_STATUS[existing.status]):
+        raise errors.invalid_form_body("status: This event cannot change to that status")
     field_map = {
         "name": "name",
         "description": "description",
