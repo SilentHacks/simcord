@@ -1074,6 +1074,7 @@ REVIEWED_STORES = {
     "_invite_order",
     "_message_ids",
     "_message_order",
+    "_nonces",
     "_poll_deadlines",
     "_reserved_ids",
     "_sequences",

@@ -80,6 +80,8 @@ class BackendBase:
         self._entitlement_order: dict[int, int] = {}
         self._invite_order: dict[str, int] = {}
         self._order_serial = 0
+        #: (author, nonce) -> the latest message sent with it, oldest first.
+        self._nonces: dict[tuple[int, str], Message] = {}
         self.webhooks: dict[int, Webhook] = {}
         self.webhook_tokens: dict[str, int] = {}
         self.dm_channels: dict[int, int] = {}  # user id -> channel id
@@ -155,6 +157,10 @@ class BackendBase:
         milliseconds = self._timestamp_ms(at)
         milliseconds -= (milliseconds - shard_id) % shard_count
         return self._allocate_at(milliseconds)
+
+    def snowflake_age(self, value: int) -> datetime.timedelta:
+        """How long ago an ID was made, from the creation time it holds."""
+        return (self._timestamp_ms(None) - (value >> 22)) * _MILLISECOND
 
     def now_iso(self) -> str:
         return self.clock.now().isoformat()

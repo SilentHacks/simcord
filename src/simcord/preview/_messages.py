@@ -148,7 +148,7 @@ def _poll_expired(preview: Preview, poll: Any) -> bool:
 def _message_allowed_actions(preview: Preview, page: _Page, channel: Any, message: Message) -> list[str]:
     actions: list[str] = []
     if page.layout == "channel":
-        if _can_send_message(preview, page, channel):
+        if message.system_metadata is None and _can_send_message(preview, page, channel):
             actions.append("reply")
         if message.author_id == page.viewer.id:
             actions.extend(("edit_message", "delete_message"))

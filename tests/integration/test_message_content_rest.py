@@ -107,7 +107,7 @@ async def test_history_windows_and_pin_envelopes_project_every_message():
                     assert payload["pinned"] is True
                 else:
                     assert payload["author"]["id"] == str(env.backend.bot_user.id)
-                    _hidden(payload["referenced_message"])
+                    assert payload["message_reference"] and "referenced_message" not in payload
                 assert payload["guild_id"] == str(env.guild.id)
         pins = await _request(env, "GET", f"/channels/{channel.id}/messages/pins")
         assert pins["has_more"] is False
@@ -137,7 +137,7 @@ async def test_ordinary_send_and_edits_project_references_without_mutating_world
         assert edited["content"] == "edited"
         _hidden(edited["referenced_message"])
         assert serializers.message_payload(env.backend, target)["content"] == "private"
-        await alice.edit(next(message for message in channel.history() if message.id == target.id), "changed")
+        env.backend.edit_message(channel.id, target.id, {"content": "changed"})
         _hidden(await _request(env, "GET", f"{path}/{target.id}"))
 
 
@@ -285,7 +285,7 @@ async def test_poll_expiry_and_forum_starter_project_nested_sources():
         target = _rich(env, channel, alice.id)
         reference = {"channel_id": str(channel.id), "message_id": str(target.id)}
         poll_message = _rich(env, channel, env.backend.bot_user.id, "bot poll")
-        poll_message.reference = reference
+        poll_message.reference, poll_message.type = reference, 19
         expired = await _request(env, "POST", f"/channels/{channel.id}/polls/{poll_message.id}/expire")
         assert expired["content"] == "bot poll"
         assert expired["poll"]["results"]["is_finalized"] is True

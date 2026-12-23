@@ -15,7 +15,7 @@ import discord
 
 from . import interactions as _interactions
 from ._dpy_internals import message_belongs_to_states, resource_belongs_to_states
-from .backend import serializers
+from .backend import errors, serializers
 from .backend.access import can_access_channel, can_access_message, reaction_permissions
 from .backend.command_access import command_access
 from .backend.errors import BackendError, SetupError
@@ -150,6 +150,8 @@ class MemberActor:
         stored = self._message(message)
         if stored.author_id != self.id:
             raise SetupError("Users can only edit their own messages")
+        if stored.poll is not None:
+            raise errors.cannot_edit_poll()
         self._env.backend.edit_message(stored.channel_id, stored.id, {"content": content})
         self._env._mark_mutation()
         await self._env._settle_internal(dispatch="MEMBER.edit")

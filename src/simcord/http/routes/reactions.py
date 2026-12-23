@@ -6,13 +6,14 @@ from typing import Any
 from urllib.parse import unquote
 
 from ...backend import serializers
+from ...backend.ops.reactions import require_emoji
 from .._access import require_text_access
 from .._paging import page
 from ..router import RequestContext, route
 
 
 def _emoji(ctx: RequestContext) -> str:
-    return unquote(ctx.args["emoji"])
+    return require_emoji(unquote(ctx.args["emoji"]))
 
 
 def _access(ctx: RequestContext, *, mutate: bool = True) -> None:

@@ -727,7 +727,7 @@ async def test_service_message_references_follow_guild_not_channel_scope(env, ch
         channel, MessageType.PINS_ADD, author=alice, referenced_message=source
     )
     assert message.reference.channel_id == source_channel.id
-    assert message.reference.resolved.id == source.id
+    assert message.reference.message_id == source.id
 
     other = env.create_guild("Other guild")
     private = other.create_text_channel("private-reference")

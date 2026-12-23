@@ -13,6 +13,7 @@ from ..backend import errors, serializers
 from ..backend.cdn import sticker_url
 from ..backend.models import (
     AllowedMentions,
+    Channel,
     Interaction,
     Message,
     MessageSticker,
@@ -24,7 +25,7 @@ from ..components import (
     check_attachment_references,
     resolve_attachment_references,
 )
-from ..enums import AppCommandType, MessageType
+from ..enums import AppCommandType, ChannelType, MessageType
 from ._access import require_text_access
 from ._inputs import (
     array_of,
@@ -376,10 +377,10 @@ _MESSAGE_SCHEMA = {
     "sticker_ids": array_of(_STICKER_ID),
     "tts": strict_bool,
     "allowed_mentions": nullable(object_value),
-}
-_MESSAGE_IGNORED = {
     "nonce": nullable(nonce_value),
     "enforce_nonce": boolean,
+}
+_MESSAGE_IGNORED = {
     "attachments": nullable(_attachments_list),
 }
 _EDIT_MESSAGE_SCHEMA = {
@@ -516,6 +517,23 @@ def _message_stickers(
     return items
 
 
+def _repeated_message(
+    ctx: RequestContext, body: Mapping[str, Any], channel: Channel, author_id: int, *, same_channel: bool
+) -> Message | None:
+    """The message an earlier send already created, if this one repeats its enforced nonce."""
+    nonce, enforced = body.get("nonce"), body.get("enforce_nonce", False)
+    if nonce is None or not enforced:
+        return None
+    sent = ctx.backend.message_with_nonce(author_id, nonce)
+    if sent is None or (same_channel and sent.channel_id != channel.id):
+        return None
+    if channel.type == ChannelType.FORUM:
+        # Only an earlier post can answer a request for a post.
+        post = ctx.backend.get_channel(sent.channel_id)
+        return sent if post.parent_id == channel.id and post.id == sent.id else None
+    return sent
+
+
 def bot_message(
     ctx: RequestContext,
     channel_id: int,
@@ -554,7 +572,11 @@ def prepare_bot_message(
     pending: bool = False,
     ordinary_send: bool = False,
 ) -> tuple[Message, list[bytes]]:
-    """Validate all fields and read all uploads without changing backend state."""
+    """Validate all fields and read all uploads without changing backend state.
+
+    A send that repeats an enforced nonce gets the message already sent, which
+    ``commit_bot_message`` hands back untouched.
+    """
     backend = ctx.backend
     channel = backend.get_channel(channel_id)
     degradation_kinds: list[str] = []
@@ -576,6 +598,10 @@ def prepare_bot_message(
         reject=reject,
         body=body,
     )
+    sender_id = author_id if author_id is not None else backend.bot_user.id
+    sent = _repeated_message(ctx, body, channel, sender_id, same_channel=interaction is not None)
+    if sent is not None:
+        return sent, []
     if ordinary_send and isinstance(body.get("content"), str) and len(body["content"]) > 2000:
         raise errors.invalid_form_body(
             errors={
@@ -662,9 +688,7 @@ def prepare_bot_message(
     if reference is not None and reference["type"] == 1:
         if ordinary_send:
             require_text_access(ctx, int(reference["channel_id"]))
-        source = backend._forward_source(
-            channel_id, author_id if author_id is not None else backend.bot_user.id, reference
-        )
+        source = backend._forward_source(channel_id, sender_id, reference)
         if not ctx.message_content_access and not intents._content_exempt(
             serializers.message_payload(backend, source), backend.bot_user.id, backend
         ):
@@ -690,7 +714,7 @@ def prepare_bot_message(
         components = []
     vet_components(ctx, components)
     fields = {
-        "author_id": author_id if author_id is not None else backend.bot_user.id,
+        "author_id": sender_id,
         "content": body.get("content"),
         "embeds": embeds,
         "components": components,
@@ -712,8 +736,17 @@ def prepare_bot_message(
         if ordinary_send and exc.code == 50035 and "Cannot send an empty message" in exc.message:
             raise errors.BackendError(400, 50006, "Cannot send an empty message") from exc
         raise
+    message.nonce = body.get("nonce")
     if interaction is not None:
         message.application_id = backend.application_id
+        if message_type == MessageType.CONTEXT_MENU_COMMAND and not webhook_execute:
+            # The original response to a message command points at that message.
+            if interaction.command_type == AppCommandType.MESSAGE and interaction.target_id is not None:
+                message.reference = {
+                    "type": 0,
+                    "channel_id": str(channel_id),
+                    "message_id": str(interaction.target_id),
+                }
     try:
         check_attachment_references(message.components, uploads)
     except (ComponentValidationError, TypeError, ValueError) as exc:
@@ -745,6 +778,8 @@ def commit_bot_message(
     broadcast: bool | None = None,
 ) -> Message:
     message, upload_data = prepared
+    if ctx.backend.is_sent(message):
+        return message
     if message.channel_id != channel_id or len(ctx.files) != len(upload_data):
         raise errors.invalid_form_body("Prepared message does not match destination or uploads")
     staged = [
@@ -788,6 +823,8 @@ def edit_bot_message(
     followup: bool = False,
 ) -> Message:
     """Prepare all ingress and uploads, then commit an existing message edit."""
+    if message.poll is not None:
+        raise errors.cannot_edit_poll()
     fields = ctx.fields(
         _EDIT_MESSAGE_SCHEMA,
         ignore={"tts": boolean, **(_IDENTITY_SCHEMA if followup else {})},
@@ -886,10 +923,8 @@ def edit_bot_message(
     return ctx.backend.commit_message_edit(prepared)
 
 
-def message_response(
-    ctx: RequestContext, message: Message, *, for_user: int | None = None, exempt_root: bool = False
-) -> dict[str, Any]:
-    payload = detach(dict(serializers.message_payload(ctx.backend, message, for_user=for_user)))
+def message_response(ctx: RequestContext, message: Message, *, exempt_root: bool = False) -> dict[str, Any]:
+    payload = detach(dict(serializers.message_payload(ctx.backend, message)))
     if not ctx.message_content_access:
         intents.censor_message(payload, ctx.backend.bot_user.id, backend=ctx.backend, exempt_root=exempt_root)
     return payload

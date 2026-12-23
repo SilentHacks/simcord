@@ -83,6 +83,7 @@ class Message:
     pinned: bool = False
     pinned_at: str | None = None
     tts: bool = False
+    nonce: str | int | None = None
     embeds: list[dict[str, Any]] = field(default_factory=list)
     components: list[dict[str, Any]] = field(default_factory=list)
     attachments: list[dict[str, Any]] = field(default_factory=list)

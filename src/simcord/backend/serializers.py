@@ -343,12 +343,16 @@ def emoji_payload(emoji: str) -> dict[str, Any]:
     return {"id": None, "name": emoji}
 
 
-def message_payload(
-    backend: BackendBase,
-    message: Message,
-    *,
-    for_user: int | None = None,
-) -> message_types.Message:
+#: Discord documents ``referenced_message`` for these types only.
+_REFERENCING_TYPES = (
+    MessageType.REPLY,
+    MessageType.THREAD_STARTER_MESSAGE,
+    MessageType.CONTEXT_MENU_COMMAND,
+)
+
+
+def message_payload(backend: BackendBase, message: Message) -> message_types.Message:
+    """A message as the bot sees it: every payload, in a response or an event, goes to the bot."""
     channel = backend.channels[message.channel_id]
     author: dict[str, Any] = dict(user_payload(backend.users[message.author_id]))
     if message.author_name is not None:
@@ -378,12 +382,12 @@ def message_payload(
         ],
         "type": message.type,
         "flags": message.flags,
-        "nonce": None,
+        "nonce": message.nonce,
         "reactions": [
             {
                 "emoji": emoji_payload(r.emoji),
                 "count": len(r.user_ids),
-                "me": for_user in r.user_ids if for_user is not None else False,
+                "me": backend.bot_user.id in r.user_ids,
                 "count_details": {"normal": len(r.user_ids), "burst": 0},
                 "me_burst": False,
                 "burst_colors": [],
@@ -420,11 +424,16 @@ def message_payload(
         payload["message_reference"] = {
             key: value for key, value in reference.items() if key != "fail_if_not_exists"
         }
-        if reference.get("type", 0) == 0 and "message_id" in reference:
+        if channel.guild_id is not None and reference.get("type", 0) == 0:
+            payload["message_reference"].setdefault("guild_id", str(channel.guild_id))
+        if message.type in _REFERENCING_TYPES and "message_id" in reference:
             referenced = backend.messages.get(int(reference.get("channel_id", message.channel_id)), {}).get(
                 int(reference["message_id"])
             )
-            if referenced is not None and not referenced.is_ephemeral:
+            # Null says the original is gone; leaving the field out says Discord did not look.
+            if referenced is None:
+                payload["referenced_message"] = None
+            elif not referenced.is_ephemeral:
                 payload["referenced_message"] = message_payload(backend, referenced)
     thread = backend.channels.get(message.id) if message.flags & HAS_THREAD_FLAG else None
     if thread is not None:
@@ -436,7 +445,7 @@ def message_payload(
     if message.application_id is not None:
         payload["application_id"] = str(message.application_id)
     if message.poll is not None:
-        payload["poll"] = poll_payload(message.poll, for_user=for_user)
+        payload["poll"] = poll_payload(message.poll, for_user=backend.bot_user.id)
     return cast("message_types.Message", payload)
 
 
@@ -475,12 +484,12 @@ def _poll_media(text: str | None, emoji: str | None) -> dict[str, Any]:
     return media
 
 
-def poll_payload(poll: Poll, *, for_user: int | None = None) -> dict[str, Any]:
+def poll_payload(poll: Poll, *, for_user: int) -> dict[str, Any]:
     counts = [
         {
             "id": answer.answer_id,
             "count": len(poll.votes.get(answer.answer_id, set())),
-            "me_voted": for_user is not None and for_user in poll.votes.get(answer.answer_id, set()),
+            "me_voted": for_user in poll.votes.get(answer.answer_id, set()),
         }
         for answer in poll.answers
     ]

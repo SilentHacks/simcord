@@ -87,6 +87,13 @@ Archived-thread `limit` caps at 100 and defaults to 50 (Discord documents neithe
 Threads archived, or messages pinned, at one virtual moment are stamped a microsecond
 apart, so a list that pages by time skips none of them. `fetch_members` on a thread is paged
 only with `with_member=true`, as Discord documents before API v11, and by policy in user ID order.
+Discord compares an enforced nonce with "the past few minutes"; SimCord uses five. A repeat gets
+the first message back whatever else it holds, unless that message was deleted. An interaction
+response repeats only within its channel, and a forum post repeats only a post in that forum.
+A flags-only edit of someone else's message without Manage Messages fails with `50013`, and
+replying to a system message with `50035`. Text that is not an emoji fails as a reaction with
+`404` / `10014`: Discord documents the code, discord.py the status. Whether a custom emoji exists is
+not checked.
 Scheduled-event subscriber paging (`GET /guilds/{guild_id}/scheduled-events/{event_id}/users`)
 follows Discord's documented ascending-by-user-ID order; discord.py's own paging
 expects the opposite order and repeats rows above 100.
@@ -207,26 +214,18 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | `POST /applications/{application_id}/emojis` | `image` | Emoji images are not stored. |
 | `POST /channels/{channel_id}/invites` | `unique` | SimCord always issues a new invite code. |
 | `POST /channels/{channel_id}/messages` | `attachments` | New attachments use the uploaded files. |
-| `POST /channels/{channel_id}/messages` | `enforce_nonce` | Pending S29. |
-| `POST /channels/{channel_id}/messages` | `nonce` | Pending S29. |
 | `POST /channels/{channel_id}/threads` | `attachments` | Forum starter attachments use the uploaded files. |
-| `POST /channels/{channel_id}/threads` | `enforce_nonce` | Pending S29. |
 | `POST /channels/{channel_id}/threads` | `invitable` | Pending S38. |
-| `POST /channels/{channel_id}/threads` | `nonce` | Pending S29. |
 | `POST /channels/{channel_id}/webhooks` | `avatar` | Webhook profile images are not stored. |
 | `POST /guilds` | `icon` | Guild images are not stored. |
 | `POST /guilds/{guild_id}/bulk-ban` | `delete_message_seconds` | Pending S11. |
 | `POST /guilds/{guild_id}/emojis` | `image` | Emoji images are not stored. |
 | `POST /guilds/{guild_id}/scheduled-events` | `image` | Event cover images are not stored. |
 | `POST /interactions/{interaction_id}/{token}/callback` | `attachments` | New attachments use the uploaded files. |
-| `POST /interactions/{interaction_id}/{token}/callback` | `enforce_nonce` | Pending S29. |
-| `POST /interactions/{interaction_id}/{token}/callback` | `nonce` | Pending S29. |
 | `POST /interactions/{interaction_id}/{token}/callback` | `tts` | Interaction message edits do not change text-to-speech. |
 | `POST /stage-instances` | `send_start_notification` | Stage start notifications are not simulated. |
 | `POST /webhooks/{webhook_id}/{token}` | `attachments` | New attachments use the uploaded files. |
 | `POST /webhooks/{webhook_id}/{token}` | `avatar_url` | Interaction followups use the application's identity. |
-| `POST /webhooks/{webhook_id}/{token}` | `enforce_nonce` | Pending S29. |
-| `POST /webhooks/{webhook_id}/{token}` | `nonce` | Pending S29. |
 | `POST /webhooks/{webhook_id}/{token}` | `tts` | Completing a deferred response does not change text-to-speech. |
 | `POST /webhooks/{webhook_id}/{token}` | `username` | Interaction followups use the application's identity. |
 | `PUT /guilds/{guild_id}/bans/{user_id}` | `delete_message_seconds` | Pending S11. |

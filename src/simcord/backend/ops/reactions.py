@@ -2,11 +2,31 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .. import errors, serializers
 from ..models import Message, Reaction
 from .base import BackendBase
+
+_PICTOGRAPH = (
+    "[\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194-\u21aa\u231a-\u23ff\u24c2\u25aa-\u25fe\u2600-\u27bf"
+    "\u2934\u2935\u2b05-\u2b55\u3030\u303d\u3297\u3299\U0001f000-\U0001f1e5\U0001f200-\U0001faff]"
+    "[\ufe0f\U0001f3fb-\U0001f3ff]?[\U000e0020-\U000e007f]*"
+)
+#: The shape of an emoji: a custom ``name:id``, a keycap, a flag, or pictographs that
+#: may be joined. Whether Discord knows a well-formed one is not checked.
+_EMOJI = re.compile(
+    rf"(?:a:)?\w{{1,32}}:\d+|[0-9#*]\ufe0f?\u20e3|[\U0001f1e6-\U0001f1ff]{{2}}"
+    rf"|{_PICTOGRAPH}(?:\u200d{_PICTOGRAPH})*"
+)
+
+
+def require_emoji(emoji: str) -> str:
+    """Refuse text that is not an emoji, as Discord does (10014)."""
+    if not _EMOJI.fullmatch(emoji):
+        raise errors.unknown_emoji()
+    return emoji
 
 
 class ReactionMixin(BackendBase):
@@ -14,6 +34,7 @@ class ReactionMixin(BackendBase):
         if not isinstance(reacted, bool):
             raise errors.invalid_form_body("reaction membership must be a boolean")
         message = self.get_message(channel_id, message_id)
+        require_emoji(emoji)
         reaction = message.reaction_for(emoji)
         currently_reacted = reaction is not None and user_id in reaction.user_ids
         if currently_reacted == reacted:

@@ -336,9 +336,13 @@ async def test_service_messages_have_native_recipients_references_and_names(env,
         assert alice.name in message.system_content
     for kind in (MessageType.PINS_ADD, MessageType.THREAD_STARTER_MESSAGE):
         message = env.guild.create_system_message(channel, kind, author=alice, referenced_message=source)
-        assert message.reference.resolved.id == source.id
+        assert message.reference.message_id == source.id
+        # Discord includes the original itself only for replies, thread starters and context menus.
         if kind == MessageType.THREAD_STARTER_MESSAGE:
+            assert message.reference.resolved.id == source.id
             assert message.system_content == "source"
+        else:
+            assert message.reference.resolved is None
 
 
 async def test_generated_service_messages_preserve_native_names(env, channel):
@@ -443,14 +447,14 @@ async def test_ephemeral_messages_stay_hidden_across_replies_bulk_delete_and_rea
         await ch.get_partial_message(ephemeral_id).reply("public")
     assert exc_info.value.status == 400
 
-    # Reply with fail_if_not_exists=False succeeds but never resolves the ephemeral content.
+    # Reply with fail_if_not_exists=False sends an ordinary message instead.
     fallback = await ch.send(
         "public fallback",
         reference=discord.MessageReference(
             message_id=ephemeral_id, channel_id=ch.id, fail_if_not_exists=False
         ),
     )
-    assert fallback.reference is not None and fallback.reference.resolved is None
+    assert fallback.reference is None and fallback.type is discord.MessageType.default
     assert not any(
         m.reference and getattr(m.reference.resolved, "content", None) == "secret"
         for m in channel.history(viewer=bob)

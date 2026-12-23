@@ -107,6 +107,8 @@ def int_choice(*choices: int) -> Validator:
 def nonce_value(value: Any, name: str) -> str | int:
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         raise errors.invalid_form_body(f"{name} must be a string or integer")
+    if len(str(value)) > 25:
+        raise errors.invalid_form_body(f"{name} must be 25 or fewer characters")
     return value
 
 
@@ -245,10 +247,7 @@ PENDING_INPUTS = {
     ("GET", _WEBHOOK_MESSAGE, "query"): {"thread_id": "S05"},
     ("PATCH", _WEBHOOK_MESSAGE, "query"): {"thread_id": "S05"},
     ("DELETE", _WEBHOOK_MESSAGE, "query"): {"thread_id": "S05"},
-    ("POST", _CHANNEL + "/messages", "body"): {"nonce": "S29", "enforce_nonce": "S29"},
-    ("POST", _CHANNEL + "/threads", "body"): {"invitable": "S38", "nonce": "S29", "enforce_nonce": "S29"},
-    ("POST", _CALLBACK, "body"): {"nonce": "S29", "enforce_nonce": "S29"},
-    ("POST", _WEBHOOK, "body"): {"nonce": "S29", "enforce_nonce": "S29"},
+    ("POST", _CHANNEL + "/threads", "body"): {"invitable": "S38"},
     ("POST", _GUILD + "/bulk-ban", "body"): {"delete_message_seconds": "S11"},
 }
 

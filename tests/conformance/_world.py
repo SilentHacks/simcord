@@ -262,6 +262,7 @@ def state(backend: Backend) -> dict:
                 backend.subscriptions,
                 vars(backend.cdn),
                 backend._reserved_ids,
+                backend._nonces,
             ],
             "events": [entry for entry in backend.transcript if entry[0] == "GATEWAY"],
         }

@@ -2,20 +2,28 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from ...backend import errors, serializers
 from ...backend.models import Message
 from ...enums import AuditLogAction, ChannelType
 from .._access import require_text_access
-from .._helpers import commit_bot_message, edit_bot_message, message_response, prepare_bot_message
+from .._helpers import (
+    commit_bot_message,
+    edit_bot_message,
+    message_response,
+    prepare_bot_message,
+)
 from .._inputs import array_of, snowflake
 from .._paging import moment, page
 from ..router import RequestContext, route
 
+_BULK_DELETE_AGE = timedelta(days=14)
+
 
 def _read_response(ctx: RequestContext, message: Any) -> Any:
-    payload = message_response(ctx, message, for_user=ctx.backend.bot_user.id)
+    payload = message_response(ctx, message)
     if (
         ctx.backend.users[message.author_id].bot
         and message.interaction_metadata is None
@@ -44,7 +52,8 @@ def send_message(ctx: RequestContext) -> Any:
     channel_id = ctx.int_arg("channel_id")
     _send_permissions(ctx, channel_id)
     prepared = prepare_bot_message(ctx, channel_id, ordinary_send=True)
-    ctx.backend.unarchive_thread_for_send(channel_id, ctx.backend.bot_user.id)
+    if not ctx.backend.is_sent(prepared[0]):
+        ctx.backend.unarchive_thread_for_send(channel_id, ctx.backend.bot_user.id)
     return message_response(ctx, commit_bot_message(ctx, channel_id, prepared))
 
 
@@ -100,12 +109,19 @@ def edit_message(ctx: RequestContext) -> Any:
     require_text_access(ctx, channel_id)
     backend.require_thread_mutable(channel_id, backend.bot_user.id)
     message = ctx.require_message(channel_id, ctx.int_arg("message_id"))
-    # Real Discord only lets you edit your own messages (50005); the bot editing
-    # someone else's message is exactly the kind of bug this framework surfaces.
-    if message.author_id != backend.bot_user.id:
+    if message.author_id == backend.bot_user.id:
+        return message_response(ctx, edit_bot_message(ctx, message))
+    # On someone else's message a moderator may only show or hide the embeds. The
+    # bot editing anything more is exactly the kind of bug this framework surfaces.
+    # discord.py adds ``tts``, which no edit uses.
+    if (
+        ctx.body().keys() - {"tts"} != {"flags"}
+        or ctx.files
+        or backend.get_channel(channel_id).guild_id is None
+    ):
         raise errors.cannot_edit_other_user()
-    message = edit_bot_message(ctx, message)
-    return message_response(ctx, message)
+    ctx.require_channel_permissions(channel_id, "manage_messages")
+    return message_response(ctx, edit_bot_message(ctx, message))
 
 
 @route("POST", "/channels/{channel_id}/messages/bulk-delete")
@@ -114,12 +130,19 @@ def bulk_delete_messages(ctx: RequestContext) -> Any:
     require_text_access(ctx, ctx.int_arg("channel_id"))
     backend.require_thread_mutable(ctx.int_arg("channel_id"), backend.bot_user.id)
     channel = ctx.require_channel_permissions(ctx.int_arg("channel_id"), "manage_messages")
+    if channel.guild_id is None:
+        raise errors.BackendError(400, 50003, "Cannot execute action on a DM channel")
     ids = ctx.fields({"messages": array_of(snowflake)}, required=("messages",))["messages"]
     # Discord's bulk-delete endpoint only accepts 2-100 messages; discord.py
     # uses single delete below that, so a route hit outside this range is a
     # malformed call.
     if not 2 <= len(ids) <= 100:
         raise errors.invalid_form_body("messages: Must be between 2 and 100 in length")
+    if len(set(ids)) != len(ids):
+        raise errors.invalid_form_body("messages: Must not contain duplicates")
+    # An ID holds its creation time, so this also covers messages that do not exist.
+    if backend.snowflake_age(min(ids)) > _BULK_DELETE_AGE:
+        raise errors.BackendError(400, 50034, "A message provided was too old to bulk delete")
     deleted = backend.bulk_delete_messages(channel.id, ids)
     if deleted:
         ctx.audit(

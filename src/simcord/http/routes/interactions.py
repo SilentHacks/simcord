@@ -186,7 +186,8 @@ def execute_webhook(ctx: RequestContext) -> Any:
             message = edit_bot_message(ctx, message, followup=True)
             return message_response(ctx, message, exempt_root=True)
         message = bot_message(ctx, record.channel_id, interaction=record, webhook_execute=True)
-        record.followup_ids.append(message.id)
+        if message.id not in record.followup_ids:
+            record.followup_ids.append(message.id)
         return message_response(ctx, message, exempt_root=True)
     webhook = _incoming_webhook(ctx)
     body, _ = _incoming_webhook_body(ctx, webhook)
@@ -198,7 +199,9 @@ def execute_webhook(ctx: RequestContext) -> Any:
         body=body,
         webhook_execute=True,
     )
-    return message_response(ctx, message, exempt_root=True) if ctx.query.get("wait", False) else None
+    # Discord waits for an upload whether or not the caller asked to.
+    wait = ctx.query.get("wait", False) or bool(ctx.files)
+    return message_response(ctx, message, exempt_root=True) if wait else None
 
 
 def _record(ctx: RequestContext) -> Interaction:

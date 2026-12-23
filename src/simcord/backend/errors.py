@@ -108,6 +108,10 @@ def cannot_edit_other_user() -> BackendError:
     return BackendError(403, 50005, "Cannot edit a message authored by another user")
 
 
+def cannot_edit_poll() -> BackendError:
+    return BackendError(400, 520003, "Cannot edit a poll message")
+
+
 def invalid_form_body(detail: str | None = None, *, errors: dict[str, Any] | None = None) -> BackendError:
     message = "Invalid Form Body" if detail is None else f"Invalid Form Body: {detail}"
     return BackendError(400, 50035, message, errors=errors)

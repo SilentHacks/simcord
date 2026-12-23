@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import re
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
@@ -31,6 +32,16 @@ from ..models import (
     SystemMessageMetadata,
 )
 from .base import BackendBase
+
+#: Discord compares an enforced nonce with "the past few minutes"; five is SimCord policy.
+NONCE_WINDOW = datetime.timedelta(minutes=5)
+#: Messages people and bots write. The rest are system messages, which cannot be replied to.
+_WRITTEN_TYPES = (
+    MessageType.DEFAULT,
+    MessageType.REPLY,
+    MessageType.CHAT_INPUT_COMMAND,
+    MessageType.CONTEXT_MENU_COMMAND,
+)
 
 _USER_MENTION = re.compile(r"<@!?(\d+)>")
 _ROLE_MENTION = re.compile(r"<@&(\d+)>")
@@ -191,20 +202,22 @@ class MessageMixin(BackendBase):
             ) from exc
         reply_author_id = None
         reply_author_interaction = False
-        if reference and not is_forward:
-            try:
-                target = self.get_message(
-                    int(reference.get("channel_id", channel.id)), int(reference["message_id"])
-                )
-            except (KeyError, TypeError, ValueError, errors.BackendError):
-                pass
+        if reference is not None and not is_forward:
+            target = self.messages[channel.id].get(int(reference["message_id"]))
+            if target is None or target.is_ephemeral:
+                if reference["fail_if_not_exists"]:
+                    raise errors.invalid_form_body(
+                        "message_reference: Unknown message"
+                        if target is None
+                        else "Cannot reply to an ephemeral message"
+                    )
+                # Discord sends an ordinary message instead of a reply.
+                reference = None
+            elif target.type not in _WRITTEN_TYPES:
+                raise errors.invalid_form_body("message_reference: Cannot reply to a system message")
             else:
-                if target.is_ephemeral:
-                    if reference.get("fail_if_not_exists", True):
-                        raise errors.invalid_form_body("Cannot reply to an ephemeral message")
-                else:
-                    reply_author_id = target.author_id
-                    reply_author_interaction = target.interaction_metadata is not None
+                reply_author_id = target.author_id
+                reply_author_interaction = target.interaction_metadata is not None
         mention_content = f"{content_value}\n{component_mentions(normalized_components)}"
         mention_users, mention_roles, ping_users, ping_roles, mention_everyone = self._mention_state(
             channel, author_id, mention_content, mention_policy, reply_author_id
@@ -264,6 +277,8 @@ class MessageMixin(BackendBase):
         if message.id not in self._message_order:
             self._message_order[message.id] = self._registration_order()
         self._schedule_poll(message)
+        if message.nonce is not None:
+            self._remember_nonce(message)
         if not message.is_ephemeral:
             channel.last_message_id = message.id
             # The count leaves out a thread's initial message.
@@ -272,6 +287,27 @@ class MessageMixin(BackendBase):
         if broadcast:
             self.announce_message_create(message)
         return message
+
+    def _nonce_expired(self, message: Message) -> bool:
+        return self.clock.now() - datetime.datetime.fromisoformat(message.timestamp) >= NONCE_WINDOW
+
+    def _remember_nonce(self, message: Message) -> None:
+        while self._nonces and self._nonce_expired(next(iter(self._nonces.values()))):
+            del self._nonces[next(iter(self._nonces))]
+        key = (message.author_id, str(message.nonce))
+        self._nonces.pop(key, None)
+        self._nonces[key] = message
+
+    def message_with_nonce(self, author_id: int, nonce: str | int) -> Message | None:
+        """The message this author sent with ``nonce`` in the last few minutes, if it still exists."""
+        sent = self._nonces.get((author_id, str(nonce)))
+        if sent is None or self._nonce_expired(sent):
+            return None
+        return sent if self.is_sent(sent) else None
+
+    def is_sent(self, message: Message) -> bool:
+        """Whether a message exists, rather than being prepared, blocked or deleted."""
+        return self.messages.get(message.channel_id, {}).get(message.id) is message
 
     def normalize_message_reference(
         self, channel_id: int, reference: dict[str, Any] | None
@@ -350,7 +386,7 @@ class MessageMixin(BackendBase):
         if (
             source.is_ephemeral
             or source.flags & (1 << 7)
-            or source.type not in (0, 19, 20, 23)
+            or source.type not in _WRITTEN_TYPES
             or source.poll is not None
         ):
             raise errors.invalid_form_body("this message cannot be forwarded")
@@ -502,6 +538,7 @@ class MessageMixin(BackendBase):
     ) -> _PreparedMessageEdit:
         """Validate and own incoming edits without changing canonical state."""
         message = self.get_message(channel_id, message_id)
+
         channel = self.get_channel(channel_id)
         content = fields["content"] if "content" in fields else message.content
         embeds = fields["embeds"] if "embeds" in fields else message.embeds
