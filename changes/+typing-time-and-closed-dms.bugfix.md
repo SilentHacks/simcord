@@ -1,0 +1,1 @@
+`on_typing` now reports the virtual time instead of 1 January 1970. Closing a DM no longer destroys it: sending to that user again uses the same channel, with its history. Tests that expected a new channel ID or a `NotFound` for a closed DM need updating.

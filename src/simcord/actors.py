@@ -184,16 +184,7 @@ class MemberActor:
 
     async def typing(self, channel: ChannelHandle) -> None:
         self._check(channel, "send_messages_in_threads" if channel.is_thread else "send_messages")
-        backend = self._env.backend
-        guild = backend.get_guild(self.guild.id)
-        payload = {
-            "channel_id": str(channel.id),
-            "user_id": str(self.id),
-            "timestamp": 0,
-            "guild_id": str(self.guild.id),
-            "member": serializers.member_payload(backend, guild, guild.members[self.id]),
-        }
-        backend.emit("TYPING_START", payload)
+        self._env.backend.announce_typing(channel.id, self.id)
         await self._env._settle_internal(dispatch="MEMBER.typing")
 
     async def react(self, message: MessageLike, emoji: str) -> None:

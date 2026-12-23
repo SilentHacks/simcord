@@ -2,8 +2,8 @@
 
 Includes options sent by discord.py 2.7.1's HTTPClient and AsyncWebhookAdapter,
 plus options in the Discord API resource docs. Implemented routes not listed
-here have no query options. The dispatcher never passes pending or ignored
-options to handlers as if they were implemented.
+here have no query options. The dispatcher never passes ignored options to
+handlers as if they were implemented.
 """
 
 from __future__ import annotations
@@ -165,8 +165,7 @@ _CALLBACK = "/interactions/{interaction_id}/{token}/callback"
 _REACTIONS = _CHANNEL + "/messages/{message_id}/reactions/{emoji}"
 _VOTERS = _CHANNEL + "/polls/{message_id}/answers/{answer_id}"
 
-# Validate pending and no-effect options too. A pending pagination control does
-# not have an effect on results yet, but it does not accept a malformed cursor.
+# Options without an effect are validated too.
 QUERY = {
     ("GET", _COMMANDS): {"with_localizations": boolean},
     ("GET", _GUILD_COMMANDS): {"with_localizations": boolean},
@@ -249,12 +248,6 @@ QUERY_REFUSED = {
     },
 }
 
-PENDING_INPUTS = {
-    ("GET", _GUILD, "query"): {"with_counts": "S26"},
-    ("GET", "/invites/{code}", "query"): {"with_counts": "S26"},
-    ("GET", "/users/@me/guilds", "query"): {"with_counts": "S26"},
-}
-
 NO_EFFECT = {
     ("POST", _CHANNEL + "/threads", "query"): {
         "use_nested_fields": "Forum starter messages are always nested."
@@ -268,7 +261,6 @@ NO_EFFECT = {
     ("GET", _GUILD + "/prune", "query"): {
         "days": "Offline prune estimates use role membership, not activity history."
     },
-    ("POST", "/guilds", "body"): {"icon": "Guild images are not stored."},
     ("POST", _GUILD + "/emojis", "body"): {"image": "Emoji images are not stored."},
     ("POST", "/applications/{application_id}/emojis", "body"): {"image": "Emoji images are not stored."},
     ("POST", _CHANNEL + "/webhooks", "body"): {"avatar": "Webhook profile images are not stored."},

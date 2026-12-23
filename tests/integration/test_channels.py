@@ -455,3 +455,80 @@ async def test_parent_channel_deletion_evicts_threads_and_scheduled_events(env, 
     assert thread.id not in env.backend.channels
     assert list(guild.scheduled_events) == []
     assert list(guild.threads) == []
+
+
+async def test_typing_reports_the_virtual_time(env, channel, alice):
+    async with env.bot.get_channel(channel.id).typing():
+        pass
+    await env.advance_time(90)
+    await alice.typing(channel)
+    typing = [p for kind, name, p in env.backend.transcript if kind == "GATEWAY" and name == "TYPING_START"]
+    now = int(env.now().timestamp())
+    assert [p["timestamp"] for p in typing] == [now - 90, now]
+    assert [p["member"]["user"]["id"] for p in typing] == [str(env.bot.user.id), str(alice.id)]
+
+
+@pytest.mark.parametrize("kind", ["text", "news", "voice", "stage", "category"])
+async def test_clone_keeps_the_channels_settings(env, kind):
+    guild = env.bot.get_guild(env.guild.id)
+    builder = "create_category" if kind == "category" else f"create_{kind}_channel"
+    original = guild.get_channel(getattr(env.guild, builder)("original").id)
+    settings = {
+        "text": {"default_auto_archive_duration": 60, "default_thread_slowmode_delay": 30},
+        "news": {"default_auto_archive_duration": 60},
+        "voice": {"video_quality_mode": discord.VideoQualityMode.full},
+    }.get(kind, {})
+    if settings:
+        await original.edit(**settings)
+    copy = await original.clone(name="copy")
+    assert (copy.name, copy.type) == ("copy", original.type)
+    assert {name: getattr(copy, name) for name in settings} == settings
+
+
+async def test_clone_keeps_a_forums_settings(env):
+    guild = env.bot.get_guild(env.guild.id)
+    settings = {
+        "default_auto_archive_duration": 10080,
+        "default_thread_slowmode_delay": 30,
+        "default_reaction_emoji": discord.PartialEmoji.from_str("👍"),
+        "default_sort_order": discord.ForumOrderType.creation_date,
+        "default_layout": discord.ForumLayoutType.gallery_view,
+    }
+    forum = guild.get_channel(env.guild.create_forum_channel("posts").id)
+    await forum.edit(**settings)
+    copy = await forum.clone(name="copy", category=None)
+    created = await guild.create_forum(
+        "new", **{**settings, "default_reaction_emoji": str(settings["default_reaction_emoji"])}
+    )
+    for channel in (forum, copy, created):
+        channel = await env.bot.fetch_channel(channel.id)
+        assert {name: getattr(channel, name) for name in settings} == settings
+
+    await forum.edit(default_reaction_emoji=None, default_sort_order=None)
+    await env.settle()
+    assert (forum.default_reaction_emoji, forum.default_sort_order) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"default_auto_archive_duration": 90},
+        {"default_thread_rate_limit_per_user": 21601},
+        {"default_sort_order": 2},
+        {"default_forum_layout": 3},
+        {"default_reaction_emoji": {"emoji_id": None, "emoji_name": None}},
+        {"default_reaction_emoji": {"emoji_id": "1", "emoji_name": "👍"}},
+    ],
+)
+async def test_forum_settings_are_checked(env, bad):
+    forum = env.guild.create_forum_channel("posts")
+    before = vars(env.backend.get_channel(forum.id)).copy()
+    for request in (
+        env.bot.http.edit_channel(forum.id, name="changed", **bad),
+        env.bot.http.create_channel(env.guild.id, 15, name="new", **bad),
+    ):
+        with pytest.raises(discord.HTTPException) as caught:
+            await request
+        assert caught.value.code == 50035
+    assert vars(env.backend.get_channel(forum.id)) == before
+    assert len(env.backend.get_guild(env.guild.id).channel_ids) == 1

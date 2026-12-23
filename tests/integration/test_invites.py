@@ -127,3 +127,11 @@ async def test_channel_deletion_drops_only_its_own_invites(env, channel):
     assert [i.code for i in await guild.invites()] == [kept.code]
     with pytest.raises(discord.HTTPException):
         await env.bot.fetch_invite(invite.code)
+
+
+async def test_invites_name_their_guild(env, channel):
+    guild = env.bot.get_guild(env.guild.id)
+    created = await guild.get_channel(channel.id).create_invite()
+    assert created.guild == (await env.bot.fetch_invite(created.code)).guild == guild
+    assert (await guild.invites())[0].guild == guild
+    assert (await env.bot.delete_invite(created.code)).guild == guild

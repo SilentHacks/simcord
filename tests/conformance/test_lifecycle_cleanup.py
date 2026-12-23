@@ -878,16 +878,12 @@ async def _row_dm_closed_and_reopened(env: simcord.Env) -> None:
 
     await _api(env.bot, "DELETE", f"/channels/{dm.id}")
     await env.settle()
-    assert user.id not in env.backend.dm_channels
-
     reopened = await env.bot.http.start_private_message(user.id)
-    reopened_id = int(reopened["id"])
-    assert reopened_id in env.backend.channels
-    assert env.backend.dm_channels[user.id] == reopened_id
+    assert int(reopened["id"]) == dm.id == env.backend.dm_channels[user.id]
 
     await env.restart_bot(_make_bot())
     restarted_dm = await (await env.bot.fetch_user(user.id)).create_dm()
-    assert restarted_dm.id == reopened_id
+    assert restarted_dm.id == dm.id
 
 
 async def _row_invite_expires_by_time(env: simcord.Env) -> None:
@@ -1035,6 +1031,7 @@ REVIEWED_ID_FIELDS = {
     "Overwrite.target_id",
     "PollAnswer.answer_id",
     "Reaction.user_ids",
+    "Role.bot_id",
     "SKU.application_id",
     "ScheduledEvent.channel_id",
     "ScheduledEvent.creator_id",

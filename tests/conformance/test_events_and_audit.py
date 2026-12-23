@@ -71,10 +71,6 @@ def _seed_followup(w: World) -> None:
     record.followup_ids.append(w.msg)
 
 
-def _seed_owned_guild(w: World) -> None:
-    w.backend.get_guild(w.gid).owner_id = w.backend.bot_user.id
-
-
 def _seed_left_thread(w: World) -> None:
     w.backend.remove_thread_member(w.thread, w.backend.bot_user.id)
 
@@ -316,8 +312,6 @@ EXTRA_SPECS: tuple[RoutePermissionSpec, ...] = (
         "/interactions/{interaction_id}/{token}/callback",
         body=lambda w: {"type": 4, "data": {"content": "hi"}},
     ),
-    route_spec("create_guild", "POST", "/guilds", body=lambda w: {"name": "Second"}),
-    route_spec("delete_guild", "DELETE", "/guilds/{guild_id}", setup=_seed_owned_guild),
     route_spec("leave_guild", "DELETE", "/users/@me/guilds/{guild_id}"),
     route_spec("edit_profile", "PATCH", "/users/@me", body=lambda w: {"username": "renamed"}),
     route_spec("open_dm", "POST", "/users/@me/channels", body=lambda w: {"recipient_id": str(w.dm_uid)}),
@@ -897,8 +891,6 @@ ROWS: tuple[Row, ...] = (
     Row("edit_followup", "MESSAGE_UPDATE", "raw_message_edit message_edit"),
     Row("delete_followup", "MESSAGE_DELETE", "raw_message_delete message_delete"),
     Row("interaction_callback", "MESSAGE_CREATE", "message"),
-    Row("create_guild", "GUILD_CREATE", "guild_join"),
-    Row("delete_guild", "GUILD_DELETE", "guild_remove"),
     Row("leave_guild", "GUILD_DELETE", "guild_remove"),
     Row("edit_profile", "USER_UPDATE", ""),
     Row("open_dm", "", ""),

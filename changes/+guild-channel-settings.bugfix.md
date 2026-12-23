@@ -1,0 +1,1 @@
+`Guild.edit()` now refuses (`50035`) a system, rules, updates or AFK channel that is not in that server, and an AFK channel that is not a voice channel. Tests must use a channel of the server being edited.

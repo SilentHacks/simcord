@@ -188,6 +188,7 @@ def role_payload(role: Role) -> role_types.Role:
             "flags": 0,
             "icon": None,
             "unicode_emoji": None,
+            **({"tags": {"bot_id": str(role.bot_id)}} if role.bot_id is not None else {}),
         },
     )
 
@@ -248,10 +249,16 @@ def channel_payload(backend: BackendBase, channel: Channel) -> channel_types.Gui
         payload["bitrate"] = channel.bitrate
         payload["user_limit"] = channel.user_limit
         payload["rtc_region"] = channel.rtc_region
+        payload["video_quality_mode"] = channel.video_quality_mode
+    if channel.default_auto_archive_duration is not None:
+        payload["default_auto_archive_duration"] = channel.default_auto_archive_duration
+    if channel.default_thread_rate_limit_per_user:
+        payload["default_thread_rate_limit_per_user"] = channel.default_thread_rate_limit_per_user
     if channel.type == ChannelType.FORUM:
-        payload["default_auto_archive_duration"] = 4320
         payload["available_tags"] = list(channel.available_tags)
         payload["default_reaction_emoji"] = channel.default_reaction_emoji
+        payload["default_sort_order"] = channel.default_sort_order
+        payload["default_forum_layout"] = channel.default_forum_layout
     if channel.type == ChannelType.DM:
         payload["recipients"] = [user_payload(backend.users[uid]) for uid in channel.recipient_ids]
         payload.pop("name")
@@ -506,7 +513,12 @@ def poll_payload(poll: Poll, *, for_user: int) -> dict[str, Any]:
     }
 
 
-def guild_payload(backend: BackendBase, guild: Guild) -> guild_types.Guild:
+def _approximate_counts(guild: Guild) -> dict[str, int]:
+    """Discord's ``with_counts`` fields. Nobody has a presence here, so nobody counts as online."""
+    return {"approximate_member_count": len(guild.members), "approximate_presence_count": 0}
+
+
+def guild_payload(backend: BackendBase, guild: Guild, *, with_counts: bool = False) -> guild_types.Guild:
     """Full guild resource, independent of the GUILD_CREATE dispatch reason."""
     return cast(
         "guild_types.Guild",
@@ -536,7 +548,7 @@ def guild_payload(backend: BackendBase, guild: Guild) -> guild_types.Guild:
             "public_updates_channel_id": (
                 str(guild.public_updates_channel_id) if guild.public_updates_channel_id is not None else None
             ),
-            "vanity_url_code": None,
+            "vanity_url_code": guild.vanity_url_code,
             "application_id": None,
             "max_members": 500000,
             "max_presences": None,
@@ -561,6 +573,7 @@ def guild_payload(backend: BackendBase, guild: Guild) -> guild_types.Guild:
             ],
             "soundboard_sounds": [],
             "premium_progress_bar_enabled": False,
+            **(_approximate_counts(guild) if with_counts else {}),
         },
     )
 
@@ -629,6 +642,12 @@ _AUDIT_FIELDS: dict[type, tuple[str, ...]] = {
         "bitrate",
         "user_limit",
         "rtc_region",
+        "video_quality_mode",
+        "default_auto_archive_duration",
+        "default_thread_rate_limit_per_user",
+        "default_reaction_emoji",
+        "default_sort_order",
+        "default_forum_layout",
         "available_tags",
         "applied_tags",
         "flags",
@@ -793,8 +812,15 @@ def voice_state_payload(
 
 
 def invite_payload(
-    backend: BackendBase, invite: Invite, *, with_inviter: bool = True, with_metadata: bool = True
+    backend: BackendBase,
+    invite: Invite,
+    *,
+    with_inviter: bool = True,
+    with_metadata: bool = True,
+    with_guild: bool = True,
+    with_counts: bool = False,
 ) -> dict[str, Any]:
+    guild = backend.get_guild(invite.guild_id)
     channel = backend.channels.get(invite.channel_id)
     payload: dict[str, Any] = {
         "code": invite.code,
@@ -807,6 +833,21 @@ def invite_payload(
         },
         "expires_at": invite.expires_at,
     }
+    if with_guild:
+        payload["guild"] = {
+            "id": str(guild.id),
+            "name": guild.name,
+            "splash": None,
+            "banner": None,
+            "description": guild.description,
+            "icon": None,
+            "features": [],
+            "verification_level": guild.verification_level,
+            "vanity_url_code": guild.vanity_url_code,
+            "premium_subscription_count": 0,
+        }
+    if with_counts:
+        payload |= _approximate_counts(guild)
     if with_metadata:
         payload["created_at"] = invite.created_at
         payload["uses"] = invite.uses

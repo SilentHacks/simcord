@@ -29,7 +29,7 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Pins | ✅ | Current paginated endpoints; `pin_messages`, not `manage_messages`, authorizes pin/unpin; sends `MESSAGE_UPDATE`, then `CHANNEL_PINS_UPDATE`, then the "pinned a message" notice (order is SimCord policy) |
 | Typing | ✅ | Both directions |
 | Reactions | ✅ | Add/remove/list, clear-all & clear-emoji, gateway events |
-| DM channels | ✅ | User→bot and bot→user; closing a DM clears lookup so reopening succeeds; `UserHandle.slash()` / `.autocomplete()` exercise bot-DM commands |
+| DM channels | ✅ | User→bot and bot→user; a closed DM keeps its ID and history, and reopens as the same channel (SimCord policy: it also stays reachable while closed); `UserHandle.slash()` / `.autocomplete()` exercise bot-DM commands |
 | Threads | ✅ | Public, private and announcement threads; create (standalone & from message), messaging within; join/leave, add/remove member, `fetch_members`, `archived_threads`, `Guild.active_threads`, `edit(archived=/locked=)`; starter, member and rename notices; `Message.thread` and `Thread.me`, also after a restart |
 | Forum posts | ✅ | `ForumChannel.create_thread` (starter message + `applied_tags`); tag config via edit |
 | Prefix commands (`ext.commands`) | ✅ | Converters, checks, cooldowns, error handlers |
@@ -59,7 +59,7 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Preview fidelity boundary | ⚠️ | Packaged, pinned licensed Noto text/script/emoji faces substitute for proprietary Discord fonts; uncovered glyphs and platform-dependent codecs may fall back. Visible keyboard focus intentionally differs. Offline assets are explicit, premium/provider service actions stay external, and arbitrary captures remain uncalibrated. Browser playback is interactive; managed capture uses deterministic `media_time`. |
 | Members (join/leave, kick/ban/unban, nick, roles, timeout) | ✅ | Hierarchy enforced; `fetch_members` listing; `bulk_ban`, message deletion on ban (SimCord policy: after `GUILD_BAN_ADD`, with one `MESSAGE_DELETE_BULK` per channel), `prune_members`/`estimate_pruned_members` (roleless = inactive; `days` is recorded but does not filter); the bot's own nick (`guild.me.edit`) |
 | Roles (create/edit/delete) | ✅ | `Guild.fetch_role`; reorder via `Guild.edit_role_positions`; delete cleans members, overwrites, emojis, AutoMod exemptions and command permissions |
-| Guilds (create/edit/delete) | ✅ | `Client.create_guild`, `Guild.edit`, `Guild.delete` (owner-only); `on_guild_join` on live creation; `GUILD_UPDATE` audit; `Guild.leave` (cleans all guild resources and pending deadlines), `Client.fetch_guilds`, `ClientUser.edit` (bot username); `Guild.vanity_invite` (settable via `guild.set_vanity_url`). Gateway backfill treats guilds as small and does not include active stage instances. |
+| Guilds (edit/leave) | ✅ | `env.create_guild()` sets one up and sends `on_guild_join` when live; bots can no longer create or delete guilds on Discord, so those calls raise `RouteNotImplemented`; `Guild.edit`; `GUILD_UPDATE` audit; `Guild.leave` (cleans all guild resources and pending deadlines), `Client.fetch_guilds`, `ClientUser.edit` (bot username); `Guild.vanity_invite` (settable via `guild.set_vanity_url`). Gateway backfill treats guilds as small and does not include active stage instances. |
 | Bot restart / persistent views | ✅ | Fresh gateway backfill dispatches `on_guild_available` before `on_ready`, with startup chunking when requested by discord.py. Persistent views reattach; entitlement schedules and subscription state survive without automatic event replay. |
 | Guild availability and outages | ⚠️ | Docs-based startup stubs, outage/recovery events and shard routing. Event withholding and user-action rejection are simulator policies. Actual REST responses during outages are unmodeled; requests raise `UnavailableGuildRequest` by default. Tests can inject faults or opt into normal routing with `allow_requests=True`. See [guild outages](guides/moderation-and-guild.md#guild-outages). |
 | Channels (create/edit/delete, overwrites) | ✅ | Runtime create + list; text, voice, stage, category & forum kinds; reorder/move (`Channel.move`); category delete detaches children (`CHANNEL_UPDATE`); channel delete cleans threads, webhooks, invites, stages, scheduled events, voice, guild settings, AutoMod and command permissions; announcement `TextChannel.follow` |
@@ -142,7 +142,10 @@ member to a thread fails with `404` / `10007`. `THREAD_LIST_SYNC` is sent when a
 threads changes, not for the thread an event is about.
 Reading a hidden channel's webhooks with a channel-level Manage Webhooks overwrite, and
 refusing to create, edit, or delete webhooks there, are SimCord policy; only server-wide
-Manage Webhooks reads were recorded. An alert action whose channel is missing, a category
+Manage Webhooks reads were recorded. A guild setting that names a channel outside the guild, or an
+AFK channel that is not a voice channel, is refused with `400` / `50035`. The approximate online
+count is always 0, because nobody has a presence here. A thread or post created without an archive
+time or slowmode takes its channel's defaults, for bots and webhooks alike. An alert action whose channel is missing, a category
 or a forum is refused with `400` / `50035`; Discord documents only that the channel must exist.
 
 <!-- inputs:begin (generated — do not edit by hand) -->
@@ -183,7 +186,7 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | `GET /channels/{channel_id}/threads/archived/public` | `limit` | Implemented |
 | `GET /channels/{channel_id}/users/@me/threads/archived/private` | `before` | Implemented |
 | `GET /channels/{channel_id}/users/@me/threads/archived/private` | `limit` | Implemented |
-| `GET /guilds/{guild_id}` | `with_counts` | Pending S26; currently has no effect. |
+| `GET /guilds/{guild_id}` | `with_counts` | Implemented |
 | `GET /guilds/{guild_id}/audit-logs` | `action_type` | Implemented |
 | `GET /guilds/{guild_id}/audit-logs` | `after` | Implemented |
 | `GET /guilds/{guild_id}/audit-logs` | `before` | Implemented |
@@ -203,7 +206,7 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | `GET /guilds/{guild_id}/scheduled-events/{event_id}/users` | `limit` | Implemented |
 | `GET /guilds/{guild_id}/scheduled-events/{event_id}/users` | `with_member` | Implemented |
 | `GET /invites/{code}` | `guild_scheduled_event_id` | Refused: Invite responses do not include scheduled event objects. |
-| `GET /invites/{code}` | `with_counts` | Pending S26; currently has no effect. |
+| `GET /invites/{code}` | `with_counts` | Implemented |
 | `GET /skus/{sku_id}/subscriptions` | `after` | Implemented |
 | `GET /skus/{sku_id}/subscriptions` | `before` | Implemented |
 | `GET /skus/{sku_id}/subscriptions` | `limit` | Implemented |
@@ -213,7 +216,7 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | `GET /users/@me/guilds` | `before` | Implemented |
 | `GET /users/@me/guilds` | `limit` | Implemented |
 | `GET /users/@me/guilds` | `shard` | Refused: Large-bot REST shard filtering is not modeled. |
-| `GET /users/@me/guilds` | `with_counts` | Pending S26; currently has no effect. |
+| `GET /users/@me/guilds` | `with_counts` | Implemented |
 | `GET /webhooks/{webhook_id}/{token}/messages/{message_id}` | `thread_id` | Implemented |
 | `PATCH /webhooks/{webhook_id}/{token}/messages/{message_id}` | `thread_id` | Implemented |
 | `PATCH /webhooks/{webhook_id}/{token}/messages/{message_id}` | `with_components` | Implemented |
@@ -234,7 +237,6 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | `POST /channels/{channel_id}/messages` | `attachments` | New attachments use the uploaded files. |
 | `POST /channels/{channel_id}/threads` | `attachments` | Forum starter attachments use the uploaded files. |
 | `POST /channels/{channel_id}/webhooks` | `avatar` | Webhook profile images are not stored. |
-| `POST /guilds` | `icon` | Guild images are not stored. |
 | `POST /guilds/{guild_id}/emojis` | `image` | Emoji images are not stored. |
 | `POST /guilds/{guild_id}/scheduled-events` | `image` | Event cover images are not stored. |
 | `POST /interactions/{interaction_id}/{token}/callback` | `attachments` | New attachments use the uploaded files. |
@@ -562,7 +564,7 @@ so it is exact by construction.
 
 <!-- routes:begin (generated — do not edit by hand) -->
 
-**147 routes implemented**, grouped by resource below. Anything else fails loudly with `RouteNotImplemented`.
+**145 routes implemented**, grouped by resource below. Anything else fails loudly with `RouteNotImplemented`.
 
 ???+ success "Applications · 21 route(s)"
 
@@ -635,14 +637,12 @@ so it is exact by construction.
     | `GET` | `/channels/{channel_id}/webhooks` |
     | `POST` | `/channels/{channel_id}/webhooks` |
 
-???+ success "Guilds · 57 route(s)"
+???+ success "Guilds · 55 route(s)"
 
     | Method | Route |
     | --- | --- |
-    | `POST` | `/guilds` |
     | `GET` | `/guilds/{guild_id}` |
     | `PATCH` | `/guilds/{guild_id}` |
-    | `DELETE` | `/guilds/{guild_id}` |
     | `GET` | `/guilds/{guild_id}/audit-logs` |
     | `GET` | `/guilds/{guild_id}/auto-moderation/rules` |
     | `POST` | `/guilds/{guild_id}/auto-moderation/rules` |
@@ -869,10 +869,12 @@ from the gap list above. Calling one still fails loudly with `RouteNotImplemente
 
 <!-- out-of-scope:begin (generated — do not edit by hand) -->
 
-1 discord.py REST route(s) are intentionally out of scope — actions a bot cannot perform, so they will not be implemented (calling one still fails loudly with `RouteNotImplemented`).
+3 discord.py REST route(s) are intentionally out of scope — actions a bot cannot perform, so they will not be implemented (calling one still fails loudly with `RouteNotImplemented`).
 
 | discord.py `HTTPClient` method | Route |
 | --- | --- |
+| `create_guild` | `POST /guilds` |
+| `delete_guild` | `DELETE /guilds/{}` |
 | `start_group` | `POST /users/{}/channels` |
 
 <!-- out-of-scope:end -->

@@ -1,0 +1,1 @@
+`channel.clone()` now works. SimCord stores a channel's default archive time and default thread slowmode and gives them to new threads and posts whose creator chose none. A forum's default reaction, sort order and layout, and a voice channel's video quality, are stored too.

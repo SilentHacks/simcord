@@ -27,7 +27,7 @@ async def test_ready_and_cache_population():
         assert cached.me is not None  # the bot is a member of its guilds
 
 
-async def test_live_builder_and_rest_creation_dispatch_guild_join():
+async def test_live_builder_creation_dispatches_guild_join():
     bot = discord.Client(intents=discord.Intents(guilds=True))
     joined: list[int] = []
     available: list[int] = []
@@ -42,14 +42,10 @@ async def test_live_builder_and_rest_creation_dispatch_guild_join():
 
     async with simcord.run(bot) as env:
         built = env.create_guild("builder")
-        with pytest.warns(DeprecationWarning):
-            created = await bot.create_guild(name="REST")
         await env.settle()
 
-        assert joined == [built.id, created.id]
+        assert joined == [built.id]
         assert available == []
-        assert not created.unavailable
-        assert bot.get_guild(created.id) is not created
 
 
 @pytest.mark.parametrize("sharded", [False, True])

@@ -1,19 +1,17 @@
 import discord
 import pytest
 
+import simcord
 
-async def test_bot_creates_guild_at_runtime(env):
-    # discord.py deprecates Client.create_guild (bots in 10+ guilds cannot use
-    # it), but the route is still served for the bots that can.
-    with pytest.warns(DeprecationWarning):
-        created = await env.bot.create_guild(name="Fresh Server")
-    await env.settle()
 
-    assert created.name == "Fresh Server"
-    cached = env.bot.get_guild(created.id)
-    assert cached is not None
-    # A bot that creates a guild owns it.
-    assert env.backend.get_guild(created.id).owner_id == env.bot.user.id
+async def test_bots_cannot_create_or_delete_guilds(env):
+    guild = env.bot.get_guild(env.guild.id)
+    # Even a guild a builder gave to the bot.
+    env.backend.get_guild(guild.id).owner_id = env.bot.user.id
+    for attempt in (lambda: env.bot.create_guild(name="Sandbox"), guild.delete):
+        with pytest.deprecated_call(), pytest.raises(simcord.RouteNotImplemented):
+            await attempt()
+    assert list(env.backend.guilds) == [guild.id]
 
 
 async def test_guild_edit_name(env):
@@ -85,8 +83,7 @@ async def test_bot_leaves_guild(env):
 
 
 async def test_fetch_guilds_lists_bot_guilds(env):
-    with pytest.warns(DeprecationWarning):  # second world the bot is in
-        await env.bot.create_guild(name="Second")
+    env.create_guild("Second")
     await env.settle()
 
     fetched = {g.id async for g in env.bot.fetch_guilds()}
@@ -168,3 +165,59 @@ async def test_leaving_guild_cleans_all_guild_resources_without_affecting_other_
     await env.advance_time(120)
     events_after = len([e for e in env.backend.transcript if e[0] == "GATEWAY"])
     assert events_after == events_before
+
+
+async def test_counts_come_only_when_asked_for(env, channel, alice):
+    guild = env.bot.get_guild(env.guild.id)
+    invite = await guild.get_channel(channel.id).create_invite()
+    members = len(env.guild.member_ids())
+
+    async def all_counts(with_counts):
+        found = [
+            await env.bot.fetch_guild(guild.id, with_counts=with_counts),
+            await env.bot.fetch_invite(invite.code, with_counts=with_counts),
+            *[g async for g in env.bot.fetch_guilds(with_counts=with_counts)],
+        ]
+        return [(x.approximate_member_count, x.approximate_presence_count) for x in found]
+
+    assert await all_counts(True) == [(members, 0)] * 3
+    assert await all_counts(False) == [(None, None)] * 3
+
+
+@pytest.mark.parametrize(
+    "setting", ["afk_channel", "system_channel", "rules_channel", "public_updates_channel"]
+)
+async def test_guild_channel_settings_must_name_its_own_channels(env, setting):
+    kind = "create_voice_channel" if setting == "afk_channel" else "create_text_channel"
+    own = getattr(env.guild, kind)("own")
+    foreign = getattr(env.create_guild("Other"), kind)("foreign")
+    guild = env.bot.get_guild(env.guild.id)
+    model = env.backend.get_guild(guild.id)
+
+    await env.bot.http.edit_guild(guild.id, **{f"{setting}_id": own.id})
+    entries = len(model.audit_log_entries)
+    for wrong in (foreign.id, 123):
+        with pytest.raises(discord.HTTPException) as caught:
+            await env.bot.http.edit_guild(guild.id, name="Changed", **{f"{setting}_id": wrong})
+        assert (caught.value.status, caught.value.code) == (400, 50035)
+    assert (model.name, getattr(model, f"{setting}_id")) == ("Test Guild", own.id)
+    assert len(model.audit_log_entries) == entries
+
+    await env.bot.http.edit_guild(guild.id, **{f"{setting}_id": None})
+    assert getattr(model, f"{setting}_id") is None
+
+
+async def test_afk_channel_must_be_a_voice_channel(env, channel):
+    stage = env.guild.create_stage_channel("stage")
+    for wrong in (channel, stage):
+        with pytest.raises(discord.HTTPException) as caught:
+            await env.bot.http.edit_guild(env.guild.id, afk_channel_id=wrong.id)
+        assert caught.value.code == 50035
+
+
+async def test_guild_carries_its_vanity_code(env, channel):
+    assert (await env.bot.fetch_guild(env.guild.id)).vanity_url_code is None
+    env.guild.set_vanity_url("devtest")
+    assert (await env.bot.fetch_guild(env.guild.id)).vanity_url_code == "devtest"
+    await env.settle()
+    assert env.bot.get_guild(env.guild.id).vanity_url_code == "devtest"

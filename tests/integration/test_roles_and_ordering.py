@@ -1,6 +1,9 @@
 import discord
 import pytest
 
+import simcord
+from simcord.http.router import dispatch
+
 
 async def test_fetch_role(env):
     guild = env.bot.get_guild(env.guild.id)
@@ -373,3 +376,38 @@ async def test_delete_role_that_blocked_a_channel_reveals_it(env):
     cached = env.bot.get_channel(channel.id)
     assert cached.name == "lounge"
     assert cached.overwrites == {}
+
+
+async def test_bots_own_role_names_the_bot(env):
+    guild = env.bot.get_guild(env.guild.id)
+    assert guild.self_role in guild.me.roles
+    assert [r for r in guild.roles if r.is_bot_managed()] == [guild.self_role]
+    assert guild.self_role.tags.bot_id == env.bot.user.id
+    assert (await guild.create_role(name="plain")).tags is None
+
+
+async def test_role_without_permissions_starts_with_those_of_everyone(env):
+    guild = env.bot.get_guild(env.guild.id)
+    path = f"/guilds/{guild.id}/roles"
+    default = dispatch(env.backend, "POST", path, json={"name": "default"})
+    assert int(default["permissions"]) == guild.default_role.permissions.value != 0
+    explicit = dispatch(env.backend, "POST", path, json={"name": "none", "permissions": "0"})
+    assert explicit["permissions"] == "0"
+
+
+async def test_malformed_move_changes_nothing(env, channel):
+    entries = len(env.guild.audit_log())
+    role = env.guild.create_role("role")
+    for path, item in (
+        (f"/guilds/{env.guild.id}/channels", channel),
+        (f"/guilds/{env.guild.id}/roles", role),
+    ):
+        target = env.backend.channels.get(item.id) or env.backend.get_role(env.guild.id, item.id)
+        old, seen = target.position, len(env.backend.transcript)
+        body = [{"id": str(item.id), "position": old + 1}, {"position": 2}]
+        with pytest.raises(simcord.BackendError) as caught:
+            dispatch(env.backend, "PATCH", path, json=body)
+        assert caught.value.code == 50035
+        assert target.position == old
+        assert not [entry for entry in env.backend.transcript[seen:] if entry[0] == "GATEWAY"]
+    assert len(env.guild.audit_log()) == entries

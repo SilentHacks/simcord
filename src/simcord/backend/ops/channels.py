@@ -46,6 +46,8 @@ class ChannelMixin(BackendBase):
         announce: bool = True,
         **fields: Any,
     ) -> Channel:
+        if type == ChannelType.FORUM:
+            fields.setdefault("default_auto_archive_duration", 4320)  # as recorded
         channel = Channel(
             id=self.snowflake(),
             type=type,
@@ -71,6 +73,10 @@ class ChannelMixin(BackendBase):
 
     def delete_channel(self, channel_id: int) -> None:
         channel = self.get_channel(channel_id)
+        if channel.type == ChannelType.DM:
+            # A DM is only closed: opening it again gives the same conversation back.
+            self.emit("CHANNEL_DELETE", dict(serializers.channel_payload(self, channel)))
+            return
         guild = self.get_guild(channel.guild_id) if channel.guild_id is not None else None
         # Deleting a category detaches its children first so listeners on both
         # CHANNEL_UPDATE and CHANNEL_DELETE observe consistent cache state.
@@ -117,9 +123,6 @@ class ChannelMixin(BackendBase):
                     self._event_order.pop(event.id, None)
         del self.channels[channel_id]
         self._drop_channel_messages(channel_id)
-        if channel.guild_id is None:
-            for uid in [u for u, cid in self.dm_channels.items() if cid == channel_id]:
-                del self.dm_channels[uid]
         # Drop webhooks and invites bound to the deleted channel (or its threads).
         # Keep webhook synthetic users in self.users so historical messages still serialize.
         for webhook_id, webhook in list(self.webhooks.items()):
@@ -177,6 +180,19 @@ class ChannelMixin(BackendBase):
         self.project_permissions(channel.guild_id, channel_id=channel_id)
         event = "THREAD_UPDATE" if channel.is_thread else "CHANNEL_UPDATE"
         self.emit(event, serializers.channel_payload(self, channel))
+
+    def announce_typing(self, channel_id: int, user_id: int) -> None:
+        channel = self.get_channel(channel_id)
+        payload: dict[str, Any] = {
+            "channel_id": str(channel_id),
+            "user_id": str(user_id),
+            "timestamp": int(self.clock.now().timestamp()),
+        }
+        if channel.guild_id is not None:
+            guild = self.get_guild(channel.guild_id)
+            payload["guild_id"] = str(guild.id)
+            payload["member"] = serializers.member_payload(self, guild, guild.members[user_id])
+        self.emit("TYPING_START", payload)
 
     def edit_channel(
         self,
@@ -397,9 +413,8 @@ class ChannelMixin(BackendBase):
 
     def get_dm_channel(self, user_id: int) -> Channel:
         self.get_user(user_id)
-        channel_id = self.dm_channels.get(user_id)
-        if channel_id is not None and channel_id in self.channels:
-            return self.channels[channel_id]
+        if user_id in self.dm_channels:
+            return self.channels[self.dm_channels[user_id]]
         channel = self.create_channel(None, None, type=ChannelType.DM)
         channel.recipient_ids = [user_id]
         self.dm_channels[user_id] = channel.id
@@ -412,13 +427,14 @@ class ChannelMixin(BackendBase):
         owner_id: int,
         *,
         type: int = ChannelType.PUBLIC_THREAD,
-        auto_archive_duration: int = 1440,
+        auto_archive_duration: int | None = None,
         message_id: int | None = None,
         applied_tags: Iterable[int] = (),
-        rate_limit_per_user: int = 0,
+        rate_limit_per_user: int | None = None,
         invitable: bool = True,
         broadcast: bool = True,
     ) -> Channel:
+        """Start a thread; what the creator leaves out comes from the parent's defaults."""
         if type not in (ChannelType.NEWS_THREAD, ChannelType.PUBLIC_THREAD, ChannelType.PRIVATE_THREAD):
             raise errors.invalid_form_body("type must be a thread channel type")
         parent = self.get_channel(parent_id)
@@ -429,6 +445,10 @@ class ChannelMixin(BackendBase):
         if message_id in self.channels:
             raise errors.BackendError(400, 160004, "A thread has already been created for this message")
         guild = self.get_guild(parent.guild_id)  # type: ignore[arg-type]
+        if auto_archive_duration is None:
+            auto_archive_duration = parent.default_auto_archive_duration or 1440
+        if rate_limit_per_user is None:
+            rate_limit_per_user = parent.default_thread_rate_limit_per_user
         now = self.now_iso()
         thread = Channel(
             id=message_id or self.snowflake(),
@@ -485,8 +505,8 @@ class ChannelMixin(BackendBase):
         starter: Message,
         *,
         uploads: Iterable[tuple[str, bytes, str | None]] = (),
-        auto_archive_duration: int = 1440,
-        rate_limit_per_user: int = 0,
+        auto_archive_duration: int | None = None,
+        rate_limit_per_user: int | None = None,
         applied_tags: Iterable[int] = (),
         broadcast: bool = True,
     ) -> tuple[Channel, Message]:
@@ -498,7 +518,7 @@ class ChannelMixin(BackendBase):
         self.get_guild(forum.guild_id)
         if not isinstance(name, str) or not 1 <= len(name) <= 100:
             raise errors.invalid_form_body("name must be between 1 and 100 characters")
-        if auto_archive_duration not in AUTO_ARCHIVE_DURATIONS:
+        if auto_archive_duration not in (None, *AUTO_ARCHIVE_DURATIONS):
             raise errors.invalid_form_body("Invalid auto_archive_duration")
         tags = list(applied_tags)
         if forum.flags & 16 and not tags:

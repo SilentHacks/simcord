@@ -1,0 +1,1 @@
+Servers and invites now carry what Discord sends: member counts for `with_counts=True`, `invite.guild`, `guild.vanity_url_code`, and a bot role that `guild.self_role` finds. The online count is always 0, because SimCord simulates no presence. A role created over raw HTTP without `permissions` now starts with those of `@everyone`.

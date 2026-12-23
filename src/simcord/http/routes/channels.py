@@ -18,10 +18,10 @@ from ...backend.models import (
     Webhook,
 )
 from ...backend.permissions import flag
-from ...enums import AuditLogAction, ChannelType, OverwriteType
+from ...enums import VOICE_CHANNEL_TYPES, AuditLogAction, ChannelType, OverwriteType
 from .._access import require_text_access
 from .._helpers import message_response, prepare_bot_message
-from .._inputs import array_of, boolean, integer, nullable, object_value, snowflake, text
+from .._inputs import array_of, boolean, int_choice, integer, nullable, object_value, snowflake, text
 from .._paging import moment, page
 from ..router import RequestContext, UnsupportedField, route
 
@@ -159,6 +159,8 @@ def parse_overwrites(ctx: RequestContext, items: list[dict[str, Any]]) -> list[O
     return result
 
 
+_archive_duration = int_choice(*AUTO_ARCHIVE_DURATIONS)
+
 CHANNEL_VALIDATORS = {
     "name": text,
     "topic": nullable(text),
@@ -175,6 +177,38 @@ CHANNEL_VALIDATORS = {
 }
 
 
+def _reaction_emoji(value: Any, name: str) -> dict[str, Any]:
+    value = object_value(value, name)
+    if value.keys() - {"emoji_id", "emoji_name"} or sum(v is not None for v in value.values()) != 1:
+        raise errors.invalid_form_body(f"{name} must hold either emoji_id or emoji_name")
+    if value.get("emoji_id") is not None:
+        return {"emoji_id": str(snowflake(value["emoji_id"], f"{name}.emoji_id")), "emoji_name": None}
+    return {"emoji_id": None, "emoji_name": text(value["emoji_name"], f"{name}.emoji_name")}
+
+
+_THREAD_DEFAULTS = {
+    "default_auto_archive_duration": nullable(_archive_duration),
+    "default_thread_rate_limit_per_user": partial(integer, minimum=0, maximum=21600),
+}
+_FORUM_DEFAULTS = {
+    **_THREAD_DEFAULTS,
+    "default_reaction_emoji": nullable(_reaction_emoji),
+    "default_sort_order": nullable(int_choice(0, 1)),
+    "default_forum_layout": int_choice(0, 1, 2),
+}
+
+
+def type_settings(channel_type: int) -> dict[str, Any]:
+    """The settings only some kinds of channel have."""
+    if channel_type == ChannelType.FORUM:
+        return _FORUM_DEFAULTS
+    if channel_type in (ChannelType.TEXT, ChannelType.NEWS):
+        return _THREAD_DEFAULTS
+    if channel_type in VOICE_CHANNEL_TYPES:
+        return {"video_quality_mode": int_choice(1, 2)}
+    return {}
+
+
 def forum_tags(ctx: RequestContext, tags: list[dict[str, Any]]) -> list[dict[str, Any]]:
     parsed: list[dict[str, Any]] = []
     for raw in tags:
@@ -184,12 +218,6 @@ def forum_tags(ctx: RequestContext, tags: list[dict[str, Any]]) -> list[dict[str
         tag["id"] = str(tag.get("id") or ctx.backend.snowflake())
         parsed.append(tag)
     return parsed
-
-
-def _archive_duration(value: Any, name: str) -> int:
-    if integer(value, name) not in AUTO_ARCHIVE_DURATIONS:
-        raise errors.invalid_form_body(f"{name} must be one of 60, 1440, 4320 or 10080")
-    return value
 
 
 def require_category(ctx: RequestContext, guild_id: int | None, channel_type: int, parent_id: Any) -> None:
@@ -364,7 +392,10 @@ def edit_channel(ctx: RequestContext) -> Any:
         else ("parent_id",)
     )
     changes = ctx.fields(
-        _pick(_THREAD_VALIDATORS, *editable, *extra, "permission_overwrites"),
+        {
+            **_pick(_THREAD_VALIDATORS, *editable, *extra, "permission_overwrites"),
+            **type_settings(channel.type),
+        },
         reject={"nsfw": "NSFW channels are not supported."},
     )
     # Discord treats an empty thread rename as retaining the current name.
@@ -593,14 +624,7 @@ def typing(ctx: RequestContext) -> Any:
         channel.id, "send_messages_in_threads" if channel.is_thread else "send_messages"
     )
     ctx.fields()
-    payload: dict[str, Any] = {
-        "channel_id": str(channel.id),
-        "user_id": str(backend.bot_user.id),
-        "timestamp": 0,
-    }
-    if channel.guild_id is not None:
-        payload["guild_id"] = str(channel.guild_id)
-    backend.emit("TYPING_START", payload)
+    backend.announce_typing(channel.id, backend.bot_user.id)
 
 
 @route("POST", "/channels/{channel_id}/threads")
@@ -649,8 +673,8 @@ def create_thread(ctx: RequestContext) -> Any:
         body["name"],
         backend.bot_user.id,
         type=thread_type,
-        auto_archive_duration=body.get("auto_archive_duration", 1440),
-        rate_limit_per_user=body.get("rate_limit_per_user") or 0,
+        auto_archive_duration=body.get("auto_archive_duration"),
+        rate_limit_per_user=body.get("rate_limit_per_user"),
         invitable=body.get("invitable", True),
     )
     return _created_thread(ctx, thread)
@@ -678,9 +702,9 @@ def _create_forum_post(ctx: RequestContext, forum_id: int, body: dict[str, Any])
         forum_id,
         body["name"],
         prepared,
-        auto_archive_duration=body.get("auto_archive_duration") or 4320,
+        auto_archive_duration=body.get("auto_archive_duration"),
         applied_tags=body.get("applied_tags", ()),
-        rate_limit_per_user=body.get("rate_limit_per_user") or 0,
+        rate_limit_per_user=body.get("rate_limit_per_user"),
     )
     payload = dict(serializers.thread_payload(ctx.backend, ctx.backend.get_channel(message.channel_id)))
     payload["message"] = message_response(ctx, message)
@@ -694,8 +718,8 @@ def commit_forum_post(
     prepared: tuple[Message, list[bytes]],
     *,
     applied_tags: Iterable[int] = (),
-    auto_archive_duration: int = 4320,
-    rate_limit_per_user: int = 0,
+    auto_archive_duration: int | None = None,
+    rate_limit_per_user: int | None = None,
 ) -> Message:
     """Create and log a post: a public thread plus its mandatory starter message."""
     starter, upload_data = prepared
@@ -735,8 +759,8 @@ def create_thread_from_message(ctx: RequestContext) -> Any:
         body["name"],
         backend.bot_user.id,
         message_id=message.id,
-        auto_archive_duration=body.get("auto_archive_duration", 1440),
-        rate_limit_per_user=body.get("rate_limit_per_user") or 0,
+        auto_archive_duration=body.get("auto_archive_duration"),
+        rate_limit_per_user=body.get("rate_limit_per_user"),
     )
     return _created_thread(ctx, thread)
 

@@ -21,7 +21,7 @@ from ..backend.errors import BackendError, UnavailableGuildRequest
 from ..backend.models import Channel, Message
 from ..enums import CallbackType
 from ..types import HttpLogEntry
-from ._inputs import NO_EFFECT, PENDING_INPUTS, QUERY, QUERY_REFUSED, Validator, snowflake
+from ._inputs import NO_EFFECT, QUERY, QUERY_REFUSED, Validator, snowflake
 
 
 class RouteNotImplemented(BackendError):
@@ -136,7 +136,7 @@ class RequestContext:
         ignore = ignore or {}
         key = (self.method, self.template, "body")
         for name in ignore:
-            if name not in NO_EFFECT.get(key, {}) and name not in PENDING_INPUTS.get(key, {}):
+            if name not in NO_EFFECT.get(key, {}):
                 raise AssertionError(f"Undocumented ignored input: {key}: {name}")
         return self._fields(body, schema, ignore, reject, required)
 
@@ -432,7 +432,7 @@ def _query_fields(ctx: RequestContext, supplied: Mapping[str, Any]) -> _QueryMap
         cursors = {"before", "after", "around"}.intersection(options)
         if len(cursors) > 1:
             raise errors.invalid_form_body(f"Conflicting cursors: {', '.join(sorted(cursors))}")
-    hidden = frozenset(PENDING_INPUTS.get(key, {})) | frozenset(NO_EFFECT.get(key, {}))
+    hidden = frozenset(NO_EFFECT.get(key, {}))
     for name in hidden:
         options.pop(name, None)
     active = frozenset(schema) - hidden

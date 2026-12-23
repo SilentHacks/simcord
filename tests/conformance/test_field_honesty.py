@@ -39,14 +39,14 @@ async def test_unsupported_field_is_not_swallowable_as_httpexception(env):
     assert not issubclass(router.UnsupportedField, discord.HTTPException)
 
     guild = env.bot.get_guild(env.guild.id)
-    vc = await guild.create_voice_channel("Voice")
+    channel = await guild.create_text_channel("news")
     await env.settle()
 
-    # discord.py's VoiceChannel.edit forwards video_quality_mode, which simcord
-    # does not model: the edit must raise loudly rather than appear to succeed.
+    # Changing a channel's type is not modelled: the edit must raise loudly
+    # rather than appear to succeed.
     with pytest.raises(router.UnsupportedField):
         try:
-            await vc.edit(video_quality_mode=discord.VideoQualityMode.full)
+            await channel.edit(type=discord.ChannelType.news)
         except discord.HTTPException:  # pragma: no cover - would mean the gap was swallowed
             pytest.fail("a parity gap was disguised as discord.HTTPException")
 
@@ -190,12 +190,11 @@ async def test_guild_edit_channel_pointers_apply(env):
 # --- create-projection honesty: the same guarantee at creation time ----------
 
 
-async def test_create_voice_channel_unmodelled_field_rejected(env):
-    """An unmodelled create field surfaces loudly, not as a swallowable error."""
-    guild = env.bot.get_guild(env.guild.id)
+async def test_create_channel_unmodelled_field_rejected(env):
+    """A create field that kind of channel lacks surfaces loudly, not as a swallowable error."""
     with pytest.raises(router.UnsupportedField):
         try:
-            await guild.create_voice_channel("V", video_quality_mode=discord.VideoQualityMode.full)
+            await env.bot.http.create_channel(env.guild.id, 0, name="text", default_sort_order=1)
         except discord.HTTPException:  # pragma: no cover - would mean the gap was swallowed
             pytest.fail("a create parity gap was disguised as discord.HTTPException")
 

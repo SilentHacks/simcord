@@ -83,6 +83,7 @@ class GuildMixin(BackendBase):
             permissions=bot_permissions.value,
             position=1,
             managed=True,
+            bot_id=self.bot_user.id,
         )
         guild.roles[bot_role.id] = bot_role
         self.add_member(guild_id, self.bot_user.id, roles=[bot_role.id])

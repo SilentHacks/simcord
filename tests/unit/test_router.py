@@ -97,15 +97,15 @@ def test_snowflakes_are_monotonic_and_timestamped():
     assert discord.utils.snowflake_time(flakes[0]).year >= 2026
 
 
-def test_query_map_forbids_reading_undeclared_or_pending_options():
+def test_query_map_forbids_reading_undeclared_or_ignored_options():
     backend = Backend()
     guild = backend.create_guild("g")
-    # GET /guilds/{guild_id} has with_counts in PENDING_INPUTS, so no active options.
+    # The prune estimate accepts ``days`` but documents that it has no effect.
     ctx = router.RequestContext(
-        backend, {"guild_id": str(guild.id)}, method="GET", template="/guilds/{guild_id}"
+        backend, {"guild_id": str(guild.id)}, method="GET", template="/guilds/{guild_id}/prune"
     )
     q = router._query_fields(ctx, {})
-    for bad in ("undeclared", "with_counts"):
+    for bad in ("undeclared", "days"):
         with pytest.raises(AssertionError, match="undeclared query option"):
             _ = bad in q
         with pytest.raises(AssertionError, match="undeclared query option"):

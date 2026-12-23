@@ -29,41 +29,21 @@ from .channels import (
     parse_overwrites,
     require_category,
     require_overwrite_authority,
+    type_settings,
     validate_channel_fields,
 )
 
 
-@route("POST", "/guilds")
-def create_guild(ctx: RequestContext) -> Any:
-    # A bot that creates a guild becomes its owner, exactly as on real Discord.
-    # ``icon`` is accepted and discarded: there is no image rendering offline.
-    backend = ctx.backend
-    body = ctx.fields({"name": text}, required=("name",), ignore={"icon": nullable(text)})
-    guild = backend.create_guild(body["name"] or "Guild", owner_id=backend.bot_user.id)
-    return dict(serializers.guild_payload(backend, guild))
-
-
 @route("GET", "/guilds/{guild_id}")
 def get_guild(ctx: RequestContext) -> Any:
-    return dict(serializers.guild_payload(ctx.backend, ctx.backend.get_guild(ctx.int_arg("guild_id"))))
-
-
-@route("DELETE", "/guilds/{guild_id}")
-def delete_guild(ctx: RequestContext) -> Any:
-    # Guild.delete() is owner-only on real Discord — there is no permission that
-    # grants it. The bot is never an owner by default, so this 403s unless a test
-    # has made the bot own the guild. discord.py marks the wrapper deprecated, but
-    # the DELETE /guilds/{id} route still exists, so we keep it for parity.
-    backend = ctx.backend
-    guild_id = ctx.int_arg("guild_id")
-    guild = backend.get_guild(guild_id)
-    if guild.owner_id != backend.bot_user.id:
-        raise errors.missing_permissions()
-    backend.remove_guild(guild_id)
+    guild = ctx.backend.get_guild(ctx.int_arg("guild_id"))
+    with_counts = ctx.query.get("with_counts", False)
+    return dict(serializers.guild_payload(ctx.backend, guild, with_counts=with_counts))
 
 
 # Guild fields a bot can edit (`Guild.edit`), mapped 1:1 onto the backend model.
 # Nullable fields may be set to None to clear them; channel ids are coerced to int.
+_GUILD_CHANNELS = ("afk_channel_id", "system_channel_id", "rules_channel_id", "public_updates_channel_id")
 _GUILD_EDITABLE = {
     "name": text,
     "description": nullable(text),
@@ -72,10 +52,7 @@ _GUILD_EDITABLE = {
     "verification_level": partial(integer, minimum=0, maximum=4),
     "default_message_notifications": partial(integer, minimum=0, maximum=1),
     "explicit_content_filter": partial(integer, minimum=0, maximum=2),
-    "afk_channel_id": nullable(snowflake),
-    "system_channel_id": nullable(snowflake),
-    "rules_channel_id": nullable(snowflake),
-    "public_updates_channel_id": nullable(snowflake),
+    **{name: nullable(snowflake) for name in _GUILD_CHANNELS},
 }
 
 
@@ -85,8 +62,16 @@ def edit_guild(ctx: RequestContext) -> Any:
     guild_id = ctx.int_arg("guild_id")
     ctx.require_guild_permissions(guild_id, "manage_guild")
     changes = ctx.fields(_GUILD_EDITABLE)
-    before = backend.audit_fields(backend.get_guild(guild_id))
-    guild = backend.edit_guild(guild_id, changes)
+    guild = backend.get_guild(guild_id)
+    for name in changes.keys() & _GUILD_CHANNELS:
+        if changes[name] is None:
+            continue
+        if changes[name] not in guild.channel_ids:
+            raise errors.invalid_form_body(f"{name} must be a channel in this guild")
+        if name == "afk_channel_id" and backend.channels[changes[name]].type != ChannelType.VOICE:
+            raise errors.invalid_form_body("afk_channel_id must be a voice channel")
+    before = backend.audit_fields(guild)
+    backend.edit_guild(guild_id, changes)
     ctx.audit(
         guild_id,
         AuditLogAction.GUILD_UPDATE,
@@ -117,37 +102,29 @@ def create_guild_channel(ctx: RequestContext) -> Any:
     normalized_body = {} if ctx.json is None else dict(object_value(ctx.json, "body"))
     if normalized_body.get("nsfw") is False:
         normalized_body.pop("nsfw")
-    # Scalar fields mapped 1:1 onto the Channel model; overwrites are applied
-    # separately. Anything else discord.py can send on create (video_quality_mode,
-    # default_* forum settings, ...) is unmodelled and so fails loudly rather than
-    # being silently dropped.
+    channel_type = integer(normalized_body.get("type", ChannelType.TEXT), "type")
+    # Scalar fields are mapped 1:1 onto the Channel model; the rest need parsing first.
     body = ctx.fields(
-        CHANNEL_VALIDATORS,
+        {**CHANNEL_VALIDATORS, **type_settings(channel_type)},
         required=("name",),
         reject={"nsfw": "NSFW channel features are not supported."},
         body=normalized_body,
     )
-    channel_type = body.get("type", ChannelType.TEXT)
     validate_channel_fields(body, channel_type)
     require_category(ctx, guild_id, channel_type, body.get("parent_id"))
     overwrites = parse_overwrites(ctx, body.get("permission_overwrites", []))
     if overwrites:
         require_overwrite_authority(ctx, guild_id, overwrites=overwrites)
-    fields: dict[str, Any] = {}
-    for key in ("topic", "rate_limit_per_user", "bitrate", "user_limit", "rtc_region"):
-        if body.get(key) is not None:
-            fields[key] = body[key]
-    if "flags" in body:
-        fields["flags"] = body["flags"]
     if "available_tags" in body:
-        fields["available_tags"] = forum_tags(ctx, body["available_tags"])
-    if body.get("parent_id") is not None:
-        fields["parent_id"] = body["parent_id"]
-    if body.get("position") is not None:
-        fields["position"] = body["position"]
+        body["available_tags"] = forum_tags(ctx, body["available_tags"])
+    fields = {
+        key: value
+        for key, value in body.items()
+        if value is not None and key not in ("name", "type", "permission_overwrites")
+    }
     channel = backend.create_channel(
         guild_id,
-        body.get("name"),
+        body["name"],
         type=channel_type,
         overwrites=overwrites,
         **fields,
@@ -623,7 +600,9 @@ def create_role(ctx: RequestContext) -> Any:
     bot_id = backend.bot_user.id
     ctx.require_guild_permissions(guild_id, "manage_roles")
     body = ctx.fields(_ROLE_SCHEMA)
-    new_permissions = body.get("permissions") or 0
+    new_permissions = body.get("permissions")
+    if new_permissions is None:
+        new_permissions = backend.get_guild(guild_id).everyone_role.permissions
     backend.require_can_grant(guild_id, bot_id, new_permissions)
     # Newer discord.py sends the gradient-colour object; we model a single colour,
     # so honour its primary (mirrors edit_role).

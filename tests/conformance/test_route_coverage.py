@@ -15,7 +15,6 @@ import ast
 import inspect
 import re
 import textwrap
-from importlib.metadata import version
 
 import pytest
 from _world import build_world, resolve, state
@@ -24,7 +23,7 @@ from discord.webhook.async_ import AsyncWebhookAdapter
 
 from simcord import parity
 from simcord.http import router
-from simcord.http._inputs import NO_EFFECT, PENDING_INPUTS, QUERY, QUERY_REFUSED, timestamp
+from simcord.http._inputs import NO_EFFECT, QUERY, QUERY_REFUSED, timestamp
 from simcord.http.router import BackendError, RouteNotImplemented, UnsupportedField, dispatch
 
 
@@ -198,15 +197,10 @@ def test_rest_input_inventory_partitions_options():
     assert QUERY.keys() | QUERY_REFUSED.keys() <= implemented
     for route in QUERY.keys() & QUERY_REFUSED.keys():
         assert QUERY[route].keys().isdisjoint(QUERY_REFUSED[route])
-    for key in NO_EFFECT.keys() & PENDING_INPUTS.keys():
-        assert NO_EFFECT[key].keys().isdisjoint(PENDING_INPUTS[key])
-    for inventory in (NO_EFFECT, PENDING_INPUTS):
-        for (method, path, location), options in inventory.items():
-            assert (method, path) in implemented
-            if location == "query":
-                assert options.keys() <= QUERY[method, path].keys()
-    if int(version("simcord").split(".", 1)[0]) >= 5:
-        assert not PENDING_INPUTS, "Resolve all pending REST inputs before releasing SimCord 5"
+    for (method, path, location), options in NO_EFFECT.items():
+        assert (method, path) in implemented
+        if location == "query":
+            assert options.keys() <= QUERY[method, path].keys()
 
 
 @pytest.mark.parametrize("method,template", QUERY)
@@ -258,7 +252,7 @@ def test_query_options_are_used_or_listed_without_effect(monkeypatch, method, te
         return Observed(result._values, result._allowed, result._route)
 
     monkeypatch.setattr(router, "_query_fields", observe)
-    ignored = NO_EFFECT.get(key, {}).keys() | PENDING_INPUTS.get(key, {}).keys()
+    ignored = NO_EFFECT.get(key, {}).keys()
     for name in QUERY[method, template].keys() - ignored:
         world = build_world()
         backend = world.backend

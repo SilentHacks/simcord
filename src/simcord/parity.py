@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from .http import routes as _routes  # noqa: F401  — importing registers every route handler
-from .http._inputs import NO_EFFECT, PENDING_INPUTS, QUERY, QUERY_REFUSED
+from .http._inputs import NO_EFFECT, QUERY, QUERY_REFUSED
 from .http.router import _ROUTES
 
 # Documented Discord literal routes absent from discord.py's HTTPClient that
@@ -110,7 +110,9 @@ def _grouped_tables(
 #
 # * ``start_group`` — creating a group DM is a user-account-only action; bots
 #   cannot open group DMs at all.
-OUT_OF_SCOPE = frozenset({"start_group"})
+# * ``create_guild``, ``delete_guild`` — Discord removed both from apps in 2025, and
+#   gave the guilds bots owned to people. ``env.create_guild()`` is test setup.
+OUT_OF_SCOPE = frozenset({"start_group", "create_guild", "delete_guild"})
 
 # discord.py HTTPClient members that are not REST endpoints (transport plumbing,
 # the gateway, the CDN), so they have no route to compare against.
@@ -291,25 +293,17 @@ def inputs_section() -> str:
             QUERY.get((method, path), {}).keys() | QUERY_REFUSED.get((method, path), {}).keys()
         ):
             refused = QUERY_REFUSED.get((method, path), {}).get(name)
-            pending = PENDING_INPUTS.get(key, {}).get(name)
             ignored = NO_EFFECT.get(key, {}).get(name)
             if refused is not None:
                 status = f"Refused: {refused}"
-            elif pending is not None:
-                status = f"Pending {pending}; currently has no effect."
             elif ignored is not None:
                 status = f"No effect: {ignored}"
             else:
                 status = "Implemented"
             lines.append(f"| `{method} {path}` | `{name}` | {status} |")
     lines += ["", "| Route | Body input accepted without effect | Reason |", "| --- | --- | --- |"]
-    for key in sorted(NO_EFFECT.keys() | PENDING_INPUTS.keys()):
-        method, path, location = key
+    for (method, path, location), entries in sorted(NO_EFFECT.items()):
         if location == "body":
-            entries = {
-                **NO_EFFECT.get(key, {}),
-                **{name: f"Pending {item}." for name, item in PENDING_INPUTS.get(key, {}).items()},
-            }
             lines += [
                 f"| `{method} {path}` | `{name}` | {reason} |" for name, reason in sorted(entries.items())
             ]

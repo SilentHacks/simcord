@@ -45,13 +45,19 @@ class Channel:
     last_message_id: int | None = None
     recipient_ids: list[int] = field(default_factory=list)  # DM channels
     slowmode_until: dict[int, datetime] = field(default_factory=dict)  # by user id
+    # What a new thread gets when its creator does not say
+    default_auto_archive_duration: int | None = None
+    default_thread_rate_limit_per_user: int = 0
     # Voice/stage-only fields
     bitrate: int = 64000
     user_limit: int = 0
     rtc_region: str | None = None
+    video_quality_mode: int = 1
     # Forum-only fields
     available_tags: list[dict[str, Any]] = field(default_factory=list)
     default_reaction_emoji: dict[str, Any] | None = None
+    default_sort_order: int | None = None
+    default_forum_layout: int = 0
     # Thread-only fields
     owner_id: int | None = None
     thread_metadata: ThreadMetadata | None = None

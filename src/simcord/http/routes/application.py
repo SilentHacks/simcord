@@ -46,7 +46,8 @@ def get_guilds(ctx: RequestContext) -> Any:
         before=ctx.query.get("before"),
         after=ctx.query.get("after"),
     )
-    return [dict(serializers.guild_payload(backend, g)) for g in guilds]
+    with_counts = ctx.query.get("with_counts", False)
+    return [dict(serializers.guild_payload(backend, g, with_counts=with_counts)) for g in guilds]
 
 
 @route("DELETE", "/users/@me/guilds/{guild_id}")

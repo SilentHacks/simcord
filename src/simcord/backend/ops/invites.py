@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import datetime
+from typing import TYPE_CHECKING, cast
 
 from .. import errors, serializers
 from .._deadlines import parse_deadline
 from ..models import Invite
 from .base import BackendBase
+
+if TYPE_CHECKING:
+    from ..state import Backend
 
 
 class InviteMixin(BackendBase):
@@ -52,10 +56,10 @@ class InviteMixin(BackendBase):
             inviter_id=self.bot_user.id,
             created_at=self.now_iso(),
         )
-        guild.vanity_url_code = code
         self.invites[code] = invite
         self._invite_order[code] = self._registration_order()
         self._schedule_invite(invite)
+        cast("Backend", self).edit_guild(guild_id, {"vanity_url_code": code})
 
     def create_invite(
         self,
@@ -81,7 +85,7 @@ class InviteMixin(BackendBase):
         self.invites[invite.code] = invite
         self._invite_order[invite.code] = self._registration_order()
         self._schedule_invite(invite)
-        self.emit("INVITE_CREATE", serializers.invite_payload(self, invite, with_inviter=True))
+        self.emit("INVITE_CREATE", serializers.invite_payload(self, invite, with_guild=False))
         return invite
 
     def next_invite_deadline(self) -> datetime.datetime | None:

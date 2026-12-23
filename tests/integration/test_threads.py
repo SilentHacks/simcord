@@ -340,3 +340,41 @@ async def test_thread_delete_carries_only_the_documented_fields(env):
     await thread.delete()
     (payload,) = _sent(env, "THREAD_DELETE")
     assert set(payload) == {"id", "guild_id", "parent_id", "type"}
+
+
+async def _new_threads(env):
+    """A thread, a thread from a message, the bot's post and a webhook's post."""
+    guild = env.bot.get_guild(env.guild.id)
+    room = guild.get_channel(env.guild.create_text_channel("room").id)
+    forum = guild.get_channel(env.guild.create_forum_channel("posts").id)
+
+    async def start(**given):
+        hook = await forum.create_webhook(name="hook")
+        message = await room.send("source")
+        posted = await hook.send("post", thread_name="hooked", wait=True)
+        return [
+            await room.create_thread(name="plain", type=discord.ChannelType.public_thread, **given),
+            await message.create_thread(name="from message", **given),
+            (await forum.create_thread(name="post", content="post", **given)).thread,
+            await env.bot.fetch_channel(posted.channel.id),
+        ]
+
+    return room, forum, start
+
+
+async def test_new_threads_take_their_parents_defaults(env):
+    room, forum, start = await _new_threads(env)
+
+    def settings(threads):
+        return [(t.auto_archive_duration, t.slowmode_delay) for t in threads]
+
+    assert settings(await start()) == [(1440, 0), (1440, 0), (4320, 0), (4320, 0)]
+    old = await start()
+    await room.edit(default_auto_archive_duration=60, default_thread_slowmode_delay=5)
+    await forum.edit(default_auto_archive_duration=10080, default_thread_slowmode_delay=10)
+    assert settings(await start()) == [(60, 5), (60, 5), (10080, 10), (10080, 10)]
+    # What the creator says wins, even when it is the usual value or zero.
+    chosen = await start(auto_archive_duration=1440, slowmode_delay=0)
+    assert settings(chosen[:3]) == [(1440, 0)] * 3
+    # The defaults are copied when a thread starts, not followed afterwards.
+    assert settings([await env.bot.fetch_channel(t.id) for t in old]) == settings(old)

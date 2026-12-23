@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     from _pytest.python import Metafunc
 
 from simcord.backend.errors import BackendError
-from simcord.http._inputs import NO_EFFECT, PENDING_INPUTS
+from simcord.http._inputs import NO_EFFECT
 from simcord.http.router import RequestContext, RouteNotImplemented, UnsupportedField, dispatch
 from simcord.parity import implemented_routes
 
@@ -276,7 +276,6 @@ def _valid_base(route: tuple[str, str], w: World) -> dict[str, Any]:
         ("POST", "/channels/{channel_id}/threads"): {"name": "th"},
         ("POST", "/channels/{channel_id}/webhooks"): {"name": "wh"},
         ("PUT", "/channels/{channel_id}/permissions/{target_id}"): {"type": 0},
-        ("POST", "/guilds"): {"name": "Guild"},
         ("POST", "/guilds/{guild_id}/auto-moderation/rules"): {
             "name": "rule",
             "event_type": 1,
@@ -321,7 +320,9 @@ def _sample_value(route: tuple[str, str], key: str, w: World) -> Any:
         if "stage-instances" in route[1]:
             return w.stage
         return w.text
-    if key in ("afk_channel_id", "system_channel_id", "rules_channel_id", "public_updates_channel_id"):
+    if key == "afk_channel_id":
+        return w.voice
+    if key in ("system_channel_id", "rules_channel_id", "public_updates_channel_id"):
         return w.text
     if key == "parent_id":
         return None
@@ -403,7 +404,7 @@ def _sample_value(route: tuple[str, str], key: str, w: World) -> Any:
         return 2
     if key == "bitrate":
         return 64000
-    if key == "auto_archive_duration":
+    if key in ("auto_archive_duration", "default_auto_archive_duration"):
         return 60
     if key == "flags":
         return 0
@@ -616,13 +617,7 @@ def test_discarded_inputs_are_in_public_inventory(monkeypatch):
     b.interactions[world.callback_id].type = 3
     callback = f"/interactions/{world.callback_id}/{world.callback_token}/callback"
     dispatch(b, "POST", callback, json={"type": 7, "data": {"content": "Updated"}})
-    public = {
-        (*key, name)
-        for inventory in (NO_EFFECT, PENDING_INPUTS)
-        for key, names in inventory.items()
-        if key[-1] == "body"
-        for name in names
-    }
+    public = {(*key, name) for key, names in NO_EFFECT.items() if key[-1] == "body" for name in names}
     assert ignored == public
 
 

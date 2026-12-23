@@ -66,7 +66,11 @@ def guild_invites(ctx: RequestContext) -> Any:
 
 @route("GET", "/invites/{code}")
 def get_invite(ctx: RequestContext) -> Any:
-    return serializers.invite_payload(ctx.backend, ctx.backend.get_invite(ctx.args["code"]))
+    return serializers.invite_payload(
+        ctx.backend,
+        ctx.backend.get_invite(ctx.args["code"]),
+        with_counts=ctx.query.get("with_counts", False),
+    )
 
 
 @route("DELETE", "/invites/{code}")
