@@ -297,13 +297,21 @@ def thread_payload(backend: BackendBase, thread: Channel) -> thread_types.Thread
     )
 
 
-def thread_member_payload(thread: Channel, user_id: int) -> dict[str, Any]:
-    return {
+def thread_member_payload(
+    thread: Channel, user_id: int, *, backend: BackendBase | None = None
+) -> dict[str, Any]:
+    """A thread member; pass ``backend`` to include the server member, if they still are one."""
+    payload: dict[str, Any] = {
         "id": str(thread.id),
         "user_id": str(user_id),
         "join_timestamp": thread.thread_members[user_id],
         "flags": 0,
     }
+    if backend is not None and thread.guild_id is not None:
+        guild = backend.get_guild(thread.guild_id)
+        if user_id in guild.members:
+            payload["member"] = member_payload(backend, guild, guild.members[user_id])
+    return payload
 
 
 def thread_list_payload(

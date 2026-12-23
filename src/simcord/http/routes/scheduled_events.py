@@ -8,6 +8,7 @@ from ...backend import errors, serializers
 from ...backend.access import channel_accessible
 from ...enums import AuditLogAction
 from .._inputs import int_choice, nullable, object_value, snowflake, text, timestamp
+from .._paging import page
 from ..router import RequestContext, route
 
 _VOICE_ENTITY_TYPES = (1, 2)  # STAGE_INSTANCE, VOICE
@@ -225,17 +226,17 @@ def get_scheduled_event_users(ctx: RequestContext) -> Any:
     _require_event_view(ctx, event)
     guild = backend.get_guild(guild_id)
     before = ctx.query.get("before")
-    after = ctx.query.get("after", 0)
-    limit = ctx.query.get("limit", 100)
-    users = sorted(
-        uid
-        for uid in event.user_ids
-        if uid in backend.users and (uid < before if before is not None else uid > after)
+    after = ctx.query.get("after")
+    users, _ = page(
+        event.user_ids,
+        ctx.query.get("limit", 100),
+        key=int,
+        before=before,
+        after=after if before is None else None,
     )
-    page = users[-limit:] if before is not None else users[:limit]
     with_member = ctx.query.get("with_member", False)
     out = []
-    for user_id in page:
+    for user_id in users:
         entry: dict[str, Any] = {
             "guild_scheduled_event_id": str(event.id),
             "user": serializers.user_payload(backend.users[user_id]),

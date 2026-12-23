@@ -83,7 +83,10 @@ SimCord policy: conflicting history cursors and malformed REST input without a
 recorded endpoint-specific code use Discord's `400` / `50035` (Invalid Form Body).
 A voice-state edit's supplied channel must match the user's connected channel.
 A stage's linked event must belong to that stage channel.
-Archived-thread `limit` caps at 100 (Discord does not document an upper bound).
+Archived-thread `limit` caps at 100 and defaults to 50 (Discord documents neither).
+Threads archived, or messages pinned, at one virtual moment are stamped a microsecond
+apart, so a list that pages by time skips none of them. `fetch_members` on a thread is paged
+only with `with_member=true`, as Discord documents before API v11, and by policy in user ID order.
 Scheduled-event subscriber paging (`GET /guilds/{guild_id}/scheduled-events/{event_id}/users`)
 follows Discord's documented ascending-by-user-ID order; discord.py's own paging
 expects the opposite order and repeats rows above 100.
@@ -138,23 +141,23 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | `GET /channels/{channel_id}/messages` | `around` | Implemented |
 | `GET /channels/{channel_id}/messages` | `before` | Implemented |
 | `GET /channels/{channel_id}/messages` | `limit` | Implemented |
-| `GET /channels/{channel_id}/messages/pins` | `before` | Pending S27; currently has no effect. |
-| `GET /channels/{channel_id}/messages/pins` | `limit` | Pending S27; currently has no effect. |
+| `GET /channels/{channel_id}/messages/pins` | `before` | Implemented |
+| `GET /channels/{channel_id}/messages/pins` | `limit` | Implemented |
 | `GET /channels/{channel_id}/messages/{message_id}/reactions/{emoji}` | `after` | Implemented |
 | `GET /channels/{channel_id}/messages/{message_id}/reactions/{emoji}` | `limit` | Implemented |
-| `GET /channels/{channel_id}/messages/{message_id}/reactions/{emoji}` | `type` | Pending S25; currently has no effect. |
+| `GET /channels/{channel_id}/messages/{message_id}/reactions/{emoji}` | `type` | Implemented |
 | `GET /channels/{channel_id}/polls/{message_id}/answers/{answer_id}` | `after` | Implemented |
 | `GET /channels/{channel_id}/polls/{message_id}/answers/{answer_id}` | `limit` | Implemented |
-| `GET /channels/{channel_id}/thread-members` | `after` | Pending S26; currently has no effect. |
-| `GET /channels/{channel_id}/thread-members` | `limit` | Pending S26; currently has no effect. |
-| `GET /channels/{channel_id}/thread-members` | `with_member` | Pending S26; currently has no effect. |
-| `GET /channels/{channel_id}/thread-members/{user_id}` | `with_member` | Pending S26; currently has no effect. |
-| `GET /channels/{channel_id}/threads/archived/private` | `before` | Pending S25; currently has no effect. |
-| `GET /channels/{channel_id}/threads/archived/private` | `limit` | Pending S25; currently has no effect. |
-| `GET /channels/{channel_id}/threads/archived/public` | `before` | Pending S25; currently has no effect. |
-| `GET /channels/{channel_id}/threads/archived/public` | `limit` | Pending S25; currently has no effect. |
-| `GET /channels/{channel_id}/users/@me/threads/archived/private` | `before` | Pending S25; currently has no effect. |
-| `GET /channels/{channel_id}/users/@me/threads/archived/private` | `limit` | Pending S25; currently has no effect. |
+| `GET /channels/{channel_id}/thread-members` | `after` | Implemented |
+| `GET /channels/{channel_id}/thread-members` | `limit` | Implemented |
+| `GET /channels/{channel_id}/thread-members` | `with_member` | Implemented |
+| `GET /channels/{channel_id}/thread-members/{user_id}` | `with_member` | Implemented |
+| `GET /channels/{channel_id}/threads/archived/private` | `before` | Implemented |
+| `GET /channels/{channel_id}/threads/archived/private` | `limit` | Implemented |
+| `GET /channels/{channel_id}/threads/archived/public` | `before` | Implemented |
+| `GET /channels/{channel_id}/threads/archived/public` | `limit` | Implemented |
+| `GET /channels/{channel_id}/users/@me/threads/archived/private` | `before` | Implemented |
+| `GET /channels/{channel_id}/users/@me/threads/archived/private` | `limit` | Implemented |
 | `GET /guilds/{guild_id}` | `with_counts` | Pending S26; currently has no effect. |
 | `GET /guilds/{guild_id}/audit-logs` | `action_type` | Implemented |
 | `GET /guilds/{guild_id}/audit-logs` | `after` | Implemented |

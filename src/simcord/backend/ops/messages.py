@@ -655,12 +655,22 @@ class MessageMixin(BackendBase):
         if message.pinned == pinned:
             return
         self._index_message(message, remove=True)
+        message.pinned_at = (
+            self.distinct_stamp(
+                m.pinned_at for m in self.iter_messages(channel_id, pinned=True) if m.pinned_at
+            )
+            if pinned
+            else None
+        )
         message.pinned = pinned
         self._index_message(message)
         channel = self.get_channel(channel_id)
         # SimCord policy: Discord documents these three events but not their order.
         self.emit("MESSAGE_UPDATE", dict(serializers.message_payload(self, message)))
-        payload: dict[str, Any] = {"channel_id": str(channel_id), "last_pin_timestamp": self.now_iso()}
+        payload: dict[str, Any] = {
+            "channel_id": str(channel_id),
+            "last_pin_timestamp": message.pinned_at or self.now_iso(),
+        }
         if channel.guild_id is not None:
             payload["guild_id"] = str(channel.guild_id)
         self.emit("CHANNEL_PINS_UPDATE", payload)

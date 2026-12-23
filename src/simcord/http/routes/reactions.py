@@ -7,6 +7,7 @@ from urllib.parse import unquote
 
 from ...backend import serializers
 from .._access import require_text_access
+from .._paging import page
 from ..router import RequestContext, route
 
 
@@ -79,10 +80,12 @@ def get_reaction_users(ctx: RequestContext) -> Any:
         ctx.int_arg("channel_id"), ctx.int_arg("message_id"), "read_message_history", denied_code=50001
     )
     reaction = message.reaction_for(_emoji(ctx))
-    if reaction is None:
-        return []
-    after = ctx.query.get("after", 0)
-    users = sorted(uid for uid in reaction.user_ids if uid > after)
-    return [
-        dict(serializers.user_payload(backend.get_user(uid))) for uid in users[: ctx.query.get("limit", 25)]
-    ]
+    # SimCord has no burst reactions, so that list is always empty.
+    burst = ctx.query.get("type", 0) == 1
+    users, _ = page(
+        [] if reaction is None or burst else reaction.user_ids,
+        ctx.query.get("limit", 25),
+        key=int,
+        after=ctx.query.get("after"),
+    )
+    return [dict(serializers.user_payload(backend.get_user(uid))) for uid in users]

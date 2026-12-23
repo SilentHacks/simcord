@@ -236,13 +236,6 @@ QUERY_REFUSED = {
 }
 
 PENDING_INPUTS = {
-    ("GET", _CHANNEL + "/messages/pins", "query"): {"before": "S27", "limit": "S27"},
-    ("GET", _REACTIONS, "query"): {"type": "S25"},
-    ("GET", _CHANNEL + "/thread-members", "query"): {"with_member": "S26", "after": "S26", "limit": "S26"},
-    ("GET", _CHANNEL + "/thread-members/{user_id}", "query"): {"with_member": "S26"},
-    ("GET", _CHANNEL + "/threads/archived/public", "query"): {"before": "S25", "limit": "S25"},
-    ("GET", _CHANNEL + "/threads/archived/private", "query"): {"before": "S25", "limit": "S25"},
-    ("GET", _CHANNEL + "/users/@me/threads/archived/private", "query"): {"before": "S25", "limit": "S25"},
     ("GET", _GUILD, "query"): {"with_counts": "S26"},
     ("GET", "/invites/{code}", "query"): {"with_counts": "S26"},
     ("GET", "/users/@me/guilds", "query"): {"with_counts": "S26"},

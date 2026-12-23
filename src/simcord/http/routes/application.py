@@ -6,6 +6,7 @@ from typing import Any
 
 from ...backend import serializers
 from .._inputs import nullable, snowflake, text
+from .._paging import page
 from ..router import RequestContext, route
 
 
@@ -38,14 +39,14 @@ def get_guilds(ctx: RequestContext) -> Any:
     # the before-strategy walks ``data[0]`` downward — both consume ascending
     # order). simcord worlds are small, so one batch usually returns them all.
     backend = ctx.backend
-    limit = ctx.query.get("limit", 200)
-    guilds = sorted(backend.guilds.values(), key=lambda g: g.id)
-    if "before" in ctx.query:
-        guilds = [g for g in guilds if g.id < ctx.query["before"]]
-    if "after" in ctx.query:
-        guilds = [g for g in guilds if g.id > ctx.query["after"]]
-    page = guilds[-limit:] if "before" in ctx.query and "after" not in ctx.query else guilds[:limit]
-    return [dict(serializers.guild_payload(backend, g)) for g in page]
+    guilds, _ = page(
+        backend.guilds.values(),
+        ctx.query.get("limit", 200),
+        key=lambda g: g.id,
+        before=ctx.query.get("before"),
+        after=ctx.query.get("after"),
+    )
+    return [dict(serializers.guild_payload(backend, g)) for g in guilds]
 
 
 @route("DELETE", "/users/@me/guilds/{guild_id}")

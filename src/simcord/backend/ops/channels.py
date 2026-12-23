@@ -182,8 +182,17 @@ class ChannelMixin(BackendBase):
         if overwrites is not None:
             channel.overwrites = overwrites
         if thread_metadata and channel.thread_metadata is not None:
+            meta = channel.thread_metadata
+            old = (meta.archived, meta.auto_archive_duration)
             for attr, value in thread_metadata.items():
-                setattr(channel.thread_metadata, attr, value)
+                setattr(meta, attr, value)
+            if (meta.archived, meta.auto_archive_duration) != old:
+                siblings = self.archived_threads(channel.parent_id or 0, types=(channel.type,))
+                meta.archive_timestamp = self.distinct_stamp(
+                    thread.thread_metadata.archive_timestamp
+                    for thread in siblings
+                    if thread.thread_metadata is not None and thread is not channel
+                )
         self.announce_channel_update(channel.id)
         bot_id = self.bot_user.id
         if (
@@ -264,11 +273,7 @@ class ChannelMixin(BackendBase):
         self.require_thread_mutable(channel_id, actor_id, sending=True)
         channel = self.get_channel(channel_id)
         if channel.is_thread and channel.thread_metadata and channel.thread_metadata.archived:
-            self.edit_channel(
-                channel.id,
-                {},
-                thread_metadata={"archived": False, "archive_timestamp": self.now_iso()},
-            )
+            self.edit_channel(channel.id, {}, thread_metadata={"archived": False})
 
     def add_thread_member(self, thread_id: int, user_id: int, *, actor_id: int | None = None) -> Channel:
         """Add a member; ``actor_id`` names whoever added them, if not themselves."""
@@ -329,10 +334,8 @@ class ChannelMixin(BackendBase):
             and not t.thread_metadata.archived
         ]
 
-    def archived_threads(self, channel_id: int, *, private: bool) -> list[Channel]:
-        kinds = (
-            (ChannelType.PRIVATE_THREAD,) if private else (ChannelType.NEWS_THREAD, ChannelType.PUBLIC_THREAD)
-        )
+    def archived_threads(self, channel_id: int, *, types: Iterable[int]) -> list[Channel]:
+        kinds = tuple(types)
         return [
             t
             for t in self.channels.values()

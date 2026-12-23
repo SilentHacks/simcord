@@ -81,6 +81,7 @@ class Message:
     type: int = 0
     flags: int = 0
     pinned: bool = False
+    pinned_at: str | None = None
     tts: bool = False
     embeds: list[dict[str, Any]] = field(default_factory=list)
     components: list[dict[str, Any]] = field(default_factory=list)

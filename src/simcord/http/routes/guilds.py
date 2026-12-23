@@ -6,7 +6,7 @@ from functools import partial
 from typing import Any
 
 from ...backend import errors, serializers
-from ...backend.access import channel_viewable
+from ...backend.access import channel_accessible, channel_viewable
 from ...enums import AuditLogAction, ChannelType
 from .._inputs import (
     DELETE_MESSAGE_SECONDS,
@@ -20,6 +20,7 @@ from .._inputs import (
     text,
     timestamp,
 )
+from .._paging import page
 from ..router import RequestContext, route
 from .channels import (
     CHANNEL_VALIDATORS,
@@ -97,7 +98,12 @@ def edit_guild(ctx: RequestContext) -> Any:
 @route("GET", "/guilds/{guild_id}/threads/active")
 def active_guild_threads(ctx: RequestContext) -> Any:
     backend = ctx.backend
-    threads = backend.active_threads(ctx.int_arg("guild_id"))
+    threads = [
+        thread
+        for thread in backend.active_threads(ctx.int_arg("guild_id"))
+        if channel_accessible(backend, thread.id, backend.bot_user.id)
+    ]
+    threads.sort(key=lambda thread: thread.id, reverse=True)
     return serializers.thread_list_payload(backend, threads)
 
 
@@ -172,10 +178,13 @@ def list_members(ctx: RequestContext) -> Any:
     guild = backend.get_guild(ctx.int_arg("guild_id"))
     if not ctx.members_access:
         raise errors.missing_access()
-    limit = ctx.query.get("limit", 1)
-    after = ctx.query.get("after", 0)
-    members = [m for m in sorted(guild.members.values(), key=lambda m: m.user_id) if m.user_id > after]
-    return [dict(serializers.member_payload(backend, guild, m)) for m in members[:limit]]
+    members, _ = page(
+        guild.members.values(),
+        ctx.query.get("limit", 1),
+        key=lambda m: m.user_id,
+        after=ctx.query.get("after"),
+    )
+    return [dict(serializers.member_payload(backend, guild, m)) for m in members]
 
 
 @route("GET", "/guilds/{guild_id}/members/{user_id}")
@@ -465,12 +474,14 @@ def get_bans(ctx: RequestContext) -> Any:
     ctx.require_guild_permissions(guild_id, "ban_members", "view_audit_log", any_of=True)
     guild = ctx.backend.get_guild(guild_id)
     before = ctx.query.get("before")
-    after = ctx.query.get("after", 0)
-    limit = ctx.query.get("limit", 1000)
-    if before is not None:
-        ids = sorted(uid for uid in guild.bans if uid < before)[-limit:]
-    else:
-        ids = sorted(uid for uid in guild.bans if uid > after)[:limit]
+    after = ctx.query.get("after")
+    ids, _ = page(
+        guild.bans,
+        ctx.query.get("limit", 1000),
+        key=int,
+        before=before,
+        after=after if before is None else None,
+    )
     return [_ban_payload(ctx, uid, guild.bans[uid]) for uid in ids]
 
 

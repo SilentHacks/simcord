@@ -14,6 +14,7 @@ from ...enums import AuditLogAction, ChannelType, OverwriteType
 from .._access import require_text_access
 from .._helpers import message_response, prepare_bot_message
 from .._inputs import array_of, boolean, integer, nullable, object_value, snowflake, text
+from .._paging import moment, page
 from ..router import RequestContext, UnsupportedField, route
 
 
@@ -714,7 +715,15 @@ def remove_thread_member(ctx: RequestContext) -> Any:
 def list_thread_members(ctx: RequestContext) -> Any:
     ctx.require_channel_permissions(ctx.int_arg("channel_id"))
     thread = ctx.backend.get_thread(ctx.int_arg("channel_id"))
-    return [serializers.thread_member_payload(thread, uid) for uid in thread.thread_members]
+    if not ctx.members_access:
+        raise errors.missing_access()
+    limit = ctx.query.get("limit", 100)
+    after = ctx.query.get("after")
+    # Before API v11 this list is paged only when the server members are asked for.
+    if not ctx.query.get("with_member", False):
+        return [serializers.thread_member_payload(thread, uid) for uid in thread.thread_members]
+    user_ids, _ = page(thread.thread_members, limit, key=int, after=after)
+    return [serializers.thread_member_payload(thread, uid, backend=ctx.backend) for uid in user_ids]
 
 
 @route("GET", "/channels/{channel_id}/thread-members/{user_id}")
@@ -724,35 +733,54 @@ def get_thread_member(ctx: RequestContext) -> Any:
     user_id = ctx.int_arg("user_id")
     if user_id not in thread.thread_members:
         raise errors.unknown_member()
-    return serializers.thread_member_payload(thread, user_id)
+    with_member = ctx.query.get("with_member", False)
+    return serializers.thread_member_payload(thread, user_id, backend=ctx.backend if with_member else None)
 
 
-def _archived_threads(ctx: RequestContext, *, private: bool, joined_only: bool = False) -> dict[str, Any]:
+def _archived_threads(ctx: RequestContext, *types: ChannelType, joined: bool = False) -> dict[str, Any]:
+    """One page of archived threads.
+
+    The threads the bot joined page by thread ID; the other two lists page by
+    archive time. All are newest first.
+    """
     backend = ctx.backend
     parent = ctx.require_channel_permissions(ctx.int_arg("channel_id"), "read_message_history")
-    if private and not joined_only:
+    if ChannelType.PRIVATE_THREAD in types and not joined:
         ctx.require_channel_permissions(parent.id, "manage_threads")
-    threads = backend.archived_threads(ctx.int_arg("channel_id"), private=private)
-    if joined_only:
-        threads = [t for t in threads if backend.bot_user.id in t.thread_members]
-    threads = [t for t in threads if channel_accessible(backend, t.id, backend.bot_user.id)]
-    return serializers.thread_list_payload(backend, threads, has_more=False)
+    bot_id = backend.bot_user.id
+    before = ctx.query.get("before")
+
+    def archived_at(thread: Channel) -> Any:
+        return moment(thread.thread_metadata.archive_timestamp) if thread.thread_metadata else None
+
+    threads, has_more = page(
+        (
+            thread
+            for thread in backend.archived_threads(parent.id, types=types)
+            if channel_accessible(backend, thread.id, bot_id)
+            and (not joined or bot_id in thread.thread_members)
+        ),
+        ctx.query.get("limit", 50),
+        key=(lambda thread: thread.id) if joined else archived_at,
+        before=before if joined else moment(before),
+        newest_first=True,
+    )
+    return serializers.thread_list_payload(backend, threads, has_more=has_more)
 
 
 @route("GET", "/channels/{channel_id}/threads/archived/public")
 def archived_public_threads(ctx: RequestContext) -> Any:
-    return _archived_threads(ctx, private=False)
+    return _archived_threads(ctx, ChannelType.PUBLIC_THREAD, ChannelType.NEWS_THREAD)
 
 
 @route("GET", "/channels/{channel_id}/threads/archived/private")
 def archived_private_threads(ctx: RequestContext) -> Any:
-    return _archived_threads(ctx, private=True)
+    return _archived_threads(ctx, ChannelType.PRIVATE_THREAD)
 
 
 @route("GET", "/channels/{channel_id}/users/@me/threads/archived/private")
 def joined_archived_private_threads(ctx: RequestContext) -> Any:
-    # The `@me` variant is scoped to the private archived threads the bot joined.
-    return _archived_threads(ctx, private=True, joined_only=True)
+    return _archived_threads(ctx, ChannelType.PRIVATE_THREAD, joined=True)
 
 
 @route("POST", "/channels/{channel_id}/followers")

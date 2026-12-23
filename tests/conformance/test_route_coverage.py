@@ -268,6 +268,8 @@ def test_query_options_are_used_or_listed_without_effect(monkeypatch, method, te
             backend.record_audit_log(world.gid, 30, target_id=world.role)
         elif "/reactions/" in template:
             backend.add_reaction(world.text, world.msg, "👍", world.member_uid)
+        elif template.endswith("/thread-members/{user_id}"):
+            backend.add_thread_member(world.thread, world.member_uid)
         elif template.endswith("/callback"):
             json = {"type": 4, "data": {"content": "Response"}}
         elif template.startswith("/webhooks/"):

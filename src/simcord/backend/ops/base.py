@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import datetime
 import heapq
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from itertools import islice
 from typing import TYPE_CHECKING, Any
 
@@ -161,6 +161,18 @@ class BackendBase:
 
     def iso_after(self, seconds: float) -> str:
         return (self.clock.now() + datetime.timedelta(seconds=seconds)).isoformat()
+
+    def distinct_stamp(self, used: Iterable[str]) -> str:
+        """The current time, moved a microsecond past the latest of ``used`` if they meet.
+
+        Virtual time stands still between calls. Two rows with one stamp would let
+        a list that pages by time skip the second.
+        """
+        now = self.clock.now()
+        latest = max((datetime.datetime.fromisoformat(stamp) for stamp in used), default=None)
+        if latest is not None and latest >= now:
+            now = latest + datetime.timedelta(microseconds=1)
+        return now.isoformat()
 
     def advance_clock(self, seconds: float) -> None:
         self.clock.advance(seconds)

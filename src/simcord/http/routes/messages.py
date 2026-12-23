@@ -10,6 +10,7 @@ from ...enums import AuditLogAction, ChannelType
 from .._access import require_text_access
 from .._helpers import commit_bot_message, edit_bot_message, message_response, prepare_bot_message
 from .._inputs import array_of, snowflake
+from .._paging import moment, page
 from ..router import RequestContext, route
 
 
@@ -80,14 +81,16 @@ def get_history(ctx: RequestContext) -> Any:
         newer = backend.select_messages(channel_id, after=pivot.id, limit=half)
         window = [*reversed(older), pivot, *newer]
         return [_read_response(ctx, message) for message in reversed(window[:limit])]
+    after = ctx.query.get("after")
+    # A page after a cursor starts right behind it, but every response is newest first.
     messages = backend.select_messages(
         channel_id,
-        newest_first=True,
+        newest_first=after is None,
         limit=limit,
         before=ctx.query.get("before"),
-        after=ctx.query.get("after"),
+        after=after,
     )
-    return [_read_response(ctx, message) for message in messages]
+    return [_read_response(ctx, message) for message in sorted(messages, key=lambda m: m.id, reverse=True)]
 
 
 @route("PATCH", "/channels/{channel_id}/messages/{message_id}")
@@ -219,10 +222,8 @@ def get_poll_answer_voters(ctx: RequestContext) -> Any:
     )
     answer_id = ctx.int_arg("answer_id")
     voters = message.poll.votes.get(answer_id, set()) if message.poll else set()
-    limit = ctx.query.get("limit", 25)
-    after = ctx.query.get("after", 0)
-    users = sorted(uid for uid in voters if uid > after and uid in backend.users)
-    return {"users": [serializers.user_payload(backend.users[uid]) for uid in users[:limit]]}
+    users, _ = page(voters, ctx.query.get("limit", 25), key=int, after=ctx.query.get("after"))
+    return {"users": [serializers.user_payload(backend.users[uid]) for uid in users]}
 
 
 @route("GET", "/channels/{channel_id}/messages/pins")
@@ -234,10 +235,12 @@ def get_pins(ctx: RequestContext) -> Any:
         channel.guild_id, backend.bot_user.id, channel_id, "read_message_history"
     ):
         return {"items": [], "has_more": False}
-    items = [
-        {"message": _read_response(ctx, m), "pinned_at": backend.now_iso()}
-        for m in sorted(
-            backend.iter_messages(channel_id, pinned=True), key=lambda m: backend._message_order[m.id]
-        )
-    ]
-    return {"items": items, "has_more": False}
+    pins, has_more = page(
+        backend.iter_messages(channel_id, pinned=True),
+        ctx.query.get("limit", 50),
+        key=lambda m: moment(m.pinned_at),
+        before=moment(ctx.query.get("before")),
+        newest_first=True,
+    )
+    items = [{"message": _read_response(ctx, m), "pinned_at": m.pinned_at} for m in pins]
+    return {"items": items, "has_more": has_more}
