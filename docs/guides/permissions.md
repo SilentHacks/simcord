@@ -130,7 +130,8 @@ and normal voice intent and shard routing still apply.
 - Voice and stage text actions require `connect` (`50001`). Pinning there is
   refused with `50019`, even when `pin_messages` is granted.
 - Archived-thread edit, delete, bulk delete, reaction and pin actions fail with
-  `50083`. Sending automatically unarchives an unlocked thread after validating
+  `50083`, for simulated members too, and so does changing the thread without
+  unarchiving it in the same request. Sending automatically unarchives an unlocked thread after validating
   the payload. Locked sends need `manage_threads`; locked unarchive without it
   fails with `160005`.
 - Thread creators may rename, archive and lock their threads; other members
@@ -140,7 +141,7 @@ and normal voice intent and shard routing still apply.
   access.
 - Forum thread pinning and unpinning require `manage_threads`, even for the
   creator. The pinned flag is returned consistently by edits, fetches, gateway
-  events and active/archived listings. Pinning non-forum threads and changing
+  events and listings, and archiving the thread removes it. Pinning non-forum threads and changing
   unsupported thread flag bits are rejected before mutation; existing unrelated
   bits are preserved.
 - NSFW channels are not modeled: channel creation/edit and thread creation reject

@@ -294,12 +294,24 @@ class MessageMixin(BackendBase):
             self._remember_nonce(message)
         if not message.is_ephemeral:
             channel.last_message_id = message.id
-            # The count leaves out a thread's initial message.
-            if channel.is_thread and message.type != MessageType.THREAD_STARTER_MESSAGE:
+            if self._counts_in_thread(channel, message):
                 channel.message_count += 1
+                channel.total_message_sent += 1
+            if message.system_metadata is None:
+                cast("Backend", self).schedule_archive(channel)
         if broadcast:
             self.announce_message_create(message)
         return message
+
+    @staticmethod
+    def _counts_in_thread(channel: Channel, message: Message) -> bool:
+        """Whether a thread's message count includes it: all but the initial message."""
+        return (
+            channel.is_thread
+            and not message.is_ephemeral
+            and message.id != channel.id
+            and message.type != MessageType.THREAD_STARTER_MESSAGE
+        )
 
     def _nonce_expired(self, message: Message) -> bool:
         return self.clock.now() - datetime.datetime.fromisoformat(message.timestamp) >= NONCE_WINDOW
@@ -656,16 +668,21 @@ class MessageMixin(BackendBase):
 
     def delete_message(self, channel_id: int, message_id: int) -> None:
         message = self.get_message(channel_id, message_id)
-        self._index_message(message, remove=True)
-        self._poll_deadlines.set((channel_id, message_id), None, ())
-        del self.messages[channel_id][message_id]
-        self._message_order.pop(message_id, None)
         channel = self.get_channel(channel_id)
+        self._remove_message(channel, message)
         payload: dict[str, Any] = {"id": str(message_id), "channel_id": str(channel_id)}
         if channel.guild_id is not None:
             payload["guild_id"] = str(channel.guild_id)
         if not message.is_ephemeral:
             self.emit("MESSAGE_DELETE", payload)
+
+    def _remove_message(self, channel: Channel, message: Message) -> None:
+        del self.messages[channel.id][message.id]
+        self._index_message(message, remove=True)
+        self._poll_deadlines.set((channel.id, message.id), None, ())
+        self._message_order.pop(message.id, None)
+        if self._counts_in_thread(channel, message):
+            channel.message_count -= 1
 
     def bulk_delete_messages(self, channel_id: int, message_ids: Iterable[int]) -> list[int]:
         """Delete several messages at once, announcing a single MESSAGE_DELETE_BULK.
@@ -682,10 +699,7 @@ class MessageMixin(BackendBase):
             message = store.get(mid)
             if message is None or message.is_ephemeral:
                 continue
-            del store[mid]
-            self._index_message(message, remove=True)
-            self._poll_deadlines.set((channel_id, mid), None, ())
-            self._message_order.pop(mid, None)
+            self._remove_message(channel, message)
             deleted.append(mid)
         if not deleted:
             return []

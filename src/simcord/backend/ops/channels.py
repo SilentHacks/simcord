@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 from collections.abc import Iterable, Mapping
 from dataclasses import fields as dataclass_fields
 from typing import TYPE_CHECKING, Any, cast
@@ -9,11 +10,27 @@ from typing import TYPE_CHECKING, Any, cast
 from ...components import ComponentValidationError, check_attachment_references, resolve_attachment_references
 from ...enums import ChannelType, MessageType
 from .. import errors, serializers
-from ..models import HAS_THREAD_FLAG, Channel, Message, Overwrite, StageInstance, ThreadMetadata
+from ..models import (
+    AUTO_ARCHIVE_DURATIONS,
+    HAS_THREAD_FLAG,
+    PINNED_FLAG,
+    Channel,
+    Message,
+    Overwrite,
+    StageInstance,
+    ThreadMetadata,
+)
 from .base import BackendBase
 
 if TYPE_CHECKING:
     from ..state import Backend
+
+#: The kinds of thread each kind of channel can hold.
+_THREADS_IN: dict[int, tuple[ChannelType, ...]] = {
+    ChannelType.TEXT: (ChannelType.PUBLIC_THREAD, ChannelType.PRIVATE_THREAD),
+    ChannelType.NEWS: (ChannelType.NEWS_THREAD,),
+    ChannelType.FORUM: (ChannelType.PUBLIC_THREAD,),
+}
 
 
 class ChannelMixin(BackendBase):
@@ -177,16 +194,22 @@ class ChannelMixin(BackendBase):
             raise ValueError(f"Unsupported channel field(s): {', '.join(unsupported)}")
         old_name = channel.name
         was_archived = channel.thread_metadata is not None and channel.thread_metadata.archived
+        was_pinned = channel.flags & PINNED_FLAG
         for attr, value in changes.items():
             setattr(channel, attr, value)
         if overwrites is not None:
             channel.overwrites = overwrites
-        if thread_metadata and channel.thread_metadata is not None:
+        if channel.thread_metadata is not None:
             meta = channel.thread_metadata
             old = (meta.archived, meta.auto_archive_duration)
-            for attr, value in thread_metadata.items():
+            for attr, value in (thread_metadata or {}).items():
                 setattr(meta, attr, value)
-            if (meta.archived, meta.auto_archive_duration) != old:
+            if meta.archived:
+                channel.flags &= ~PINNED_FLAG
+            restamped = (meta.archived, meta.auto_archive_duration) != old
+            if restamped or channel.flags & PINNED_FLAG != was_pinned:
+                self.schedule_archive(channel)
+            if restamped:
                 siblings = self.archived_threads(channel.parent_id or 0, types=(channel.type,))
                 meta.archive_timestamp = self.distinct_stamp(
                     thread.thread_metadata.archive_timestamp
@@ -210,6 +233,27 @@ class ChannelMixin(BackendBase):
                 self.bot_user.id,
             )
         return channel
+
+    def schedule_archive(self, channel: Channel) -> None:
+        """Restart the wait before a thread archives itself; a pinned post never does."""
+        meta = channel.thread_metadata
+        if meta is None:
+            return
+        waiting = not meta.archived and not channel.flags & PINNED_FLAG
+        self._thread_deadlines.set(
+            channel.id,
+            self.clock.now() + datetime.timedelta(minutes=meta.auto_archive_duration) if waiting else None,
+            (self._channel_order[channel.id],),
+        )
+
+    def next_archive_deadline(self) -> datetime.datetime | None:
+        return self._thread_deadlines.next()
+
+    def archive_idle_threads(self) -> None:
+        """Archive the threads whose wait has passed on the virtual clock."""
+        with self._thread_deadlines.due(self.clock.now()) as due:
+            for thread_id in due:
+                self.edit_channel(thread_id, {}, thread_metadata={"archived": True})
 
     def reorder_channels(self, guild_id: int, updates: Iterable[Mapping[str, Any]]) -> None:
         """Apply ``{id, position, parent_id?, lock_permissions?}`` updates from the bulk-move endpoint.
@@ -372,6 +416,7 @@ class ChannelMixin(BackendBase):
         message_id: int | None = None,
         applied_tags: Iterable[int] = (),
         rate_limit_per_user: int = 0,
+        invitable: bool = True,
         broadcast: bool = True,
     ) -> Channel:
         if type not in (ChannelType.NEWS_THREAD, ChannelType.PUBLIC_THREAD, ChannelType.PRIVATE_THREAD):
@@ -379,6 +424,10 @@ class ChannelMixin(BackendBase):
         parent = self.get_channel(parent_id)
         if parent.type == ChannelType.NEWS and type == ChannelType.PUBLIC_THREAD:
             type = ChannelType.NEWS_THREAD
+        if type not in _THREADS_IN.get(parent.type, ()):
+            raise errors.cannot_execute_on_channel_type()
+        if message_id in self.channels:
+            raise errors.BackendError(400, 160004, "A thread has already been created for this message")
         guild = self.get_guild(parent.guild_id)  # type: ignore[arg-type]
         now = self.now_iso()
         thread = Channel(
@@ -391,7 +440,10 @@ class ChannelMixin(BackendBase):
             applied_tags=list(applied_tags),
             rate_limit_per_user=rate_limit_per_user,
             thread_metadata=ThreadMetadata(
-                auto_archive_duration=auto_archive_duration, archive_timestamp=now, create_timestamp=now
+                auto_archive_duration=auto_archive_duration,
+                archive_timestamp=now,
+                create_timestamp=now,
+                invitable=invitable,
             ),
         )
         if owner_id not in self.webhooks:  # a webhook can start a post but not join it
@@ -400,6 +452,7 @@ class ChannelMixin(BackendBase):
         self._channel_order[thread.id] = self._registration_order()
         self.messages.setdefault(thread.id, {})
         guild.thread_ids.append(thread.id)
+        self.schedule_archive(thread)
         if not broadcast:
             return thread
         backend = cast("Backend", self)
@@ -445,14 +498,12 @@ class ChannelMixin(BackendBase):
         self.get_guild(forum.guild_id)
         if not isinstance(name, str) or not 1 <= len(name) <= 100:
             raise errors.invalid_form_body("name must be between 1 and 100 characters")
-        if auto_archive_duration not in (60, 1440, 4320, 10080):
+        if auto_archive_duration not in AUTO_ARCHIVE_DURATIONS:
             raise errors.invalid_form_body("Invalid auto_archive_duration")
         tags = list(applied_tags)
         if forum.flags & 16 and not tags:
             raise errors.BackendError(400, 40067, "A tag is required to create a forum post in this channel")
-        available = {int(tag["id"]) for tag in forum.available_tags if tag.get("id") is not None}
-        if len(tags) > 5 or any(tag not in available for tag in tags):
-            raise errors.invalid_form_body("applied_tags: Unknown or excessive tags")
+        self.require_known_tags(forum, tags)
         if starter.channel_id != forum_id or starter.author_id not in (self.bot_user.id, starter.webhook_id):
             raise errors.invalid_form_body("Invalid forum starter")
         # A reply to a message in the parent forum cannot become a reply in a
@@ -500,6 +551,13 @@ class ChannelMixin(BackendBase):
         if broadcast:
             backend.announce_message_create(starter)
         return thread, starter
+
+    @staticmethod
+    def require_known_tags(forum: Channel, tags: list[int]) -> None:
+        """Refuse tags a post in ``forum`` cannot have."""
+        available = {int(tag["id"]) for tag in forum.available_tags if tag.get("id") is not None}
+        if len(tags) > 5 or any(tag not in available for tag in tags):
+            raise errors.invalid_form_body("applied_tags: Unknown or excessive tags")
 
     def announce_thread_create(self, thread: Channel) -> None:
         payload = cast("dict[str, Any]", serializers.channel_payload(self, thread))

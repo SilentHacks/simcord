@@ -26,6 +26,7 @@ from .channels import (
     CHANNEL_VALIDATORS,
     forum_tags,
     parse_overwrites,
+    require_category,
     require_overwrite_authority,
     validate_channel_fields,
 )
@@ -125,7 +126,9 @@ def create_guild_channel(ctx: RequestContext) -> Any:
         reject={"nsfw": "NSFW channel features are not supported."},
         body=normalized_body,
     )
-    validate_channel_fields(body, body.get("type", ChannelType.TEXT))
+    channel_type = body.get("type", ChannelType.TEXT)
+    validate_channel_fields(body, channel_type)
+    require_category(ctx, guild_id, channel_type, body.get("parent_id"))
     overwrites = parse_overwrites(ctx, body.get("permission_overwrites", []))
     if overwrites:
         require_overwrite_authority(ctx, guild_id, overwrites=overwrites)
@@ -144,7 +147,7 @@ def create_guild_channel(ctx: RequestContext) -> Any:
     channel = backend.create_channel(
         guild_id,
         body.get("name"),
-        type=body.get("type", ChannelType.TEXT),
+        type=channel_type,
         overwrites=overwrites,
         **fields,
     )

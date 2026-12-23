@@ -83,6 +83,11 @@ def _archive_thread(w: World) -> None:
     w.backend.edit_channel(w.thread, {}, thread_metadata={"archived": True})
 
 
+def _seed_pinned_post(w: World) -> None:
+    w.thread = w.backend.create_thread(w.forum, "post", w.backend.bot_user.id).id
+    w.backend.edit_channel(w.thread, {"flags": 2})
+
+
 def _seed_forum_webhook(w: World) -> None:
     webhook = w.backend.create_webhook(w.forum, "Alerts", w.member_uid)
     w.webhook, w.webhook_token = webhook.id, webhook.token
@@ -134,7 +139,22 @@ EXTRA_SPECS: tuple[RoutePermissionSpec, ...] = (
         body=lambda w: {"archived": False},
         path=_thread_path,
     ),
+    route_spec(
+        "archive_pinned_post",
+        "PATCH",
+        "/channels/{channel_id}",
+        setup=_seed_pinned_post,
+        body=lambda w: {"archived": True},
+        path=_thread_path,
+    ),
     route_spec("delete_thread", "DELETE", "/channels/{channel_id}", path=_thread_path),
+    route_spec(
+        "delete_archived_thread",
+        "DELETE",
+        "/channels/{channel_id}",
+        setup=_archive_thread,
+        path=_thread_path,
+    ),
     route_spec(
         "update_overwrite",
         "PUT",
@@ -734,10 +754,26 @@ ROWS: tuple[Row, ...] = (
         "archive_thread", "THREAD_UPDATE", "raw_thread_update thread_update", Audit(111, "thread", "archived")
     ),
     Row(
+        "archive_pinned_post",
+        "THREAD_UPDATE",
+        "raw_thread_update thread_update",
+        Audit(111, "thread", "archived flags"),
+    ),
+    Row(
         "unarchive_thread",
         "THREAD_UPDATE THREAD_MEMBER_UPDATE",
         "raw_thread_update thread_join",
         Audit(111, "thread", "archived"),
+    ),
+    Row(
+        "delete_archived_thread",
+        "THREAD_DELETE",
+        "raw_thread_delete",
+        Audit(
+            112,
+            "thread",
+            "applied_tags archived auto_archive_duration flags locked name parent_id rate_limit_per_user type",
+        ),
     ),
     Row(
         "delete_thread",

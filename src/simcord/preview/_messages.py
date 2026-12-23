@@ -147,9 +147,12 @@ def _poll_expired(preview: Preview, poll: Any) -> bool:
 
 def _message_allowed_actions(preview: Preview, page: _Page, channel: Any, message: Message) -> list[str]:
     actions: list[str] = []
+    can_reply = message.system_metadata is None and _can_send_message(preview, page, channel)
+    if page.layout == "channel" and can_reply:
+        actions.append("reply")
+    if channel.thread_metadata is not None and channel.thread_metadata.archived:
+        return actions  # only a new message is allowed, and unarchives the thread
     if page.layout == "channel":
-        if message.system_metadata is None and _can_send_message(preview, page, channel):
-            actions.append("reply")
         if message.author_id == page.viewer.id:
             actions.extend(("edit_message", "delete_message"))
         elif _has_channel_permission(preview, page, channel, "manage_messages"):

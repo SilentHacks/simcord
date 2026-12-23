@@ -84,9 +84,11 @@ class MemberActor:
         self._env.backend.require_permissions(self.guild.id, self.id, channel.id, *permissions)
 
     def _message(self, message: MessageLike) -> Any:
+        """The message to act on, which an archived thread does not allow."""
         stored = _visible_message(self, message)
         if self._env.backend.get_channel(stored.channel_id).guild_id != self.guild.id:
             raise SetupError("That message is outside this member's guild")
+        self._env.backend.require_thread_mutable(stored.channel_id, self.id)
         return stored
 
     # ------------------------------------------------------------------ text
@@ -133,6 +135,7 @@ class MemberActor:
         backend = self._env.backend
         _require_available(self._env, backend.get_channel(source_channel).guild_id)
         _require_available(self._env, backend.get_channel(channel.id).guild_id)
+        backend.require_thread_mutable(channel.id, self.id, sending=True)
         forwarded = backend.create_message(
             channel.id,
             self.id,
@@ -483,6 +486,7 @@ def _check_command_access(actor: Any, channel_id: int, name: str, root: dict[str
         fixes = {
             "scope": "Use a command registered for this guild or a global command.",
             "context": "Allow this context with `@app_commands.allowed_contexts(...)` or `@app_commands.guild_only()` / `dm_permission`.",
+            "archived-thread": "Send a message to the thread, or unarchive it, first.",
             "use-application-commands": "Grant this member the `use_application_commands` permission.",
             "channel-denied": "Remove the channel deny or seed an allow with `guild.set_command_permissions(...)`.",
             "override-denied": "Remove the member/role deny or seed an allow with `guild.set_command_permissions(...)`.",
@@ -829,6 +833,9 @@ async def _dispatch_actor_interaction(
 ) -> InteractionResult:
     _check_actor_channel(actor, channel)
     backend = actor._env.backend
+    # A modal opened before its thread was archived can still be submitted.
+    if type != InteractionType.MODAL_SUBMIT:
+        backend.require_thread_mutable(channel.id, actor.id)
     guild = getattr(actor, "guild", None)
     guild_id = guild.id if guild is not None else None
     record, payload = _interactions.base_payload(

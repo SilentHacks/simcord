@@ -232,7 +232,7 @@ class FakeGateway:
                 if self._visible(int(t["id"])) and not t.get("thread_metadata", {}).get("archived", False)
             ]
             if event == "GUILD_CREATE":
-                self._visible_threads[guild_id] = {int(t["id"]) for t in payload["threads"]}
+                self._visible_threads[guild_id] = self._threads_in_view(guild_id)
             payload["voice_states"] = [
                 v
                 for v in payload.get("voice_states", [])
@@ -322,6 +322,10 @@ class FakeGateway:
         channel_id = payload.get("channel_id")
         return channel_id is None or self._visible(int(channel_id))
 
+    def _threads_in_view(self, guild_id: int) -> set[int]:
+        guild = self._backend.guilds.get(guild_id)
+        return {tid for tid in guild.thread_ids if self._visible(tid)} if guild is not None else set()
+
     def _refresh_visibility(self, guild_id: int, event: str, payload: Mapping[str, Any]) -> None:
         guild = self._backend.guilds.get(guild_id)
         if guild is None:
@@ -338,26 +342,22 @@ class FakeGateway:
                     "CHANNEL_UPDATE",
                     serializers.channel_payload(self._backend, self._backend.channels[channel_id]),
                 )
-        threads = [
-            thread
-            for tid in guild.thread_ids
-            if (thread := self._backend.channels.get(tid)) is not None
-            and self._visible(tid)
-            and (metadata := thread.thread_metadata) is not None
-            and not metadata.archived
-        ]
-        thread_ids = {t.id for t in threads}
+        # Archived threads count as seen, so that deleting one reaches the bot, but
+        # only active ones are synced.
+        thread_ids = self._threads_in_view(guild_id)
         previous_threads = self._visible_threads.get(guild_id, set())
         self._visible_threads[guild_id] = thread_ids
+        active = {thread.id: thread for thread in self._backend.active_threads(guild_id)}
         # A sync also evicts cached threads after revocation. The documented
         # reveal sync is certain; using the same envelope for revocation is a
         # cache-safety inference pending a live reference capture.
         # The thread this event is about, and any deleted with its channel, are not
         # access changes: discord.py learns of them from the event itself.
-        gained_or_lost = {tid for tid in previous_threads ^ thread_ids if tid in self._backend.channels}
+        gained_or_lost = {tid for tid in previous_threads ^ thread_ids if tid in active}
         if event.startswith("THREAD_"):
             gained_or_lost.discard(int(payload["id"]))
         if gained_or_lost:
+            threads = [thread for tid, thread in active.items() if tid in thread_ids]
             data = serializers.thread_list_payload(self._backend, threads)
             data["guild_id"] = str(guild_id)
             self._feed("THREAD_LIST_SYNC", data)

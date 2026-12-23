@@ -7,7 +7,7 @@ wire-format payloads produced by :mod:`simcord.backend.serializers`.
 
 from .auditlog import AuditLogEntry
 from .automod import AutoModRule
-from .channel import Channel, Overwrite, ThreadMetadata
+from .channel import AUTO_ARCHIVE_DURATIONS, PINNED_FLAG, Channel, Overwrite, ThreadMetadata
 from .expression import GuildEmoji, Sticker
 from .guild import Guild
 from .interaction import Interaction, ResponseKind
@@ -33,8 +33,10 @@ from .voice import VoiceState
 from .webhook import Webhook
 
 __all__ = (
+    "AUTO_ARCHIVE_DURATIONS",
     "EPHEMERAL_FLAG",
     "HAS_THREAD_FLAG",
+    "PINNED_FLAG",
     "SKU",
     "AllowedMentions",
     "AuditLogEntry",

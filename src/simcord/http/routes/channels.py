@@ -8,7 +8,15 @@ from typing import Any
 
 from ...backend import errors, serializers
 from ...backend.access import channel_accessible
-from ...backend.models import Channel, Guild, Message, Overwrite, Webhook
+from ...backend.models import (
+    AUTO_ARCHIVE_DURATIONS,
+    PINNED_FLAG,
+    Channel,
+    Guild,
+    Message,
+    Overwrite,
+    Webhook,
+)
 from ...backend.permissions import flag
 from ...enums import AuditLogAction, ChannelType, OverwriteType
 from .._access import require_text_access
@@ -178,9 +186,29 @@ def forum_tags(ctx: RequestContext, tags: list[dict[str, Any]]) -> list[dict[str
     return parsed
 
 
+def _archive_duration(value: Any, name: str) -> int:
+    if integer(value, name) not in AUTO_ARCHIVE_DURATIONS:
+        raise errors.invalid_form_body(f"{name} must be one of 60, 1440, 4320 or 10080")
+    return value
+
+
+def require_category(ctx: RequestContext, guild_id: int | None, channel_type: int, parent_id: Any) -> None:
+    """Only a category holds channels, and no category holds another."""
+    if parent_id is None:
+        return
+    parent = ctx.backend.channels.get(parent_id)
+    if (
+        channel_type == ChannelType.CATEGORY
+        or parent is None
+        or parent.guild_id != guild_id
+        or parent.type != ChannelType.CATEGORY
+    ):
+        raise errors.invalid_form_body("parent_id must refer to a category in this guild")
+
+
 _THREAD_VALIDATORS = {
     **CHANNEL_VALIDATORS,
-    "auto_archive_duration": integer,
+    "auto_archive_duration": _archive_duration,
     "applied_tags": array_of(snowflake),
     "message": object_value,
     "archived": boolean,
@@ -299,10 +327,12 @@ def edit_channel(ctx: RequestContext) -> Any:
     backend = ctx.backend
     channel = _require_channel_management(ctx, editing=True)
     body = ctx.body()
+    if body.keys() - {"archived"} and body.get("archived") is not False:
+        backend.require_thread_mutable(channel.id, backend.bot_user.id)
     _reject_nsfw(ctx)
     if "flags" in body and channel.is_thread:
         changed = integer(body["flags"], "flags") ^ channel.flags
-        if changed & ~2:
+        if changed & ~PINNED_FLAG:
             raise UnsupportedField(
                 ctx.method, ctx.path, ["flags"], note="Only forum thread pinning is supported."
             )
@@ -326,13 +356,12 @@ def edit_channel(ctx: RequestContext) -> Any:
         "bitrate",
         "user_limit",
         "rtc_region",
-        "parent_id",
         "flags",
     )
     extra = (
         ("archived", "locked", "auto_archive_duration", "invitable", "applied_tags")
         if channel.is_thread
-        else ()
+        else ("parent_id",)
     )
     changes = ctx.fields(
         _pick(_THREAD_VALIDATORS, *editable, *extra, "permission_overwrites"),
@@ -341,6 +370,9 @@ def edit_channel(ctx: RequestContext) -> Any:
     # Discord treats an empty thread rename as retaining the current name.
     if channel.is_thread and changes.get("name") == "":
         changes.pop("name")
+    require_category(ctx, channel.guild_id, channel.type, changes.get("parent_id"))
+    if "applied_tags" in changes:
+        backend.require_known_tags(backend.get_channel(channel.parent_id or 0), changes["applied_tags"])
     thread_metadata = (
         {
             key: changes.pop(key)
@@ -429,10 +461,7 @@ def bulk_update_channels(ctx: RequestContext) -> Any:
         changing_parent = "parent_id" in item and item["parent_id"] != channel.parent_id
         if changing_parent:
             new_parent_id = item["parent_id"]
-            if new_parent_id is not None:
-                parent = backend.channels.get(new_parent_id)
-                if parent is None or parent.guild_id != guild_id or parent.type != ChannelType.CATEGORY:
-                    raise errors.invalid_form_body("parent_id must refer to a category in this guild")
+            require_category(ctx, guild_id, channel.type, new_parent_id)
             ch_perms = backend.compute_permissions(guild_id, bot_id, channel.id)
             if not (ch_perms & view_channel and ch_perms & manage_channels):
                 raise errors.missing_access()
@@ -599,20 +628,20 @@ def create_thread(ctx: RequestContext) -> Any:
         if body.get("type", ChannelType.PUBLIC_THREAD) != ChannelType.PUBLIC_THREAD:
             raise errors.invalid_form_body("Forum posts must be public threads")
         return _create_forum_post(ctx, channel.id, body)
-    # Private-thread joinability is currently unmodelled.
-    permission = (
-        "create_private_threads"
-        if integer(ctx.body().get("type", 11), "type") == ChannelType.PRIVATE_THREAD
-        else "create_public_threads"
+    # Discord documents a private thread as the default until a later API version.
+    thread_type = integer(ctx.body().get("type", ChannelType.PRIVATE_THREAD), "type")
+    ctx.require_channel_permissions(
+        channel.id,
+        "create_private_threads" if thread_type == ChannelType.PRIVATE_THREAD else "create_public_threads",
     )
-    ctx.require_channel_permissions(channel.id, permission)
     body = ctx.fields(
-        _pick(_THREAD_VALIDATORS, "name", "type", "auto_archive_duration", "rate_limit_per_user"),
-        ignore={"invitable": boolean},
+        _pick(
+            _THREAD_VALIDATORS, "name", "type", "auto_archive_duration", "rate_limit_per_user", "invitable"
+        ),
         required=("name",),
         reject={"nsfw": "NSFW channels are not supported."},
     )
-    thread_type = body.get("type", ChannelType.PUBLIC_THREAD)
+    thread_type = body.get("type", thread_type)
     if thread_type not in _THREAD_TYPES:
         raise errors.invalid_form_body("type must be a thread channel type")
     thread = backend.create_thread(
@@ -622,6 +651,7 @@ def create_thread(ctx: RequestContext) -> Any:
         type=thread_type,
         auto_archive_duration=body.get("auto_archive_duration", 1440),
         rate_limit_per_user=body.get("rate_limit_per_user") or 0,
+        invitable=body.get("invitable", True),
     )
     return _created_thread(ctx, thread)
 
@@ -727,19 +757,27 @@ def leave_thread(ctx: RequestContext) -> Any:
 
 @route("PUT", "/channels/{channel_id}/thread-members/{user_id}")
 def add_thread_member(ctx: RequestContext) -> Any:
-    ctx.require_channel_permissions(ctx.int_arg("channel_id"), "send_messages_in_threads")
+    backend = ctx.backend
+    thread = ctx.require_channel_permissions(ctx.int_arg("channel_id"), "send_messages_in_threads")
     ctx.fields()
-    ctx.backend.add_thread_member(
-        ctx.int_arg("channel_id"), ctx.int_arg("user_id"), actor_id=ctx.backend.bot_user.id
-    )
+    user_id = ctx.int_arg("user_id")
+    meta = thread.thread_metadata
+    if thread.type == ChannelType.PRIVATE_THREAD and meta and thread.guild_id and not meta.invitable:
+        # Only moderators may bring in people who are not moderators.
+        backend.get_member(thread.guild_id, user_id)
+        if not backend.has_permission_flags(thread.guild_id, user_id, thread.id, "manage_threads"):
+            ctx.require_channel_permissions(thread.id, "manage_threads")
+    backend.add_thread_member(thread.id, user_id, actor_id=backend.bot_user.id)
 
 
 @route("DELETE", "/channels/{channel_id}/thread-members/{user_id}")
 def remove_thread_member(ctx: RequestContext) -> Any:
-    ctx.require_channel_permissions(ctx.int_arg("channel_id"), "manage_threads")
-    ctx.backend.remove_thread_member(
-        ctx.int_arg("channel_id"), ctx.int_arg("user_id"), actor_id=ctx.backend.bot_user.id
-    )
+    bot_id = ctx.backend.bot_user.id
+    thread = ctx.require_channel_permissions(ctx.int_arg("channel_id"))
+    # Whoever created a private thread may remove people from it.
+    if thread.type != ChannelType.PRIVATE_THREAD or thread.owner_id != bot_id:
+        ctx.require_channel_permissions(thread.id, "manage_threads")
+    ctx.backend.remove_thread_member(thread.id, ctx.int_arg("user_id"), actor_id=bot_id)
 
 
 @route("GET", "/channels/{channel_id}/thread-members")

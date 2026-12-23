@@ -73,6 +73,7 @@ class BackendBase:
         self._event_deadlines = Deadlines()
         self._entitlement_deadlines = Deadlines()
         self._invite_deadlines = Deadlines()
+        self._thread_deadlines = Deadlines()
         self._channel_order: dict[int, int] = {}
         self._guild_order: dict[int, int] = {}
         self._message_order: dict[int, int] = {}
@@ -406,6 +407,7 @@ class BackendBase:
             self._message_order.pop(message.id, None)
         for key in keys:
             self._message_ids.pop(key, None)
+        self._thread_deadlines.set(channel_id, None, ())
         self._channel_order.pop(channel_id, None)
 
     def get_role(self, guild_id: int, role_id: int) -> Role:

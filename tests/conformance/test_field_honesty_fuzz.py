@@ -411,6 +411,8 @@ def _sample_value(route: tuple[str, str], key: str, w: World) -> Any:
         return 2
     if key == "bitrate":
         return 64000
+    if key == "auto_archive_duration":
+        return 60
     if key == "flags":
         return 0
     return "1"

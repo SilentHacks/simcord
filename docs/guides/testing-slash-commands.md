@@ -59,7 +59,7 @@ In SimCord 3.0, `MemberActor.slash()`, `.autocomplete()`, `.context_menu()`, and
 - Command-level permission overrides take precedence over application-level overrides. Explicit command-level user and role allows bypass `default_member_permissions`. Application-level allows still require those permissions. A role allow beats a role deny. `default_member_permissions="0"` allows admins or explicit command-level overrides only.
 - Discord leaves conflicting duplicate channel, user, or `@everyone` overrides for an identical target unspecified; SimCord conservatively hides the command. Role conflicts use allow-over-deny.
 
-The refusal includes one of these reason codes: `scope`, `context`, `use-application-commands`, `channel-denied`, `override-denied`, or `default-member-permissions`.
+The refusal includes one of these reason codes: `scope`, `context`, `archived-thread`, `use-application-commands`, `channel-denied`, `override-denied`, or `default-member-permissions`.
 
 If `slash()` says a command is not visible, adjust the fixture or assert that refusal. Grant the required permission, seed an override with `guild.set_command_permissions(...)`, or declare the intended contexts:
 

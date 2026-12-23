@@ -243,7 +243,6 @@ PENDING_INPUTS = {
     ("GET", "/users/@me/guilds", "query"): {"with_counts": "S26"},
     ("PUT", _GUILD + "/bans/{user_id}", "query"): {"delete_message_seconds": "S11"},
     ("PUT", _GUILD + "/bans/{user_id}", "body"): {"delete_message_seconds": "S11"},
-    ("POST", _CHANNEL + "/threads", "body"): {"invitable": "S38"},
     ("POST", _GUILD + "/bulk-ban", "body"): {"delete_message_seconds": "S11"},
 }
 

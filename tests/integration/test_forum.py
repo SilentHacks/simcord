@@ -174,7 +174,7 @@ def test_forum_subscribers_see_complete_contentless_starter(env, starter):
         thread_id = int(payload["id"] if event == "THREAD_CREATE" else payload["channel_id"])
         thread = backend.get_channel(thread_id)
         assert thread_id in backend.get_guild(env.guild.id).thread_ids
-        assert thread.message_count == 1
+        assert thread.message_count == 0  # the initial message is not counted
         assert forum.id == thread.parent_id
         assert backend.get_channel(forum.id).last_message_id == thread_id
         message = backend.get_message(thread_id, thread.last_message_id)
@@ -289,8 +289,11 @@ async def test_forum_pin_unpin_roundtrips_preserve_other_flags(env):
         assert next(item for item in active if item.id == thread.id).flags.value == expected
         thread = await thread.edit(archived=True)
         archived = [item async for item in env.bot.get_channel(forum.id).archived_threads()]
-        assert next(item for item in archived if item.id == thread.id).flags.value == expected
+        assert next(item for item in archived if item.id == thread.id).flags.value == 256
         thread = await thread.edit(archived=False)
+        assert thread.flags.value == 256  # archiving unpinned the post for good
+        if pinned:
+            thread = await thread.edit(pinned=True)
 
 
 async def test_forum_pin_requires_manage_threads_even_for_creator(env):

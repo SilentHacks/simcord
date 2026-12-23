@@ -310,6 +310,23 @@ async def test_preview_message_layout_allows_poll_votes(env, channel, alice):
 
 
 @pytest.mark.asyncio
+async def test_preview_offers_only_a_reply_in_an_archived_thread(env, channel, alice):
+    room = env.bot.get_channel(channel.id)
+    thread = await room.create_thread(name="topic", type=discord.ChannelType.public_thread)
+    (handle,) = channel.threads
+    message = await alice.send(handle, "Mine")
+    async with env.preview(handle, layout="channel", viewers=[alice]) as preview:
+        page = preview._python
+
+        def offered():
+            return set(preview._page_payload(page)["messages"][str(message.id)]["allowed_actions"])
+
+        assert {"reply", "edit_message", "delete_message", "set_reaction"} <= offered()
+        await thread.edit(archived=True)
+        assert offered() == {"reply"}
+
+
+@pytest.mark.asyncio
 async def test_preview_edit_delete_and_pin_publish_to_bot_and_other_pages(env, alice):
     bob = env.guild.add_member(env.create_user("bob"))
     channel = env.guild.create_text_channel(

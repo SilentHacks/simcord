@@ -99,6 +99,19 @@ A webhook request whose `thread_id` is not a thread of the webhook's channel fai
 locked thread, but cannot edit or delete its messages in an archived one (`400` / `50083`, as recorded
 for bots). A forum post a webhook starts is logged without a user, like every request made with a
 token, and the webhook does not join it. Messages sent before a webhook was renamed keep their name.
+A thread archives itself exactly `auto_archive_duration` after its creation, its last message (not
+a service notice), being unarchived, or a change to that setting, or after a post is unpinned.
+Discord documents the activity that counts, not the precise moment. The bot gets `THREAD_UPDATE`;
+nothing is logged, because nobody asked for it. Removing the pin of an archived post is part of the
+same update. Editing an archived thread without unarchiving it fails with `400` / `50083`, except
+for a request that only repeats `archived=true`. Deleting messages and voting in an archived thread
+are refused as well: Discord's guide says deleting is allowed, but the recording was refused. Joining,
+leaving, adding and removing members stay allowed. A modal opened before its thread was archived can
+still be submitted. Deleting an archived thread sends `THREAD_DELETE` if the bot could see it.
+In a private thread with `invitable=false`, only someone with Manage Threads can add a member who
+lacks it, and that includes the thread's creator. Starting a thread in a channel that cannot hold
+that kind fails with `400` / `50024`; a parent that is not a category, an unknown tag and an
+undocumented `auto_archive_duration` fail with `50035`.
 Scheduled-event subscriber paging (`GET /guilds/{guild_id}/scheduled-events/{event_id}/users`)
 follows Discord's documented ascending-by-user-ID order; discord.py's own paging
 expects the opposite order and repeats rows above 100.
@@ -220,7 +233,6 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | `POST /channels/{channel_id}/invites` | `unique` | SimCord always issues a new invite code. |
 | `POST /channels/{channel_id}/messages` | `attachments` | New attachments use the uploaded files. |
 | `POST /channels/{channel_id}/threads` | `attachments` | Forum starter attachments use the uploaded files. |
-| `POST /channels/{channel_id}/threads` | `invitable` | Pending S38. |
 | `POST /channels/{channel_id}/webhooks` | `avatar` | Webhook profile images are not stored. |
 | `POST /guilds` | `icon` | Guild images are not stored. |
 | `POST /guilds/{guild_id}/bulk-ban` | `delete_message_seconds` | Pending S11. |

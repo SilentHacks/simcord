@@ -310,6 +310,10 @@ def assert_no_dangling_ids(backend: Backend) -> None:
         inv = backend.invites.get(code)
         if inv is None or inv.expires_at is None:
             errors.append(f"_invite_deadlines contains stale {code!r}")
+    for tid in backend._thread_deadlines._live:
+        thread = backend.channels.get(tid)
+        if thread is None or thread.thread_metadata is None or thread.thread_metadata.archived:
+            errors.append(f"_thread_deadlines contains stale {tid}")
 
     # ---------------------------------------------------- interactions & SKUs
     for token, iid in backend.interaction_tokens.items():
@@ -1079,6 +1083,7 @@ REVIEWED_STORES = {
     "_reserved_ids",
     "_sequences",
     "_subscription_users",
+    "_thread_deadlines",
     "application_emojis",
     "awaiting_channel_update",  # empty except while delete_role() announces
     "channels",

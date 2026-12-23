@@ -277,7 +277,7 @@ def thread_payload(backend: BackendBase, thread: Channel) -> thread_types.Thread
             "rate_limit_per_user": thread.rate_limit_per_user,
             "message_count": thread.message_count,
             "member_count": min(len(thread.thread_members), 50),
-            "total_message_sent": thread.message_count,
+            "total_message_sent": thread.total_message_sent,
             "applied_tags": [str(t) for t in thread.applied_tags],
             "flags": thread.flags,
             "thread_metadata": {
