@@ -842,7 +842,8 @@ def _require_token(webhook: Webhook, token: str) -> None:
 def get_webhook(ctx: RequestContext) -> Any:
     backend = ctx.backend
     webhook = backend.get_webhook(ctx.int_arg("webhook_id"))
-    ctx.require_channel_permissions(webhook.channel_id, "manage_webhooks", require_view=False)
+    if webhook.application_id != backend.application_id:
+        ctx.require_channel_permissions(webhook.channel_id, "manage_webhooks", require_view=False)
     return serializers.webhook_payload(backend, webhook)
 
 
@@ -851,7 +852,7 @@ def get_webhook_with_token(ctx: RequestContext) -> Any:
     backend = ctx.backend
     webhook = backend.get_webhook(ctx.int_arg("webhook_id"))
     _require_token(webhook, ctx.args["token"])
-    return serializers.webhook_payload(backend, webhook, include_token=False)
+    return serializers.webhook_payload(backend, webhook, include_token=False, include_user=False)
 
 
 @route("PATCH", "/webhooks/{webhook_id}")
@@ -888,7 +889,9 @@ def edit_webhook_with_token(ctx: RequestContext) -> Any:
     changes = ctx.fields(
         {"name": text}, reject={"channel_id": "Moving a webhook requires bot authentication."}
     )
-    return serializers.webhook_payload(backend, _edit_webhook(ctx, webhook, changes), include_token=False)
+    return serializers.webhook_payload(
+        backend, _edit_webhook(ctx, webhook, changes), include_token=False, include_user=False
+    )
 
 
 @route("DELETE", "/webhooks/{webhook_id}")

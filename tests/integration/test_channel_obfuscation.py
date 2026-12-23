@@ -400,3 +400,18 @@ async def test_channel_overwrite_decides_hidden_webhook_reads(env):
     with pytest.raises(discord.Forbidden) as exc:
         await env.bot.fetch_webhook(hooks["denied"].id)
     assert exc.value.code == 50013
+
+
+async def test_the_bot_can_always_fetch_its_own_webhook(env, channel):
+    own = await env.bot.get_channel(channel.id).create_webhook(name="mine")
+    other = env.guild.create_webhook(channel, "theirs")
+    for role in list(env.backend.get_guild(env.guild.id).roles.values()):
+        env.backend.edit_role(env.guild.id, role.id, {"permissions": 0})
+    await env.settle()
+
+    assert (await env.bot.fetch_webhook(own.id)).name == "mine"
+    with pytest.raises(discord.Forbidden) as exc:
+        await env.bot.fetch_webhook(other.id)
+    assert exc.value.code == 50013
+    with pytest.raises(discord.Forbidden):
+        await own.edit(name="renamed")

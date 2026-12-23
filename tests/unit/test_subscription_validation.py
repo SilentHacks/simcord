@@ -110,6 +110,9 @@ def test_expired_period_requires_inactive_history(status, label, seconds_ago):
     assert not env.backend.entitlements and not env.backend.subscriptions
     sub = env.seed_subscription(sku, 123, id=55, status=1, current_period_end=end)
     assert env.get_entitlement(sub.entitlement_ids[0]).snapshot().ends_at == end
+    assert env.get_subscription(55).entitlement_ids == sub.entitlement_ids
+    with pytest.raises(simcord.SetupError, match="no subscription"):
+        env.get_subscription(56)
 
 
 def test_guild_subscriptions_reject_user_only_skus_and_link_both_owners():

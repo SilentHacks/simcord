@@ -177,6 +177,11 @@ async def test_webhook_fetch_with_token(env, channel):
     partial = discord.Webhook.partial(created.id, created.token, client=env.bot)
     fetched = await partial.fetch()
     assert fetched.name == "Announcer"
+    # Only bot-authenticated requests say who created the webhook.
+    assert (await created.fetch()).user == env.bot.user
+    by_token = await partial.fetch(prefer_auth=False)
+    renamed = await partial.edit(name="Herald", prefer_auth=False)
+    assert (by_token.user, renamed.user, renamed.name) == (None, None, "Herald")
 
 
 async def test_webhook_token_edit_and_delete(env, channel):

@@ -331,6 +331,8 @@ class FakeGateway:
         self._visible_channels[guild_id] = visible
         original = int(payload["id"]) if event.startswith("CHANNEL_") else None
         for channel_id in sorted(previous ^ visible):
+            if channel_id in self._backend.awaiting_channel_update:
+                continue
             if channel_id != original and channel_id in self._backend.channels:
                 self._feed(
                     "CHANNEL_UPDATE",

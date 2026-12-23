@@ -6,7 +6,7 @@ from functools import partial
 from typing import Any
 
 from ...backend import errors, serializers
-from ...enums import AuditLogAction
+from ...enums import AuditLogAction, ChannelType
 from .._inputs import array_of, boolean, int_choice, integer, nullable, object_value, snowflake, text
 from ..router import RequestContext, route
 
@@ -75,6 +75,8 @@ def _require_action_permissions(
             alert = ctx.backend.channels.get(int((action.get("metadata") or {}).get("channel_id") or 0))
             if alert is None or alert.guild_id != guild_id:
                 raise errors.invalid_form_body("An alert action needs an existing channel in this server")
+            if alert.type in (ChannelType.CATEGORY, ChannelType.FORUM):
+                raise errors.invalid_form_body("An alert action needs a channel that holds messages")
     if any(action["type"] == 3 for action in actions):
         if trigger_type not in (1, 5):
             raise errors.invalid_form_body(

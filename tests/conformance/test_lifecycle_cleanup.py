@@ -1079,6 +1079,7 @@ REVIEWED_STORES = {
     "_sequences",
     "_subscription_users",
     "application_emojis",
+    "awaiting_channel_update",  # empty except while delete_role() announces
     "channels",
     "command_permissions",
     "commands",

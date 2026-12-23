@@ -317,6 +317,17 @@ async def test_delete_role_events_leave_the_cache_consistent_at_each_step(env, a
     ]
 
 
+def channel_updates(bot):
+    """The (before, after) names of every channel update the bot hears from now on."""
+    seen = []
+
+    async def on_guild_channel_update(before, after):
+        seen.append((before.name, after.name))
+
+    bot.add_listener(on_guild_channel_update)
+    return seen
+
+
 async def test_delete_role_that_revealed_a_channel_hides_it_again(env):
     keys = env.guild.create_role("Keys")
     env.backend.add_member_role(env.guild.id, env.bot.user.id, keys.id)
@@ -330,9 +341,12 @@ async def test_delete_role_that_revealed_a_channel_hides_it_again(env):
     env.backend.get_channel(channel.id).topic = "plans"
     await env.settle()
     assert env.bot.get_channel(channel.id).name == "vault"
+    updates = channel_updates(env.bot)
 
     await env.bot.get_guild(env.guild.id).get_role(keys.id).delete()
     await env.settle()
+
+    assert updates == [("vault", "___hidden___")]
 
     cached = env.bot.get_channel(channel.id)
     assert (cached.name, cached.topic) == ("___hidden___", None)
@@ -349,9 +363,12 @@ async def test_delete_role_that_blocked_a_channel_reveals_it(env):
     )
     await env.settle()
     assert env.bot.get_channel(channel.id).name == "___hidden___"
+    updates = channel_updates(env.bot)
 
     await env.bot.get_guild(env.guild.id).get_role(blocked.id).delete()
     await env.settle()
+
+    assert updates == [("___hidden___", "lounge")]
 
     cached = env.bot.get_channel(channel.id)
     assert cached.name == "lounge"

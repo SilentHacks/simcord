@@ -292,6 +292,21 @@ async def test_a_webhook_token_edit_is_logged_without_a_user(env, channel):
     assert (entry.action_type, entry.user_id, entry.reason) == (51, None, "rename")
 
 
+async def test_the_audit_log_includes_users_named_only_in_changes(env, channel, alice):
+    room = env.bot.get_channel(channel.id)
+    guest = env.guild.add_member(env.create_user("guest"))
+    invite = env.backend.create_invite(room.id, alice.id)
+    await room.edit(overwrites={room.guild.get_member(guest.id): discord.PermissionOverwrite(connect=True)})
+    await env.bot.http.delete_invite(invite.code)
+    env.backend.remove_member(env.guild.id, alice.id)
+    env.backend.remove_member(env.guild.id, guest.id)
+    await env.settle()
+
+    log = await env.bot.http.request(discord.http.Route("GET", f"/guilds/{env.guild.id}/audit-logs"))
+    assert {user["id"] for user in log["users"]} == {str(env.bot.user.id), str(alice.id), str(guest.id)}
+    assert (await newest(env)).target.inviter.id == alice.id
+
+
 async def test_the_audit_log_names_webhooks_without_their_tokens(env, channel):
     hook = await env.bot.get_channel(channel.id).create_webhook(name="news")
     log = await env.bot.http.request(discord.http.Route("GET", f"/guilds/{env.guild.id}/audit-logs"))

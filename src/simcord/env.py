@@ -1168,6 +1168,13 @@ class Env:
         self.backend.get_entitlement(entitlement_id)
         return EntitlementHandle(self, entitlement_id)
 
+    def get_subscription(self, subscription_id: int) -> SubscriptionHandle:
+        """Recover a subscription's handle by ID, including after a committed purchase times out."""
+        subscription_id = _fixture_id(self, subscription_id, SubscriptionHandle, "subscription")
+        if subscription_id not in self.backend.subscriptions:
+            raise SetupError(f"no subscription with id {subscription_id}")
+        return SubscriptionHandle(self, subscription_id)
+
     def create_guild(
         self,
         name: str = "Test Guild",

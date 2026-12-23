@@ -116,7 +116,7 @@ a live grant and settles. Recover a committed grant by ID with `get_entitlement(
 `Env.seed_subscription(sku, user, ...)` arranges history without gateway events.
 `await env.create_subscription(sku, user, ...)` sends a live purchase. Both accept
 `guild=` for a server subscription. Advancing the clock never changes a subscription;
-call its handle's methods instead. See the [monetization guide](guides/monetization.md)
+call its handle's methods instead; `get_subscription()` recovers a handle by ID. See the [monetization guide](guides/monetization.md)
 for examples, REST pagination, fixture policies and calibration boundaries.
 
 ::: simcord.SKUHandle

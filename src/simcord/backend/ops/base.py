@@ -105,6 +105,9 @@ class BackendBase:
         self.permission_checks: list[dict[str, Any]] = []
         self.degradations: list[dict[str, Any]] = []
         self.permission_projection: Callable[..., None] | None = None
+        #: Channels whose own CHANNEL_UPDATE is about to follow, so a change in what
+        #: the bot can see must not announce them as well.
+        self.awaiting_channel_update: set[int] = set()
         self.application_id: int = self.snowflake()
         self.bot_user: User = self.make_user("TestBot", bot=True)
 

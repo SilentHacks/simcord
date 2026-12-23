@@ -380,7 +380,9 @@ async def test_alerts_hide_user_text_without_message_content():
 async def test_alert_action_needs_an_existing_channel(env, channel):
     guild = env.bot.get_guild(env.guild.id)
     elsewhere = env.create_guild("Other").create_text_channel("alerts")
-    for channel_id in (999, elsewhere.id):
+    category = env.guild.create_category("Staff")
+    forum = env.guild.create_forum_channel("reports")
+    for channel_id in (999, elsewhere.id, category.id, forum.id):
         kwargs = _rule_kwargs(["spam"])
         kwargs["actions"] = [discord.AutoModRuleAction(channel_id=channel_id)]
         with pytest.raises(discord.HTTPException) as caught:

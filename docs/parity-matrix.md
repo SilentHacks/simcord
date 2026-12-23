@@ -65,7 +65,7 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Channels (create/edit/delete, overwrites) | ✅ | Runtime create + list; text, voice, stage, category & forum kinds; reorder/move (`Channel.move`); category delete detaches children (`CHANNEL_UPDATE`); channel delete cleans threads, webhooks, invites, stages, scheduled events, voice, guild settings, AutoMod and command permissions; announcement `TextChannel.follow` |
 | Webhooks | ✅ | Create, execute (with per-message `username` override), fetch/edit/delete (by id or token), guild listing; removed when parent channel or guild is deleted |
 | Fault injection / HTTP request log | ✅ | `env.inject_error`, optionally scoped to a guild; discord.py's REST and webhook server-error retries use virtual time; `env.http_requests` records every attempt, including faulted and unknown-route requests. |
-| Audit logs | ✅ | One entry, with its changes and reason, for every audited action the bot takes over the API; `guild.audit_logs()`, filtering, `on_audit_log_entry_create`. Builders and simulated members' actions write none. SimCord policy where Discord documents nothing: the entry's event follows the change's own events, a request that changes nothing writes no entry, an entry for a request made with a webhook token has no user, and repeated actions are not merged. AutoMod's own actions (143–145) write no entry. discord.py 2.7.1 does not know actions 16 and 33 (channel and role positions), so `entry.target` fails for those. |
+| Audit logs | ✅ | One entry, with its changes and reason, for every audited action the bot takes over the API; `guild.audit_logs()`, filtering, `on_audit_log_entry_create`. Builders and simulated members' actions write none. SimCord policy where Discord documents nothing: the entry's event follows the change's own events, a request that changes nothing writes no entry, and an entry for a request made with a webhook token has no user. Not simulated: Discord merges some repeated actions, such as moves and bulk deletes, into one entry; SimCord writes one each time. AutoMod's own actions (143–145) write no entry. discord.py 2.7.1 does not know actions 16 and 33 (channel and role positions), so `entry.target` fails for those. |
 | Polls | ✅ | Message-level poll object; `actor.vote`, expiry (route + `advance_time`), vote events |
 | Scheduled events | ✅ | CRUD + subscribe/unsubscribe; auto status transitions via `advance_time` |
 | Voice state | ✅ | State only — never audio; join/leave/move/mute, request-to-speak, `VOICE_STATE_UPDATE`; disconnects on member kick/ban/prune/leave and deleted voice/stage channels; `Member.fetch_voice` (requires `connect`) |
@@ -114,8 +114,8 @@ member to a thread fails with `404` / `10007`. `THREAD_LIST_SYNC` is sent when a
 threads changes, not for the thread an event is about.
 Reading a hidden channel's webhooks with a channel-level Manage Webhooks overwrite, and
 refusing to create, edit, or delete webhooks there, are SimCord policy; only server-wide
-Manage Webhooks reads were recorded. Editing a message through a webhook the bot's
-application owns keeps its components without `with_components`; only sends were recorded.
+Manage Webhooks reads were recorded. An alert action whose channel is missing, a category
+or a forum is refused with `400` / `50035`; Discord documents only that the channel must exist.
 
 <!-- inputs:begin (generated — do not edit by hand) -->
 

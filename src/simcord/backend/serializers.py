@@ -556,7 +556,9 @@ def guild_create_payload(backend: BackendBase, guild: Guild, *, joining: bool = 
     return payload
 
 
-def webhook_payload(backend: BackendBase, webhook: Webhook, *, include_token: bool = True) -> dict[str, Any]:
+def webhook_payload(
+    backend: BackendBase, webhook: Webhook, *, include_token: bool = True, include_user: bool = True
+) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "id": str(webhook.id),
         "type": 1,
@@ -565,8 +567,9 @@ def webhook_payload(backend: BackendBase, webhook: Webhook, *, include_token: bo
         "name": webhook.name,
         "avatar": None,
         "application_id": str(webhook.application_id) if webhook.application_id is not None else None,
-        "user": user_payload(backend.users[webhook.creator_id]),
     }
+    if include_user:
+        payload["user"] = user_payload(backend.users[webhook.creator_id])
     if include_token:
         payload["token"] = webhook.token
     return payload
@@ -694,6 +697,12 @@ def audit_log_payload(backend: BackendBase, guild: Guild, entries: list[AuditLog
     ids = {id_ for entry in entries for id_ in (entry.user_id, entry.target_id) if id_ is not None}
     # An overwrite entry names its role or member in the options.
     ids |= {int(entry.options["id"]) for entry in entries if "id" in entry.options}
+    for change in (change for entry in entries for change in entry.changes):
+        for value in (change.get("old_value"), change.get("new_value")):
+            if value is not None and change["key"] == "inviter_id":
+                ids.add(int(value))
+            elif value is not None and change["key"] == "permission_overwrites":
+                ids |= {int(overwrite["id"]) for overwrite in value}
     return {
         "audit_log_entries": [audit_log_entry_payload(e) for e in entries],
         "users": [user_payload(user) for uid, user in backend.users.items() if uid in ids],

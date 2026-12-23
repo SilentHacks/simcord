@@ -440,8 +440,10 @@ class GuildMixin(BackendBase):
             else:
                 del self.command_permissions[key]
         self.project_permissions(guild_id)
+        self.awaiting_channel_update = {channel.id for channel in channels}
         for member in members:
             self.announce_member_update(guild_id, member.user_id)
+        self.awaiting_channel_update = set()
         for channel in channels:
             cast("Backend", self).announce_channel_update(channel.id)
         self.emit("GUILD_ROLE_DELETE", {"guild_id": str(guild_id), "role_id": str(role_id)})
