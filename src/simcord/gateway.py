@@ -302,6 +302,11 @@ class FakeGateway:
             return True
         if event.startswith("THREAD_"):
             channel_id = int(payload["id"])
+            if event == "THREAD_MEMBERS_UPDATE" and str(self._backend.bot_user.id) in payload.get(
+                "removed_member_ids", ()
+            ):
+                # Always sent, even though leaving a private thread hides it.
+                return True
             if event == "THREAD_DELETE":
                 return channel_id in self._visible_threads.get(int(guild_id), set())
             return self._visible(channel_id)
@@ -345,7 +350,12 @@ class FakeGateway:
         # A sync also evicts cached threads after revocation. The documented
         # reveal sync is certain; using the same envelope for revocation is a
         # cache-safety inference pending a live reference capture.
-        if previous_threads != thread_ids:
+        # The thread this event is about, and any deleted with its channel, are not
+        # access changes: discord.py learns of them from the event itself.
+        gained_or_lost = {tid for tid in previous_threads ^ thread_ids if tid in self._backend.channels}
+        if event.startswith("THREAD_"):
+            gained_or_lost.discard(int(payload["id"]))
+        if gained_or_lost:
             data = serializers.thread_list_payload(self._backend, threads)
             data["guild_id"] = str(guild_id)
             self._feed("THREAD_LIST_SYNC", data)

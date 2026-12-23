@@ -30,7 +30,7 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Typing | ✅ | Both directions |
 | Reactions | ✅ | Add/remove/list, clear-all & clear-emoji, gateway events |
 | DM channels | ✅ | User→bot and bot→user; closing a DM clears lookup so reopening succeeds; `UserHandle.slash()` / `.autocomplete()` exercise bot-DM commands |
-| Threads | ✅ | Public, private and announcement threads; create (standalone & from message), messaging within; join/leave, add/remove member, `fetch_members`, `archived_threads`, `Guild.active_threads`, `edit(archived=/locked=)` |
+| Threads | ✅ | Public, private and announcement threads; create (standalone & from message), messaging within; join/leave, add/remove member, `fetch_members`, `archived_threads`, `Guild.active_threads`, `edit(archived=/locked=)`; starter, member and rename notices; `Message.thread` and `Thread.me`, also after a restart |
 | Forum posts | ✅ | `ForumChannel.create_thread` (starter message + `applied_tags`); tag config via edit |
 | Prefix commands (`ext.commands`) | ✅ | Converters, checks, cooldowns, error handlers |
 | Permissions engine | ✅ | Overwrites, hierarchy, timeouts, owner/admin |
@@ -106,6 +106,12 @@ child, stage channels emit `STAGE_INSTANCE_DELETE`, and voice disconnects emit
 `404` / `10006` (`Unknown Invite`). Role deletion follows recorded Discord: a
 `GUILD_MEMBER_UPDATE` per member who had the role, a `CHANNEL_UPDATE` per channel that had
 overwrites for it, then `GUILD_ROLE_DELETE`.
+Starting a thread from a message sends `THREAD_CREATE`, then the source's `MESSAGE_UPDATE`,
+as Discord documents. By policy the thread's starter message (type 21) sends no
+`MESSAGE_CREATE` and is written by whoever started the thread, and deleting the thread
+clears the source's `HAS_THREAD` flag without an event. Adding someone who is not a server
+member to a thread fails with `404` / `10007`. `THREAD_LIST_SYNC` is sent when access to other
+threads changes, not for the thread an event is about.
 Reading a hidden channel's webhooks with a channel-level Manage Webhooks overwrite, and
 refusing to create, edit, or delete webhooks there, are SimCord policy; only server-wide
 Manage Webhooks reads were recorded. Editing a message through a webhook the bot's

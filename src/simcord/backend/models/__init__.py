@@ -15,6 +15,7 @@ from .invite import Invite
 from .member import Member
 from .message import (
     EPHEMERAL_FLAG,
+    HAS_THREAD_FLAG,
     AllowedMentions,
     Message,
     MessageSticker,
@@ -33,6 +34,7 @@ from .webhook import Webhook
 
 __all__ = (
     "EPHEMERAL_FLAG",
+    "HAS_THREAD_FLAG",
     "SKU",
     "AllowedMentions",
     "AuditLogEntry",

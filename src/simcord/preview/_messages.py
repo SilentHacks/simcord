@@ -202,6 +202,8 @@ def _system_projection(
         system_text = f"changed this channel's name: {system_text}."
     elif message_kind == MessageType.THREAD_CREATED:
         system_text = f"started a thread: {system_text}."
+    elif message_kind == MessageType.THREAD_STARTER_MESSAGE:
+        system_text = "Thread starter message."
     system: dict[str, Any] = {
         "kind": type_info["name"],
         "icon": icon,

@@ -5,6 +5,8 @@ from typing import Any
 
 #: discord.MessageFlags.ephemeral — only the interaction's invoker sees the message.
 EPHEMERAL_FLAG = 1 << 6
+#: Set on a message while a thread started from it exists.
+HAS_THREAD_FLAG = 1 << 5
 
 
 @dataclass(frozen=True, slots=True)

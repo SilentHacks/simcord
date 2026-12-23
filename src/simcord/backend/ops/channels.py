@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 from ...components import ComponentValidationError, check_attachment_references, resolve_attachment_references
 from ...enums import ChannelType, MessageType
 from .. import errors, serializers
-from ..models import Channel, Message, Overwrite, StageInstance, ThreadMetadata
+from ..models import HAS_THREAD_FLAG, Channel, Message, Overwrite, StageInstance, ThreadMetadata
 from .base import BackendBase
 
 if TYPE_CHECKING:
@@ -74,7 +74,12 @@ class ChannelMixin(BackendBase):
             for user_id, state in list(guild.voice_states.items()):
                 if state.channel_id == channel_id:
                     backend.set_voice_state(guild.id, user_id, None)
-        payload = serializers.channel_payload(self, channel)
+        payload = cast("dict[str, Any]", serializers.channel_payload(self, channel))
+        if channel.is_thread:
+            payload = {key: payload[key] for key in ("id", "guild_id", "parent_id", "type")}
+            source = self.messages.get(channel.parent_id or 0, {}).get(channel_id)
+            if source is not None:
+                source.flags &= ~HAS_THREAD_FLAG
         removed_ids = {channel_id}
         if guild is not None and not channel.is_thread:
             # Drop child threads without emitting extra THREAD_DELETE events:
@@ -171,6 +176,7 @@ class ChannelMixin(BackendBase):
         if unsupported:
             raise ValueError(f"Unsupported channel field(s): {', '.join(unsupported)}")
         old_name = channel.name
+        was_archived = channel.thread_metadata is not None and channel.thread_metadata.archived
         for attr, value in changes.items():
             setattr(channel, attr, value)
         if overwrites is not None:
@@ -179,6 +185,15 @@ class ChannelMixin(BackendBase):
             for attr, value in thread_metadata.items():
                 setattr(channel.thread_metadata, attr, value)
         self.announce_channel_update(channel.id)
+        bot_id = self.bot_user.id
+        if (
+            was_archived
+            and channel.thread_metadata is not None
+            and not channel.thread_metadata.archived
+            and bot_id in channel.thread_members
+        ):
+            member = serializers.thread_member_payload(channel, bot_id)
+            self.emit("THREAD_MEMBER_UPDATE", {**member, "guild_id": str(channel.guild_id)})
         if channel.is_thread and old_name != channel.name:
             cast("Backend", self).create_system_message(
                 channel.id,
@@ -255,22 +270,54 @@ class ChannelMixin(BackendBase):
                 thread_metadata={"archived": False, "archive_timestamp": self.now_iso()},
             )
 
-    def add_thread_member(self, thread_id: int, user_id: int) -> Channel:
+    def add_thread_member(self, thread_id: int, user_id: int, *, actor_id: int | None = None) -> Channel:
+        """Add a member; ``actor_id`` names whoever added them, if not themselves."""
         thread = self.get_thread(thread_id)
-        if user_id not in thread.thread_members:
-            thread.thread_members[user_id] = self.now_iso()
-            payload = dict(serializers.thread_payload(self, thread))
-            payload["added_members"] = [serializers.thread_member_payload(thread, user_id)]
-            self.emit("THREAD_MEMBERS_UPDATE", payload)
+        if user_id in thread.thread_members:
+            return thread
+        guild = self.get_guild(thread.guild_id)  # type: ignore[arg-type]
+        member = cast("Backend", self).get_member(guild.id, user_id)
+        thread.thread_members[user_id] = self.now_iso()
+        self._announce_thread_members(
+            thread,
+            added_members=[
+                {
+                    **serializers.thread_member_payload(thread, user_id),
+                    "member": serializers.member_payload(self, guild, member),
+                    "presence": None,
+                }
+            ],
+        )
+        if user_id == self.bot_user.id:
+            self.emit("THREAD_CREATE", serializers.channel_payload(self, thread))
+        self._announce_thread_recipient(thread, MessageType.RECIPIENT_ADD, user_id, actor_id)
         return thread
 
-    def remove_thread_member(self, thread_id: int, user_id: int) -> Channel:
+    def remove_thread_member(self, thread_id: int, user_id: int, *, actor_id: int | None = None) -> Channel:
+        """Remove a member; ``actor_id`` names whoever removed them, if not themselves."""
         thread = self.get_thread(thread_id)
         if thread.thread_members.pop(user_id, None) is not None:
-            payload = dict(serializers.thread_payload(self, thread))
-            payload["removed_member_ids"] = [str(user_id)]
-            self.emit("THREAD_MEMBERS_UPDATE", payload)
+            self._announce_thread_members(thread, removed_member_ids=[str(user_id)])
+            self._announce_thread_recipient(thread, MessageType.RECIPIENT_REMOVE, user_id, actor_id)
         return thread
+
+    def _announce_thread_members(self, thread: Channel, **change: Any) -> None:
+        self.emit(
+            "THREAD_MEMBERS_UPDATE",
+            {
+                "id": str(thread.id),
+                "guild_id": str(thread.guild_id),
+                "member_count": min(len(thread.thread_members), 50),
+                **change,
+            },
+        )
+
+    def _announce_thread_recipient(
+        self, thread: Channel, kind: MessageType, user_id: int, actor_id: int | None
+    ) -> None:
+        """Post the notice a thread shows when someone else adds or removes a member."""
+        if actor_id is not None and actor_id != user_id:
+            cast("Backend", self).create_system_message(thread.id, kind, actor_id, recipient_id=user_id)
 
     def active_threads(self, guild_id: int) -> list[Channel]:
         guild = self.get_guild(guild_id)
@@ -356,14 +403,28 @@ class ChannelMixin(BackendBase):
         self._channel_order[thread.id] = self._registration_order()
         self.messages.setdefault(thread.id, {})
         guild.thread_ids.append(thread.id)
-        if broadcast:
-            self.announce_thread_create(thread)
-            cast("Backend", self).create_system_message(
-                parent_id,
-                MessageType.THREAD_CREATED,
+        if not broadcast:
+            return thread
+        backend = cast("Backend", self)
+        source = self.messages.get(parent_id, {}).get(thread.id)
+        if source is not None:
+            source.flags |= HAS_THREAD_FLAG
+            # Discord lists only Thread Create and Message Update for this request,
+            # so the starter arrives without a Message Create.
+            backend.create_system_message(
+                thread.id,
+                MessageType.THREAD_STARTER_MESSAGE,
                 owner_id,
-                target_channel_id=thread.id,
-                referenced_message_id=message_id,
+                referenced_channel_id=parent_id,
+                referenced_message_id=source.id,
+                broadcast=False,
+            )
+        self.announce_thread_create(thread)
+        if source is not None:
+            self.emit("MESSAGE_UPDATE", dict(serializers.message_payload(self, source)))
+        if type == ChannelType.PUBLIC_THREAD:
+            backend.create_system_message(
+                parent_id, MessageType.THREAD_CREATED, owner_id, target_channel_id=thread.id
             )
         return thread
 

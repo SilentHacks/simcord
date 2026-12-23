@@ -54,7 +54,7 @@ _SYSTEM_CONTENT = {
     MessageType.GUILD_DISCOVERY_GRACE_PERIOD_INITIAL_WARNING: "the server's Discovery status is at risk.",
     MessageType.GUILD_DISCOVERY_GRACE_PERIOD_FINAL_WARNING: "the server may lose Discovery.",
     MessageType.THREAD_CREATED: "started a thread.",
-    MessageType.THREAD_STARTER_MESSAGE: "Thread starter message.",
+    MessageType.THREAD_STARTER_MESSAGE: "",
     MessageType.GUILD_INVITE_REMINDER: "sent an invite reminder.",
     MessageType.AUTO_MODERATION_ACTION: "automod took action.",
     MessageType.ROLE_SUBSCRIPTION_PURCHASE: "purchased a role subscription.",
@@ -182,7 +182,8 @@ class MessageMixin(BackendBase):
                 poll=poll,
                 stickers=sticker_value,
                 attachments=attachments,
-                require_nonempty=not (is_forward or (flags & (1 << 7) and interaction_metadata is not None)),
+                require_nonempty=system_metadata is None
+                and not (is_forward or (flags & (1 << 7) and interaction_metadata is not None)),
             )
         except (ComponentValidationError, TypeError, ValueError) as exc:
             raise _component_error(
@@ -268,7 +269,8 @@ class MessageMixin(BackendBase):
         self._schedule_poll(message)
         if not message.is_ephemeral:
             channel.last_message_id = message.id
-            if channel.is_thread:
+            # The count leaves out a thread's initial message.
+            if channel.is_thread and message.type != MessageType.THREAD_STARTER_MESSAGE:
                 channel.message_count += 1
         if broadcast:
             self.announce_message_create(message)
@@ -430,6 +432,7 @@ class MessageMixin(BackendBase):
         target_channel_id: int | None = None,
         referenced_channel_id: int | None = None,
         referenced_message_id: int | None = None,
+        broadcast: bool = True,
     ) -> Message:
         try:
             kind = MessageType(message_type)
@@ -475,6 +478,7 @@ class MessageMixin(BackendBase):
             content,
             message_type=kind,
             system_metadata=metadata,
+            broadcast=broadcast,
         )
 
     def announce_message_create(self, message: Message) -> None:

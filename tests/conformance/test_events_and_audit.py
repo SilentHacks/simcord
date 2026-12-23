@@ -442,7 +442,7 @@ ROWS: tuple[Row, ...] = (
     ),
     Row(
         "delete_channel",
-        "CHANNEL_DELETE THREAD_LIST_SYNC",
+        "CHANNEL_DELETE",
         "guild_channel_delete thread_delete raw_thread_delete",
         Audit(12, "text", "flags name permission_overwrites rate_limit_per_user type"),
     ),
@@ -680,7 +680,7 @@ ROWS: tuple[Row, ...] = (
     Row("delete_webhook", "WEBHOOKS_UPDATE", "webhooks_update", Audit(52, "webhook", "channel_id name type")),
     Row(
         "create_public_thread",
-        "THREAD_CREATE THREAD_LIST_SYNC MESSAGE_CREATE",
+        "THREAD_CREATE MESSAGE_CREATE",
         "thread_create message",
         Audit(
             110,
@@ -690,8 +690,8 @@ ROWS: tuple[Row, ...] = (
     ),
     Row(
         "create_private_thread",
-        "THREAD_CREATE THREAD_LIST_SYNC MESSAGE_CREATE",
-        "thread_create message",
+        "THREAD_CREATE",
+        "thread_create",
         Audit(
             110,
             "new",
@@ -707,20 +707,17 @@ ROWS: tuple[Row, ...] = (
         Audit(111, "thread", "name"),
     ),
     Row(
-        "archive_thread",
-        "THREAD_UPDATE THREAD_LIST_SYNC",
-        "raw_thread_update thread_update",
-        Audit(111, "thread", "archived"),
+        "archive_thread", "THREAD_UPDATE", "raw_thread_update thread_update", Audit(111, "thread", "archived")
     ),
     Row(
         "unarchive_thread",
-        "THREAD_UPDATE THREAD_LIST_SYNC",
+        "THREAD_UPDATE THREAD_MEMBER_UPDATE",
         "raw_thread_update thread_join",
         Audit(111, "thread", "archived"),
     ),
     Row(
         "delete_thread",
-        "THREAD_DELETE THREAD_LIST_SYNC",
+        "THREAD_DELETE",
         "raw_thread_delete thread_delete",
         Audit(
             112,
@@ -779,7 +776,7 @@ ROWS: tuple[Row, ...] = (
     ),
     Row(
         "create_forum_post",
-        "THREAD_CREATE THREAD_LIST_SYNC MESSAGE_CREATE",
+        "THREAD_CREATE MESSAGE_CREATE",
         "thread_create message",
         Audit(
             110,
@@ -789,18 +786,22 @@ ROWS: tuple[Row, ...] = (
     ),
     Row(
         "create_thread_from_message",
-        "THREAD_CREATE THREAD_LIST_SYNC MESSAGE_CREATE",
-        "thread_create message",
+        "THREAD_CREATE MESSAGE_UPDATE MESSAGE_CREATE",
+        "thread_create raw_message_edit message_edit message",
         Audit(
             110,
             "msg",
             "applied_tags archived auto_archive_duration flags locked name parent_id rate_limit_per_user type",
         ),
     ),
-    Row("join_thread", "THREAD_MEMBERS_UPDATE", "thread_join"),
+    Row("join_thread", "THREAD_MEMBERS_UPDATE THREAD_CREATE", "thread_join"),
     Row("leave_thread", "THREAD_MEMBERS_UPDATE", "thread_remove"),
-    Row("add_thread_member", "THREAD_MEMBERS_UPDATE", "thread_member_join"),
-    Row("remove_thread_member", "THREAD_MEMBERS_UPDATE", "raw_thread_member_remove thread_member_remove"),
+    Row("add_thread_member", "THREAD_MEMBERS_UPDATE MESSAGE_CREATE", "thread_member_join message"),
+    Row(
+        "remove_thread_member",
+        "THREAD_MEMBERS_UPDATE MESSAGE_CREATE",
+        "raw_thread_member_remove thread_member_remove message",
+    ),
     Row("follow_channel", "WEBHOOKS_UPDATE", "webhooks_update", Audit(50, "new", "channel_id name type")),
     Row(
         "edit_webhook_with_token",

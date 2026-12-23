@@ -12,9 +12,10 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any, cast
 
-from ..enums import VOICE_CHANNEL_TYPES, ChannelType
+from ..enums import VOICE_CHANNEL_TYPES, ChannelType, MessageType
 from .cdn import sticker_url
 from .models import (
+    HAS_THREAD_FLAG,
     SKU,
     AuditLogEntry,
     AutoModRule,
@@ -260,6 +261,7 @@ def channel_payload(backend: BackendBase, channel: Channel) -> channel_types.Gui
 
 
 def thread_payload(backend: BackendBase, thread: Channel) -> thread_types.Thread:
+    """A thread, with the bot's own thread-member object when it has joined."""
     meta = thread.thread_metadata
     assert meta is not None
     return cast(
@@ -274,7 +276,7 @@ def thread_payload(backend: BackendBase, thread: Channel) -> thread_types.Thread
             "last_message_id": str(thread.last_message_id) if thread.last_message_id else None,
             "rate_limit_per_user": thread.rate_limit_per_user,
             "message_count": thread.message_count,
-            "member_count": len(thread.thread_members),
+            "member_count": min(len(thread.thread_members), 50),
             "total_message_sent": thread.message_count,
             "applied_tags": [str(t) for t in thread.applied_tags],
             "flags": thread.flags,
@@ -286,6 +288,11 @@ def thread_payload(backend: BackendBase, thread: Channel) -> thread_types.Thread
                 "create_timestamp": meta.create_timestamp,
                 **({"invitable": meta.invitable} if thread.type == ChannelType.PRIVATE_THREAD else {}),
             },
+            **(
+                {"member": thread_member_payload(thread, backend.bot_user.id)}
+                if backend.bot_user.id in thread.thread_members
+                else {}
+            ),
         },
     )
 
@@ -394,19 +401,26 @@ def message_payload(
         reference = {
             "channel_id": str(metadata.referenced_channel_id or message.channel_id),
             "message_id": str(metadata.referenced_message_id),
+            **({"guild_id": str(channel.guild_id)} if channel.guild_id is not None else {}),
         }
+    elif metadata is not None and message.type == MessageType.THREAD_CREATED:
+        # Discord points this notice at the thread itself, not at a message.
+        reference = {"guild_id": str(channel.guild_id), "channel_id": str(metadata.channel_id)}
     if reference is not None:
         if message.snapshots:
             payload["message_snapshots"] = deepcopy(message.snapshots)
         payload["message_reference"] = {
             key: value for key, value in reference.items() if key != "fail_if_not_exists"
         }
-        if reference.get("type", 0) == 0:
+        if reference.get("type", 0) == 0 and "message_id" in reference:
             referenced = backend.messages.get(int(reference.get("channel_id", message.channel_id)), {}).get(
                 int(reference["message_id"])
             )
             if referenced is not None and not referenced.is_ephemeral:
                 payload["referenced_message"] = message_payload(backend, referenced)
+    thread = backend.channels.get(message.id) if message.flags & HAS_THREAD_FLAG else None
+    if thread is not None:
+        payload["thread"] = thread_payload(backend, thread)
     if message.interaction_metadata is not None:
         payload["interaction_metadata"] = dict(message.interaction_metadata)
     if message.webhook_id is not None:

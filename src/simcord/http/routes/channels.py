@@ -697,13 +697,17 @@ def leave_thread(ctx: RequestContext) -> Any:
 def add_thread_member(ctx: RequestContext) -> Any:
     ctx.require_channel_permissions(ctx.int_arg("channel_id"), "send_messages_in_threads")
     ctx.fields()
-    ctx.backend.add_thread_member(ctx.int_arg("channel_id"), ctx.int_arg("user_id"))
+    ctx.backend.add_thread_member(
+        ctx.int_arg("channel_id"), ctx.int_arg("user_id"), actor_id=ctx.backend.bot_user.id
+    )
 
 
 @route("DELETE", "/channels/{channel_id}/thread-members/{user_id}")
 def remove_thread_member(ctx: RequestContext) -> Any:
     ctx.require_channel_permissions(ctx.int_arg("channel_id"), "manage_threads")
-    ctx.backend.remove_thread_member(ctx.int_arg("channel_id"), ctx.int_arg("user_id"))
+    ctx.backend.remove_thread_member(
+        ctx.int_arg("channel_id"), ctx.int_arg("user_id"), actor_id=ctx.backend.bot_user.id
+    )
 
 
 @route("GET", "/channels/{channel_id}/thread-members")
