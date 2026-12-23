@@ -52,15 +52,18 @@ class World:
     command: int
 
 
-def build_world() -> World:
-    """Populate a backend with one of every addressable resource."""
-    b = Backend()
+def build_world(backend: Backend | None = None) -> World:
+    """Populate a backend with one of every addressable resource.
+
+    Pass a running Env's backend to have its bot see the world being built.
+    """
+    b = backend if backend is not None else Backend()
     guild = b.create_guild("Fuzz Guild")
     gid = guild.id
 
     # A plain non-owner member the bot outranks (owners bypass permission checks).
     member = b.make_user("member")
-    b.add_member(gid, member.id)
+    b.add_member(gid, member.id, announce=True)
 
     # A role below the bot's managed role so role edits clear the hierarchy check.
     role = b.create_role(gid, "role")
