@@ -35,12 +35,12 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Prefix commands (`ext.commands`) | ✅ | Converters, checks, cooldowns, error handlers |
 | Permissions engine | ✅ | Overwrites, hierarchy, timeouts, owner/admin |
 | Bot channel visibility | ✅ | Hidden gateway channels are obfuscated, REST guild-channel listings are filtered, and role/overwrite changes refresh visibility. `WEBHOOKS_UPDATE` and `MANAGE_WEBHOOKS` webhook reads remain available on obfuscated channels. Authoritative setup state and interaction wire payloads stay unredacted; unspecified neutral fields remain docs-based simulator policy. |
-| Slash commands | ✅ | Option constraints and choices, resolved data, subcommand groups; `available_commands()` lists visible leaf invocations; actors enforce command visibility with reason codes. NSFW enabling is deliberately rejected atomically; false/omitted metadata remains sync-compatible. Pre-existing NSFW commands are excluded from enumeration and Preview with a generic incomplete diagnostic, without disclosing identity; direct invocation raises `NotImplementedError`. No age-gating model. |
+| Slash commands | ✅ | Option constraints and choices, resolved data, subcommand groups; Discord's limits per scope, command and option; `available_commands()` lists visible leaf invocations; actors enforce command visibility with reason codes. NSFW enabling is deliberately rejected atomically; false/omitted metadata remains sync-compatible. Pre-existing NSFW commands are excluded from enumeration and Preview with a generic incomplete diagnostic, without disclosing identity; direct invocation raises `NotImplementedError`. No age-gating model. |
 | App command permissions | ✅ | [Seed command or application overrides](guides/testing-slash-commands.md#command-permission-overrides) with `guild.set_command_permissions`, including `guild.all_channels`. Read one command or all customized targets in a guild. Updates dispatch `APPLICATION_COMMAND_PERMISSIONS_UPDATE`. The OAuth2 permission edit route remains unsupported. |
 | Context menus (user & message) | ✅ | |
 | Autocomplete | ✅ | Focused options must be declared and have autocomplete enabled |
 | Interaction locales & i18n | ✅ | User `locale` and guild `preferred_locale` propagate to `interaction.locale` and `interaction.guild_locale` (`None` in DMs) across all interaction types; supports `discord.app_commands.Translator` and `interaction.translate()`. |
-| Interaction lifecycle | ✅ | Three-second initial deadline (`10062`), fetchable thinking originals, stable-ID completion, first-followup visibility inheritance, distinct component-update defers, `@original` ops, `40060` double-ack, `10008` deleted messages and `10015` expired continuation tokens |
+| Interaction lifecycle | ✅ | Only the response types Discord lists for each interaction type (SimCord policy: others get `50035`); Three-second initial deadline (`10062`), fetchable thinking originals, stable-ID completion, first-followup visibility inheritance, distinct component-update defers, `@original` ops, `40060` double-ack, `10008` deleted messages and `10015` expired continuation tokens |
 | Ephemeral semantics | ✅ | Visibility-aware history and component access |
 | Buttons / selects / modals | ✅ | Real `View` dispatch; disabled/missing rejected |
 | User/role/channel/mentionable selects | ✅ | Pass the handles a user could pick; resolved data built |
@@ -57,7 +57,7 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Preview responsive and lifecycle verification | ⚠️ | Browser checks cover 320/360/420/640/960/1280 px message profiles at 700/900 px heights, long mixed-direction text and zoom, and delayed asset delivery during one viewer's revocation while another viewer stays authorized. These prove local behavior, not Discord geometry or human screen-reader usability. The private reference comparison and human modal/select/reaction/poll screen-reader smoke remain release blockers; no certified parity is claimed. |
 | Preview presentation limits | ✅ | 16 pages, 128 MiB retained media, bounded multipart/raster decoding, 30-second capture deadline; see the [preview guide](guides/preview.md) |
 | Preview fidelity boundary | ⚠️ | Packaged, pinned licensed Noto text/script/emoji faces substitute for proprietary Discord fonts; uncovered glyphs and platform-dependent codecs may fall back. Visible keyboard focus intentionally differs. Offline assets are explicit, premium/provider service actions stay external, and arbitrary captures remain uncalibrated. Browser playback is interactive; managed capture uses deterministic `media_time`. |
-| Members (join/leave, kick/ban/unban, nick, roles, timeout) | ✅ | Hierarchy enforced; `fetch_members` listing; `bulk_ban`, `prune_members`/`estimate_pruned_members` (roleless = inactive; `days` is recorded but does not filter); the bot's own nick (`guild.me.edit`) |
+| Members (join/leave, kick/ban/unban, nick, roles, timeout) | ✅ | Hierarchy enforced; `fetch_members` listing; `bulk_ban`, message deletion on ban (SimCord policy: after `GUILD_BAN_ADD`, with one `MESSAGE_DELETE_BULK` per channel), `prune_members`/`estimate_pruned_members` (roleless = inactive; `days` is recorded but does not filter); the bot's own nick (`guild.me.edit`) |
 | Roles (create/edit/delete) | ✅ | `Guild.fetch_role`; reorder via `Guild.edit_role_positions`; delete cleans members, overwrites, emojis, AutoMod exemptions and command permissions |
 | Guilds (create/edit/delete) | ✅ | `Client.create_guild`, `Guild.edit`, `Guild.delete` (owner-only); `on_guild_join` on live creation; `GUILD_UPDATE` audit; `Guild.leave` (cleans all guild resources and pending deadlines), `Client.fetch_guilds`, `ClientUser.edit` (bot username); `Guild.vanity_invite` (settable via `guild.set_vanity_url`). Gateway backfill treats guilds as small and does not include active stage instances. |
 | Bot restart / persistent views | ✅ | Fresh gateway backfill dispatches `on_guild_available` before `on_ready`, with startup chunking when requested by discord.py. Persistent views reattach; entitlement schedules and subscription state survive without automatic event replay. |
@@ -68,11 +68,11 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Audit logs | ✅ | One entry, with its changes and reason, for every audited action the bot takes over the API; `guild.audit_logs()`, filtering, `on_audit_log_entry_create`. Builders and simulated members' actions write none. SimCord policy where Discord documents nothing: the entry's event follows the change's own events, a request that changes nothing writes no entry, and an entry for a request made with a webhook token has no user. Not simulated: Discord merges some repeated actions, such as moves and bulk deletes, into one entry; SimCord writes one each time. AutoMod's own actions (143–145) write no entry. discord.py 2.7.1 does not know actions 16 and 33 (channel and role positions), so `entry.target` fails for those. |
 | Polls | ✅ | Message-level poll object; `actor.vote`, expiry (route + `advance_time`), vote events |
 | Scheduled events | ✅ | CRUD + subscribe/unsubscribe; auto status transitions via `advance_time` |
-| Voice state | ✅ | State only — never audio; join/leave/move/mute, request-to-speak, `VOICE_STATE_UPDATE`; disconnects on member kick/ban/prune/leave and deleted voice/stage channels; `Member.fetch_voice` (requires `connect`) |
+| Voice state | ✅ | State only — never audio; join/leave/move/mute, request-to-speak, `VOICE_STATE_UPDATE`; disconnects on member kick/ban/prune/leave and deleted voice/stage channels; `Member.fetch_voice` (requires `connect`). SimCord policy: a full channel admits a simulated member only with `move_members` |
 | Stage instances | ✅ | `StageChannel.create_instance`/`fetch_instance`, `StageInstance.edit`/`delete`, gateway events |
 | Invites | ✅ | Create/list/fetch/delete, gateway events; expire on virtual clock (`max_age`; joining through an invite is not simulated, so `max_uses` never runs out), and drop on channel/guild delete |
 | Emojis & stickers | ✅ | Guild expression CRUD, update events; application-owned emojis (`Client.create_application_emoji`, `fetch_application_emojis`) |
-| Auto-moderation | ✅ | Rule CRUD (`enabled=False` default; timeout requires `moderate_members`) + keyword & mention-spam execution on send, with alert messages (`message_content` gates execution text and the alert's embed). Discord documents the alert's message type but not its content, so its author (the member) and its embed are SimCord policy |
+| Auto-moderation | ✅ | Rule CRUD (`enabled=False` default; timeout requires `moderate_members`; Discord's limits) + keyword, regex, allow-list and mention-spam checks on members' sends and edits, with block, alert and timeout actions (`message_content` gates execution text and the alert's embed). Preset, spam and member-profile rules, blocking a member's interactions, and Rust-only regex syntax raise `UnsupportedField`; mention-raid detection is stored but not simulated. SimCord policy: a blocked edit leaves the message as it was, regex patterns are case-sensitive unless they say `(?i)`, an allowed word ending in `*` covers the rest of that word, and owners and administrators are not timed out. Discord documents the alert's message type but not its content, so its author (the member) and its embed are SimCord policy |
 | Time control (`advance_time`) | ✅ | Shared UTC/monotonic clock, chronological resource deadlines and bot timers, SDK expiry/sleep/calendar loops in selected contexts; allocation does not advance time; one live Env per loop |
 | Rate limit simulation | ❌ | Deliberate: tests stay fast; use `inject_error` for 429 paths |
 | Sharding simulation | ✅ | `AutoShardedClient`/`AutoShardedBot`; full and partial shard sets, Discord guild routing, per-shard READY/chunking/presence/latency/controls; no multi-process IPC |
@@ -222,7 +222,7 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | `POST /webhooks/{webhook_id}/{token}` | `thread_id` | Implemented |
 | `POST /webhooks/{webhook_id}/{token}` | `wait` | Implemented |
 | `POST /webhooks/{webhook_id}/{token}` | `with_components` | Implemented |
-| `PUT /guilds/{guild_id}/bans/{user_id}` | `delete_message_seconds` | Pending S11; currently has no effect. |
+| `PUT /guilds/{guild_id}/bans/{user_id}` | `delete_message_seconds` | Implemented |
 
 | Route | Body input accepted without effect | Reason |
 | --- | --- | --- |
@@ -235,7 +235,6 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | `POST /channels/{channel_id}/threads` | `attachments` | Forum starter attachments use the uploaded files. |
 | `POST /channels/{channel_id}/webhooks` | `avatar` | Webhook profile images are not stored. |
 | `POST /guilds` | `icon` | Guild images are not stored. |
-| `POST /guilds/{guild_id}/bulk-ban` | `delete_message_seconds` | Pending S11. |
 | `POST /guilds/{guild_id}/emojis` | `image` | Emoji images are not stored. |
 | `POST /guilds/{guild_id}/scheduled-events` | `image` | Event cover images are not stored. |
 | `POST /interactions/{interaction_id}/{token}/callback` | `attachments` | New attachments use the uploaded files. |
@@ -245,7 +244,6 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | `POST /webhooks/{webhook_id}/{token}` | `avatar_url` | Interaction followups use the application's identity. |
 | `POST /webhooks/{webhook_id}/{token}` | `tts` | Completing a deferred response does not change text-to-speech. |
 | `POST /webhooks/{webhook_id}/{token}` | `username` | Interaction followups use the application's identity. |
-| `PUT /guilds/{guild_id}/bans/{user_id}` | `delete_message_seconds` | Pending S11. |
 
 <!-- inputs:end -->
 

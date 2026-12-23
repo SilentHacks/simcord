@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from itertools import islice
 from typing import Any
 
 from ...backend import serializers
+from .._paging import page
 from ..router import RequestContext, route
 
 
@@ -16,19 +16,18 @@ def get_audit_logs(ctx: RequestContext) -> Any:
     ctx.require_guild_permissions(guild_id, "view_audit_log")
     guild = backend.get_guild(guild_id)
     params = ctx.query
-    oldest_first = "after" in params
-    ordered = guild.audit_log_entries if oldest_first else reversed(guild.audit_log_entries)
-    entries = list(
-        islice(
-            (
-                entry
-                for entry in ordered
-                if ("user_id" not in params or entry.user_id == params["user_id"])
-                and ("action_type" not in params or entry.action_type == params["action_type"])
-                and ("before" not in params or entry.id < params["before"])
-                and ("after" not in params or entry.id > params["after"])
-            ),
-            params.get("limit", 50),
-        )
+    entries, _ = page(
+        (
+            entry
+            for entry in guild.audit_log_entries
+            if ("user_id" not in params or entry.user_id == params["user_id"])
+            and ("action_type" not in params or entry.action_type == params["action_type"])
+        ),
+        params.get("limit", 50),
+        key=lambda entry: entry.id,
+        before=params.get("before"),
+        after=params.get("after"),
+        # Discord lists entries newest first, but upwards from an ``after`` cursor.
+        newest_first="after" not in params,
     )
     return serializers.audit_log_payload(backend, guild, entries)

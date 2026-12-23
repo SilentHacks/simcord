@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from ...enums import ChannelType, OverwriteType
@@ -43,6 +44,7 @@ class Channel:
     flags: int = 0
     last_message_id: int | None = None
     recipient_ids: list[int] = field(default_factory=list)  # DM channels
+    slowmode_until: dict[int, datetime] = field(default_factory=dict)  # by user id
     # Voice/stage-only fields
     bitrate: int = 64000
     user_limit: int = 0

@@ -1,0 +1,1 @@
+Simulated members now wait out a channel's slowmode (`BackendError` with code `20016`) unless they have `bypass_slowmode`, and cannot join a full voice channel (`SetupError`) unless they have `move_members`. Tests that send quickly in a slowmode channel need `env.advance_time(...)` between messages or that permission. The bot is never held back.

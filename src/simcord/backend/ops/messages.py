@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import datetime
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
 
 from ...components import (
@@ -21,6 +21,7 @@ from ...components import (
 )
 from ...enums import ChannelType, MessageType
 from .. import errors, permissions, serializers
+from ..automod_regex import compile_pattern
 from ..models import (
     AllowedMentions,
     AutoModRule,
@@ -48,6 +49,8 @@ _WRITTEN_TYPES = (
 
 _USER_MENTION = re.compile(r"<@!?(\d+)>")
 _ROLE_MENTION = re.compile(r"<@&(\d+)>")
+#: The edges of a whole word in an auto-mod keyword.
+_WORD_START, _WORD_END = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
 
 _SYSTEM_CONTENT = {
     MessageType.RECIPIENT_ADD: "added a member to the group.",
@@ -91,6 +94,16 @@ _SYSTEM_CONTENT = {
 
 def _component_error(exc: ComponentValidationError) -> errors.BackendError:
     return errors.invalid_form_body(str(exc))
+
+
+def _first_not_allowed(
+    pattern: re.Pattern[str], content: str, allowed: Sequence[tuple[int, int]]
+) -> str | None:
+    """The first text ``pattern`` matches outside every ``allowed`` span."""
+    for found in pattern.finditer(content):
+        if not any(start <= found.start() and found.end() <= end for start, end in allowed):
+            return found[0]
+    return None
 
 
 @dataclass(slots=True)
@@ -322,6 +335,26 @@ class MessageMixin(BackendBase):
         key = (message.author_id, str(message.nonce))
         self._nonces.pop(key, None)
         self._nonces[key] = message
+
+    def require_off_slowmode(self, channel_id: int, user_id: int) -> None:
+        """Refuse a member still waiting out the slowmode their last message here started."""
+        channel = self.get_channel(channel_id)
+        until = channel.slowmode_until.get(user_id)
+        if (
+            channel.rate_limit_per_user
+            and until is not None
+            and self.clock.now() < until
+            and not self.has_permission_flags(channel.guild_id, user_id, channel_id, "bypass_slowmode")
+        ):
+            raise errors.slowmode()
+
+    def start_slowmode(self, message: Message) -> None:
+        """Make a member wait before their next message, unless this one was blocked."""
+        channel = self.get_channel(message.channel_id)
+        if channel.rate_limit_per_user and self.is_sent(message):
+            channel.slowmode_until[message.author_id] = self.clock.now() + datetime.timedelta(
+                seconds=channel.rate_limit_per_user
+            )
 
     def message_with_nonce(self, author_id: int, nonce: str | int) -> Message | None:
         """The message this author sent with ``nonce`` in the last few minutes, if it still exists."""
@@ -629,8 +662,17 @@ class MessageMixin(BackendBase):
         )
 
     def commit_message_edit(self, prepared: _PreparedMessageEdit) -> Message:
-        """Apply a prepared edit to the existing message, then publish it."""
+        """Apply auto-mod, then a prepared edit to the existing message, and publish it.
+
+        SimCord policy: an edit auto-mod blocks leaves the message as it was and
+        publishes nothing, like a blocked send.
+        """
         message = prepared.target
+        edited = replace(
+            message, content=prepared.fields["content"], components=prepared.fields["components"]
+        )
+        if self._auto_mod_blocks(self.get_channel(message.channel_id), edited):
+            return message
         old_id = message.id
         old_keys = self._message_index_keys(message)
         record = prepared.deferred
@@ -711,6 +753,27 @@ class MessageMixin(BackendBase):
         self.emit("MESSAGE_DELETE_BULK", payload)
         return deleted
 
+    def delete_recent_messages(self, guild_id: int, author_id: int, seconds: int) -> None:
+        """Delete what a member wrote in the guild in the last ``seconds``.
+
+        SimCord policy: Discord documents the deletion but not its events, so
+        each channel publishes one MESSAGE_DELETE_BULK. System messages about
+        the member stay.
+        """
+        guild = self.get_guild(guild_id)
+        oldest = self.clock.now() - datetime.timedelta(seconds=seconds)
+        for channel_id in [*guild.channel_ids, *guild.thread_ids]:
+            self.bulk_delete_messages(
+                channel_id,
+                [
+                    message.id
+                    for message in self.iter_messages(channel_id)
+                    if message.author_id == author_id
+                    and message.type in _WRITTEN_TYPES
+                    and datetime.datetime.fromisoformat(message.timestamp) > oldest
+                ],
+            )
+
     def set_pinned(
         self, channel_id: int, message_id: int, pinned: bool, *, actor_id: int | None = None
     ) -> None:
@@ -790,9 +853,8 @@ class MessageMixin(BackendBase):
     def _auto_mod_blocks(self, channel: Channel, message: Message) -> bool:
         """Evaluate enabled rules, carry out their actions; return whether to block.
 
-        Only non-bot messages in guild channels are evaluated, and only when the
-        guild actually has rules — so guilds without auto-mod see no behaviour
-        change.
+        Rules check what a guild member sends or edits, never the bot's or a
+        webhook's messages, and only when the guild actually has rules.
         """
         author_id = message.author_id
         if channel.guild_id is None or author_id == self.bot_user.id:
@@ -801,9 +863,11 @@ class MessageMixin(BackendBase):
         if guild is None or not guild.auto_mod_rules:
             return False
         member = guild.members.get(author_id)
-        role_ids = set(member.role_ids) if member else set()
-        content = f"{message.content}\n{component_mentions(message.components)}"
-        matches: list[tuple[AutoModRule, str]] = []
+        if member is None:
+            return False
+        role_ids = set(member.role_ids)
+        content = "\n".join(filter(None, (message.content, component_mentions(message.components))))
+        matches: list[tuple[AutoModRule, tuple[str, str]]] = []
         for rule in guild.auto_mod_rules.values():
             if not rule.enabled:
                 continue
@@ -818,33 +882,54 @@ class MessageMixin(BackendBase):
                 self._execute_auto_mod_action(rule, channel, message, matched, action, blocked=blocked)
         return blocked
 
-    def _auto_mod_match(self, rule: AutoModRule, content: str) -> str | None:
-        """Whether ``content`` trips ``rule``; returns the matched keyword.
+    def _auto_mod_match(self, rule: AutoModRule, content: str) -> tuple[str, str] | None:
+        """Whether ``content`` trips ``rule``; returns the configured phrase and the text it matched.
 
-        Keyword rules (trigger_type 1) return the offending keyword; mention-spam
-        rules (trigger_type 5) return an empty string (no keyword) when the
-        count of unique user+role mentions exceeds ``mention_total_limit``.
-        Other trigger types are not evaluated yet.
+        Keyword rules (trigger_type 1) try their keywords, then their regex
+        patterns; mention-spam rules (trigger_type 5) name no phrase, and trip when
+        the count of unique user+role mentions exceeds ``mention_total_limit``.
         """
         if rule.trigger_type == 1:
-            return self._match_keyword(rule, content)
+            allowed = [
+                found.span()
+                for entry in rule.trigger_metadata.get("allow_list") or ()
+                if (bare := entry.strip("*"))
+                for found in re.finditer(
+                    (r"\w*" if entry.startswith("*") else _WORD_START)
+                    + re.escape(bare)
+                    + (r"\w*" if entry.endswith("*") else _WORD_END),
+                    content,
+                    re.IGNORECASE,
+                )
+            ]
+            keyword = self._match_keyword(rule, content, allowed)
+            if keyword is not None:
+                return keyword
+            for pattern in rule.trigger_metadata.get("regex_patterns") or ():
+                found = _first_not_allowed(compile_pattern(pattern), content, allowed)
+                if found is not None:
+                    return pattern, found
+            return None
         if rule.trigger_type == 5:  # MENTION_SPAM
             limit = rule.trigger_metadata.get("mention_total_limit")
             if limit is None:
                 return None
             # Discord counts unique role/user mentions, so repeats don't stack.
             mentions = len(set(_USER_MENTION.findall(content))) + len(set(_ROLE_MENTION.findall(content)))
-            return "" if mentions > int(limit) else None
+            return ("", "") if mentions > int(limit) else None
         return None
 
     @staticmethod
-    def _match_keyword(rule: AutoModRule, content: str) -> str | None:
+    def _match_keyword(
+        rule: AutoModRule, content: str, allowed: Sequence[tuple[int, int]] = ()
+    ) -> tuple[str, str] | None:
         """Match ``content`` against a keyword filter using Discord's wildcard rules.
 
         A bare ``word`` matches only as a whole word (bounded by non-alphanumeric
         characters); ``*`` is a wildcard, so ``word*`` is a prefix match, ``*word``
         a suffix match and ``*word*`` a substring match anywhere — mirroring
         Discord's keyword-filter semantics rather than a naive substring search.
+        A match inside one of the ``allowed`` spans does not count.
         """
         keywords = tuple(rule.trigger_metadata.get("keyword_filter") or ())
         if rule._keyword_preparation is None or rule._keyword_preparation[0] != keywords:
@@ -875,12 +960,13 @@ class MessageMixin(BackendBase):
                 # Equal-valued subclasses must not redefine a deferred entry's boundaries.
                 if preparation is not None:
                     bare = prepared_keyword.strip("*")
-                left = "" if prepared_keyword.startswith("*") else r"(?<![A-Za-z0-9])"
-                right = "" if prepared_keyword.endswith("*") else r"(?![A-Za-z0-9])"
+                left = "" if prepared_keyword.startswith("*") else _WORD_START
+                right = "" if prepared_keyword.endswith("*") else _WORD_END
                 pattern = re.compile(f"{left}{re.escape(bare)}{right}", re.IGNORECASE)
                 preparations[position] = (prepared_keyword, literal, pattern)
-            if pattern.search(content):
-                return keyword
+            found = _first_not_allowed(pattern, content, allowed)
+            if found is not None:
+                return keyword, found
         return None
 
     def _execute_auto_mod_action(
@@ -888,11 +974,12 @@ class MessageMixin(BackendBase):
         rule: AutoModRule,
         channel: Channel,
         message: Message,
-        keyword: str,
+        matched: tuple[str, str],
         action: dict[str, Any],
         *,
         blocked: bool,
     ) -> None:
+        keyword, matched_content = matched
         payload = {
             "guild_id": str(channel.guild_id),
             "action": action,
@@ -902,18 +989,33 @@ class MessageMixin(BackendBase):
             "channel_id": str(channel.id),
             "content": message.content,
             "matched_keyword": keyword or None,
-            "matched_content": keyword or None,
+            "matched_content": matched_content or None,
         }
         if not blocked:
             payload["message_id"] = str(message.id)
         if action["type"] == 2:  # SEND_ALERT_MESSAGE
-            alert = self._post_auto_mod_alert(rule, channel, message, keyword, action)
+            alert = self._post_auto_mod_alert(rule, channel, message, matched, action)
             if alert is not None:
                 payload["alert_system_message_id"] = str(alert.id)
+        elif action["type"] == 3:  # TIMEOUT
+            self._auto_mod_timeout(channel, message.author_id, int(action["metadata"]["duration_seconds"]))
         self.emit("AUTO_MODERATION_ACTION_EXECUTION", payload)
 
+    def _auto_mod_timeout(self, channel: Channel, user_id: int, seconds: int) -> None:
+        """Time the member out like any other timeout; owners and administrators cannot be."""
+        assert channel.guild_id is not None
+        guild = self.get_guild(channel.guild_id)
+        if permissions.compute(guild, user_id, now=self.clock.now()) & permissions.flag("administrator"):
+            return
+        cast("Backend", self).edit_member(guild.id, user_id, {"timed_out_until": self.iso_after(seconds)})
+
     def _post_auto_mod_alert(
-        self, rule: AutoModRule, channel: Channel, message: Message, keyword: str, action: dict[str, Any]
+        self,
+        rule: AutoModRule,
+        channel: Channel,
+        message: Message,
+        matched: tuple[str, str],
+        action: dict[str, Any],
     ) -> Message | None:
         """Log the user's content to the action's channel.
 
@@ -926,8 +1028,8 @@ class MessageMixin(BackendBase):
         fields = {
             "rule_name": rule.name,
             "channel_id": str(channel.id),
-            "keyword": keyword,
-            "keyword_matched_content": keyword,
+            "keyword": matched[0],
+            "keyword_matched_content": matched[1],
         }
         return self.create_message(
             target.id,

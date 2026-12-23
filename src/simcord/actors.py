@@ -105,6 +105,7 @@ class MemberActor:
         perm = "send_messages_in_threads" if channel.is_thread else "send_messages"
         self._check(channel, perm)
         backend.require_thread_mutable(channel.id, self.id, sending=True)
+        backend.require_off_slowmode(channel.id, self.id)
         reference = None
         if reply_to is not None:
             _visible_message(self, reply_to)
@@ -123,6 +124,7 @@ class MemberActor:
         )
         backend.cdn.install_attachments(uploads)
         message = backend.commit_message(message)
+        backend.start_slowmode(message)
         self._env._mark_mutation()
         await self._env._settle_internal(dispatch="MEMBER.send")
         return to_discord_message(self._env, message)
@@ -136,6 +138,7 @@ class MemberActor:
         _require_available(self._env, backend.get_channel(source_channel).guild_id)
         _require_available(self._env, backend.get_channel(channel.id).guild_id)
         backend.require_thread_mutable(channel.id, self.id, sending=True)
+        backend.require_off_slowmode(channel.id, self.id)
         forwarded = backend.create_message(
             channel.id,
             self.id,
@@ -145,6 +148,7 @@ class MemberActor:
                 "message_id": str(message.id),
             },
         )
+        backend.start_slowmode(forwarded)
         self._env._mark_mutation()
         await self._env._settle_internal(dispatch="MEMBER.forward")
         return to_discord_message(self._env, forwarded)
@@ -355,8 +359,24 @@ class MemberActor:
     async def join_voice(
         self, channel: ChannelHandle, *, self_mute: bool = False, self_deaf: bool = False
     ) -> None:
-        """Connect to a voice/stage channel (state only — no audio)."""
+        """Connect to a voice/stage channel (state only — no audio).
+
+        A full channel refuses members without ``move_members``.
+        """
         self._check(channel, "connect")
+        backend = self._env.backend
+        others = [
+            state
+            for state in backend.get_guild(self.guild.id).voice_states.values()
+            if state.channel_id == channel.id and state.user_id != self.id
+        ]
+        limit = backend.get_channel(channel.id).user_limit
+        if (
+            limit
+            and len(others) >= limit
+            and not backend.has_permission_flags(self.guild.id, self.id, channel.id, "move_members")
+        ):
+            raise SetupError(f"That voice channel is full ({limit} members)")
         self._env.backend.set_voice_state(
             self.guild.id, self.id, channel.id, self_mute=self_mute, self_deaf=self_deaf
         )

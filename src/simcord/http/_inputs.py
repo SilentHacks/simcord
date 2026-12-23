@@ -47,6 +47,18 @@ def array_of(validate: Validator) -> Validator:
     return parse
 
 
+def length(minimum: int, maximum: int, validate: Validator) -> Validator:
+    """Bound how many characters a string, or items an array, may hold."""
+
+    def parse(value: Any, name: str) -> Any:
+        parsed = validate(value, name)
+        if not minimum <= len(parsed) <= maximum:
+            raise errors.invalid_form_body(f"{name} must be between {minimum} and {maximum} in length")
+        return parsed
+
+    return parse
+
+
 def required_value(body: dict[str, Any], key: str, validate: Validator) -> Any:
     if key not in body:
         raise errors.invalid_form_body(f"Required field: {key}")
@@ -241,9 +253,6 @@ PENDING_INPUTS = {
     ("GET", _GUILD, "query"): {"with_counts": "S26"},
     ("GET", "/invites/{code}", "query"): {"with_counts": "S26"},
     ("GET", "/users/@me/guilds", "query"): {"with_counts": "S26"},
-    ("PUT", _GUILD + "/bans/{user_id}", "query"): {"delete_message_seconds": "S11"},
-    ("PUT", _GUILD + "/bans/{user_id}", "body"): {"delete_message_seconds": "S11"},
-    ("POST", _GUILD + "/bulk-ban", "body"): {"delete_message_seconds": "S11"},
 }
 
 NO_EFFECT = {

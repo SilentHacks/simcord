@@ -81,7 +81,7 @@ Create/list/fetch/delete all work and fire the matching gateway events
 
 ## Auto-moderation
 
-Keyword rules are evaluated on message send. A `block_message` action drops the message and
+Rules are checked when a member sends or edits a message, never on the bot's own. A `block_message` action drops the message and
 fires `AUTO_MODERATION_ACTION_EXECUTION`:
 
 ```python
@@ -101,11 +101,14 @@ assert channel.history() == []
 
 Keywords follow Discord's wildcard rules: a bare `badword` matches only as a whole word,
 while `*badword*` matches it as a substring anywhere (and `badword*` / `*badword` match as
-a prefix / suffix). Mention-spam rules (`AutoModRuleTriggerType.mention_spam` with a
+a prefix / suffix). `regex_patterns` run too, and `allow_list` excuses the words it covers.
+Mention-spam rules (`AutoModRuleTriggerType.mention_spam` with a
 `mention_limit`) block a message whose user/role mention count exceeds the limit. Exempt
 roles and channels are honored; rules in a guild without auto-mod have zero effect. A
 send-alert action posts the member's text to the alert channel as a `Message` of type
 `auto_moderation_action`; the bot sees its embed only with the `message_content` intent.
+A timeout action times the member out. Preset, spam and member-profile rules raise
+`UnsupportedField`, because Discord does not publish what they match.
 
 ## Bulk message deletion
 

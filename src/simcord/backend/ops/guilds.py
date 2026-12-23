@@ -202,12 +202,15 @@ class GuildMixin(BackendBase):
             {"guild_id": str(guild_id), "user": serializers.user_payload(self.get_user(user_id))},
         )
 
-    def apply_ban(self, guild_id: int, user_id: int, reason: str | None) -> None:
+    def apply_ban(
+        self, guild_id: int, user_id: int, reason: str | None, *, delete_message_seconds: int = 0
+    ) -> None:
         """Record a ban, evict the member if present, and announce GUILD_BAN_ADD.
 
         The single source of truth for the ban mutation, shared by the single and
         bulk ban routes. Audit logging stays in the route layer (the API-call
-        path), like every other moderation action.
+        path), like every other moderation action. SimCord policy: the member's
+        recent messages go last, since Discord documents no order.
         """
         guild = self.get_guild(guild_id)
         guild.bans[user_id] = reason
@@ -217,6 +220,8 @@ class GuildMixin(BackendBase):
             "GUILD_BAN_ADD",
             {"guild_id": str(guild_id), "user": serializers.user_payload(self.get_user(user_id))},
         )
+        if delete_message_seconds:
+            cast("Backend", self).delete_recent_messages(guild_id, user_id, delete_message_seconds)
 
     def remove_ban(self, guild_id: int, user_id: int) -> None:
         """Remove an existing ban, then announce the unbanned user."""

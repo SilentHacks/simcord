@@ -14,6 +14,7 @@ from .._inputs import (
     array_of,
     boolean,
     integer,
+    length,
     nullable,
     object_value,
     snowflake,
@@ -372,8 +373,13 @@ def ban(ctx: RequestContext) -> Any:
     ctx.require_guild_permissions(guild_id, "ban_members")
     backend.require_hierarchy(guild_id, backend.bot_user.id, user_id)
     backend.get_user(user_id)
-    ctx.fields(ignore={"delete_message_seconds": DELETE_MESSAGE_SECONDS})
-    backend.apply_ban(guild_id, user_id, ctx.reason)
+    body = ctx.fields({"delete_message_seconds": DELETE_MESSAGE_SECONDS})
+    backend.apply_ban(
+        guild_id,
+        user_id,
+        ctx.reason,
+        delete_message_seconds=body.get("delete_message_seconds", ctx.query.get("delete_message_seconds", 0)),
+    )
     ctx.audit(guild_id, AuditLogAction.MEMBER_BAN, target_id=user_id)
 
 
@@ -394,29 +400,29 @@ def bulk_ban(ctx: RequestContext) -> Any:
     ctx.require_guild_permissions(guild_id, "ban_members", "manage_guild")
     guild = backend.get_guild(guild_id)
     body = ctx.fields(
-        {"user_ids": array_of(snowflake)},
+        {
+            "user_ids": length(1, 200, array_of(snowflake)),
+            "delete_message_seconds": DELETE_MESSAGE_SECONDS,
+        },
         required=("user_ids",),
-        ignore={"delete_message_seconds": DELETE_MESSAGE_SECONDS},
     )
-    user_ids = body["user_ids"]
-    if not user_ids:
-        # Real Discord 400s a bulk ban with no users; the per-user failed list is
-        # how it reports users that simply could not be banned (a 200 response).
-        raise errors.invalid_form_body("user_ids: This field is required")
     banned: list[int] = []
     failed: list[int] = []
-    for user_id in user_ids:
-        if user_id in guild.bans:
-            failed.append(user_id)
-            continue
+    for user_id in dict.fromkeys(body["user_ids"]):
         try:
+            backend.get_user(user_id)
             backend.require_hierarchy(guild_id, backend.bot_user.id, user_id)
         except errors.BackendError:
             failed.append(user_id)
-            continue
-        backend.apply_ban(guild_id, user_id, ctx.reason)
+        else:
+            (failed if user_id in guild.bans else banned).append(user_id)
+    if not banned:
+        raise errors.failed_to_ban()
+    for user_id in banned:
+        backend.apply_ban(
+            guild_id, user_id, ctx.reason, delete_message_seconds=body.get("delete_message_seconds", 0)
+        )
         ctx.audit(guild_id, AuditLogAction.MEMBER_BAN, target_id=user_id)
-        banned.append(user_id)
     return {
         "banned_users": [str(u) for u in banned],
         "failed_users": [str(u) for u in failed],

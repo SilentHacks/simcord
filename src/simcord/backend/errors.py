@@ -100,6 +100,14 @@ def unknown_ban() -> BackendError:
     return BackendError(404, 10026, "Unknown Ban")
 
 
+def failed_to_ban() -> BackendError:
+    return BackendError(400, 500000, "Failed to ban users")
+
+
+def slowmode() -> BackendError:
+    return BackendError(429, 20016, "This action cannot be performed due to slowmode rate limit")
+
+
 def already_acknowledged() -> BackendError:
     return BackendError(400, 40060, "Interaction has already been acknowledged")
 

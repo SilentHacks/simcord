@@ -9,9 +9,8 @@ from typing import Any
 class AutoModRule:
     """A guild auto-moderation rule.
 
-    SimCord evaluates keyword triggers (``trigger_type == 1``) against messages
-    on send; other trigger types are stored and served faithfully but not
-    evaluated.
+    SimCord evaluates keyword and mention-spam rules when a member sends or
+    edits a message. The REST routes refuse the other trigger types.
     """
 
     id: int
@@ -19,7 +18,7 @@ class AutoModRule:
     name: str
     creator_id: int
     event_type: int  # 1 MESSAGE_SEND
-    trigger_type: int  # 1 KEYWORD, 3 SPAM, 4 KEYWORD_PRESET, 5 MENTION_SPAM
+    trigger_type: int  # 1 KEYWORD, 5 MENTION_SPAM
     trigger_metadata: dict[str, Any] = field(default_factory=dict)
     actions: list[dict[str, Any]] = field(default_factory=list)
     enabled: bool = True

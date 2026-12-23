@@ -33,7 +33,6 @@ import copy
 import io
 from collections.abc import Iterator, MutableMapping
 from dataclasses import dataclass
-from importlib.metadata import version
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -255,13 +254,6 @@ _VALUE_GATED = {"nsfw": st.just(False)}
 # Short deterministic junk list exercised against every declared field once
 # required fields are filled with valid values.
 _JUNK_VALUES: tuple[Any, ...] = (None, "", True, -1, 5, "bad", [], ["bad"], [1], [{}], {})
-
-# Known later-step atomicity/validation failures excluded until their step lands.
-# Every entry must still fail today (so fixing it forces removal here) and the
-# list must be empty before SimCord 5.
-_PENDING_JUNK_FAILURES: dict[tuple[str, str, str], str] = {
-    ("POST", "/guilds/{guild_id}/bulk-ban", "user_ids"): "S46",
-}
 
 _TINY_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9doAAAAASUVORK5CYII="
@@ -537,8 +529,6 @@ def test_declared_field_junk_values_leave_state_unchanged(route: tuple[str, str]
     method, template = route
     contract = _contracts()[route]
     for key in sorted(contract.handled):
-        pending_item = _PENDING_JUNK_FAILURES.get((method, template, key))
-        saw_failure = False
         for value in _JUNK_VALUES:
             if key == "nsfw" and value is not False:
                 continue
@@ -555,38 +545,14 @@ def test_declared_field_junk_values_leave_state_unchanged(route: tuple[str, str]
             try:
                 dispatch(world.backend, method, path, json=payload, files=_sample_files(route))
             except (UnsupportedField, RouteNotImplemented) as caught:
-                if pending_item is not None:
-                    saw_failure = True
-                    continue
                 pytest.fail(f"{_ids(route)} field {key!r}={value!r} raised {type(caught).__name__}: {caught}")
             except BackendError:
                 if state(world.backend) != before:
-                    if pending_item is not None:
-                        saw_failure = True
-                        continue
                     pytest.fail(
                         f"{_ids(route)} field {key!r}={value!r} changed state before raising BackendError"
                     )
             except Exception as caught:
-                if pending_item is not None:
-                    saw_failure = True
-                    continue
                 pytest.fail(f"{_ids(route)} field {key!r}={value!r} leaked {type(caught).__name__}: {caught}")
-        if pending_item is not None:
-            assert saw_failure, (
-                f"{_ids(route)} field {key!r} is listed under {pending_item} but now passes — remove the exclusion"
-            )
-
-
-def test_pending_junk_failures_are_valid_and_clear_before_v5() -> None:
-    contracts = _contracts()
-    for method, template, field in _PENDING_JUNK_FAILURES:
-        assert (method, template) in contracts
-        assert field in contracts[method, template].handled
-    if int(version("simcord").split(".", 1)[0]) >= 5:
-        assert not _PENDING_JUNK_FAILURES, (
-            "Resolve all pending junk-value failures before releasing SimCord 5"
-        )
 
 
 def test_declared_body_fields_are_read(monkeypatch: pytest.MonkeyPatch, route: tuple[str, str]) -> None:
@@ -647,6 +613,7 @@ def test_discarded_inputs_are_in_public_inventory(monkeypatch):
     world = build_world()
     b = world.backend
     b.interactions[world.callback_id].source_message_id = world.msg
+    b.interactions[world.callback_id].type = 3
     callback = f"/interactions/{world.callback_id}/{world.callback_token}/callback"
     dispatch(b, "POST", callback, json={"type": 7, "data": {"content": "Updated"}})
     public = {

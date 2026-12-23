@@ -20,6 +20,12 @@ def _world(keywords):
     return backend, guild, rule, body
 
 
+def _matched(backend, rule, content):
+    """The keyword of ``rule`` that ``content`` trips."""
+    found = backend._auto_mod_match(rule, content)
+    return None if found is None else found[0]
+
+
 @pytest.mark.parametrize("edit", [False, True])
 def test_nested_inputs_and_payloads_are_independent(edit):
     backend, guild, rule, body = _world(["original"])
@@ -39,8 +45,8 @@ def test_nested_inputs_and_payloads_are_independent(edit):
         assert payload["trigger_metadata"] == expected["trigger_metadata"]
         assert payload["actions"] == expected["actions"]
     keyword = expected["trigger_metadata"]["keyword_filter"][0]
-    assert backend._auto_mod_match(rule, keyword) == keyword
-    assert backend._auto_mod_match(rule, "caller consumer") is None
+    assert _matched(backend, rule, keyword) == keyword
+    assert _matched(backend, rule, "caller consumer") is None
 
 
 @pytest.mark.parametrize("method", ["POST", "PATCH", "GET", "LIST"])
@@ -58,11 +64,13 @@ def test_http_responses_logs_and_events_do_not_alias_rules(method):
     path = f"/guilds/{guild.id}/auto-moderation/rules"
     if method in ("PATCH", "GET"):
         path += f"/{rule.id}"
+    # A rule's trigger type cannot change (Modify Auto Moderation Rule lists no such field).
+    sent = {"POST": body, "PATCH": {k: v for k, v in body.items() if k != "trigger_type"}}
     response = router.dispatch(
         backend,
         "GET" if method == "LIST" else method,
         path,
-        json=body if method in ("POST", "PATCH") else None,
+        json=sent.get(method),
     )
     if method == "LIST":
         response = response[0]
@@ -80,8 +88,8 @@ def test_http_responses_logs_and_events_do_not_alias_rules(method):
     assert stored.actions[0]["metadata"]["custom_message"] == "blocked"
     assert backend.transcript == history
     assert backend.http_requests[-1].json == request
-    assert backend._auto_mod_match(stored, "original") == "original"
-    assert backend._auto_mod_match(stored, "caller consumer") is None
+    assert _matched(backend, stored, "original") == "original"
+    assert _matched(backend, stored, "caller consumer") is None
 
 
 def test_failed_ingress_copy_leaves_rule_unchanged():
@@ -105,7 +113,7 @@ def test_failed_ingress_copy_leaves_rule_unchanged():
         )
     assert serializers.auto_mod_rule_payload(backend, rule) == before
     assert backend.transcript == history
-    assert backend._auto_mod_match(rule, "original") == "original"
+    assert _matched(backend, rule, "original") == "original"
     with pytest.raises(RuntimeError, match="cannot copy input"):
         backend.create_auto_mod_rule(guild.id, backend.bot_user.id, {**body, "actions": [Uncopyable()]})
     assert list(guild.auto_mod_rules) == [rule.id]
@@ -128,8 +136,8 @@ def test_event_delivery_failure_does_not_roll_back_committed_rule(edit):
             backend.create_auto_mod_rule(guild.id, backend.bot_user.id, body)
     committed = rule if edit else list(guild.auto_mod_rules.values())[-1]
     assert backend.get_auto_mod_rule(guild.id, committed.id) is committed
-    assert backend._auto_mod_match(committed, "committed") == "committed"
-    assert backend._auto_mod_match(committed, "original") is None
+    assert _matched(backend, committed, "committed") == "committed"
+    assert _matched(backend, committed, "original") is None
 
 
 @pytest.mark.parametrize(
@@ -165,26 +173,26 @@ def test_event_delivery_failure_does_not_roll_back_committed_rule(edit):
 )
 def test_keyword_matching_preserves_order_wildcards_and_boundaries(keywords, content, expected):
     backend, _, rule, _ = _world(keywords)
-    assert backend._auto_mod_match(rule, content) == expected
-    assert backend._auto_mod_match(rule, content) == expected
+    assert _matched(backend, rule, content) == expected
+    assert _matched(backend, rule, content) == expected
 
 
 def test_internal_edits_and_separate_live_rules_keep_matching_current():
     backend, guild, first, body = _world(["original"])
     second = backend.create_auto_mod_rule(guild.id, backend.bot_user.id, body)
     for rule in (first, second):
-        assert backend._auto_mod_match(rule, "original") == "original"
+        assert _matched(backend, rule, "original") == "original"
     first.trigger_metadata["keyword_filter"][:] = ["inplace"]
-    assert backend._auto_mod_match(first, "original") is None
-    assert backend._auto_mod_match(first, "inplace") == "inplace"
-    assert backend._auto_mod_match(second, "original") == "original"
+    assert _matched(backend, first, "original") is None
+    assert _matched(backend, first, "inplace") == "inplace"
+    assert _matched(backend, second, "original") == "original"
     first.trigger_metadata = {"keyword_filter": ["replacement"]}
-    assert backend._auto_mod_match(first, "inplace") is None
-    assert backend._auto_mod_match(first, "replacement") == "replacement"
+    assert _matched(backend, first, "inplace") is None
+    assert _matched(backend, first, "replacement") == "replacement"
     second.trigger_metadata["keyword_filter"] = ["separate"]
-    assert backend._auto_mod_match(second, "original") is None
-    assert backend._auto_mod_match(second, "separate") == "separate"
-    assert backend._auto_mod_match(first, "replacement") == "replacement"
+    assert _matched(backend, second, "original") is None
+    assert _matched(backend, second, "separate") == "separate"
+    assert _matched(backend, first, "replacement") == "replacement"
 
 
 class _RegexOnlyString(str):
@@ -203,7 +211,7 @@ def test_keyword_matching_keeps_string_subclass_fallback(subclass_keyword, subcl
     for content, expected in [("clean", None), ("xSPAMx", None), ("SPAM!", keyword)]:
         if subclass_content:
             content = _RegexOnlyString(content)
-        assert backend._auto_mod_match(rule, content) == expected
+        assert _matched(backend, rule, content) == expected
 
 
 @pytest.mark.parametrize("identity_equality", [False, True])
@@ -229,8 +237,8 @@ def test_text_identical_subclasses_keep_their_own_preparation(identity_equality)
     backend, _, rule, _ = _world([StrictKeyword("word"), LooseKeyword("word")])
     strict, loose = rule.trigger_metadata["keyword_filter"]
     for _ in range(2):
-        assert backend._auto_mod_match(rule, "swordé") is loose
-        assert backend._auto_mod_match(rule, "WORD!") is strict
+        assert _matched(backend, rule, "swordé") is loose
+        assert _matched(backend, rule, "WORD!") is strict
 
 
 def test_literal_misses_keep_unicode_and_later_hits_current():
@@ -243,10 +251,10 @@ def test_literal_misses_keep_unicode_and_later_hits_current():
         ("K", "k"),
         ("clean", None),
     ]:
-        assert backend._auto_mod_match(rule, content) == expected
+        assert _matched(backend, rule, content) == expected
     rule.trigger_metadata["keyword_filter"][:] = ["new"]
-    assert backend._auto_mod_match(rule, "K") is None
-    assert backend._auto_mod_match(rule, "NEW") == "new"
+    assert _matched(backend, rule, "K") is None
+    assert _matched(backend, rule, "NEW") == "new"
 
 
 def test_matching_keyword_does_not_prepare_unvisited_tail():
@@ -255,9 +263,9 @@ def test_matching_keyword_does_not_prepare_unvisited_tail():
             raise RuntimeError("cannot prepare keyword")
 
     backend, _, rule, _ = _world(["first", UnpreparableKeyword("later")])
-    assert backend._auto_mod_match(rule, "FIRST") == "first"
+    assert _matched(backend, rule, "FIRST") == "first"
     with pytest.raises(RuntimeError, match="cannot prepare keyword"):
-        backend._auto_mod_match(rule, "clean")
+        _matched(backend, rule, "clean")
 
 
 def test_deferred_regex_keeps_its_owner_after_equal_keyword_replacement():
@@ -269,8 +277,8 @@ def test_deferred_regex_keeps_its_owner_after_equal_keyword_replacement():
             return True
 
     backend, _, rule, _ = _world(["word"])
-    assert backend._auto_mod_match(rule, "clean") is None
+    assert _matched(backend, rule, "clean") is None
     replacement = DifferentBoundaries("word")
     rule.trigger_metadata["keyword_filter"][:] = [replacement]
-    assert backend._auto_mod_match(rule, "swordé") is None
-    assert backend._auto_mod_match(rule, "WORD!") is replacement
+    assert _matched(backend, rule, "swordé") is None
+    assert _matched(backend, rule, "WORD!") is replacement
