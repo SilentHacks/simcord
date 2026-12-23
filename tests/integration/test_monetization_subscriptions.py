@@ -33,9 +33,8 @@ async def test_subscription_access_tracks_linked_grants_through_tier_changes(env
     assert sub.snapshot().current_period_start == upgraded_at
     assert sub.snapshot().current_period_end == upgraded_at + timedelta(seconds=10)
     (second,) = sub.entitlement_ids
-    with pytest.raises(discord.NotFound):
-        await basic.snapshot().fetch_subscription(sub.id)
-    assert (await plus.snapshot().fetch_subscription(sub.id)).entitlement_ids == [second]
+    assert [item async for item in basic.snapshot().subscriptions(user=alice)] == []
+    assert [item.entitlement_ids async for item in plus.snapshot().subscriptions(user=alice)] == [[second]]
     await sub.schedule_renewal_skus([basic])
     await alice.slash(channel, "assign")
     assert sub.snapshot().renewal_sku_ids == [basic.id]
@@ -52,7 +51,7 @@ async def test_subscription_access_tracks_linked_grants_through_tier_changes(env
     await sub.cancel()
     await alice.slash(channel, "assign")
     await env.advance_time(10)
-    await sub.expire()
+    await sub.end()
     await alice.slash(channel, "assign")
 
     assert seen == [[(basic.id, first)], [(plus.id, second)], [(basic.id, third)], []]
@@ -68,7 +67,7 @@ async def test_subscription_access_tracks_linked_grants_through_tier_changes(env
         raw = await env.bot.http.get_entitlement(env.bot.application_id, key)
         assert "subscription_id" not in raw
         assert raw["type"] == 1 and not raw["deleted"]
-    history = await env.bot.http.get_sku_subscription(basic.id, sub.id)
+    (history,) = await env.bot.http.list_sku_subscriptions(basic.id, user_id=alice.id)
     assert history["renewal_sku_ids"] is None
     assert history["entitlement_ids"] == [str(third)]
 
@@ -98,20 +97,25 @@ async def test_reporting_paginates_both_ways_without_duplicates_or_cross_user_le
     assert [
         s.id async for s in sku.subscriptions(limit=None, user=alice, before=discord.Object(id=330))
     ] == expected[-101:-1] + expected[-201:-101] + expected[:-201]
-    with pytest.raises(discord.NotFound):
-        await sku.fetch_subscription(201)
-    with pytest.raises(discord.NotFound):
-        await sku.fetch_subscription(203)
 
 
-async def test_subscription_detail_fault_allows_list_reconciliation(env, alice):
+@pytest.mark.parametrize("known", [True, False])
+async def test_subscription_detail_always_fails_without_a_user(env, alice, known):
     premium = env.create_sku("Premium", flags=discord.SKUFlags(user_subscription=True))
     sub = await env.create_subscription(premium, alice)
-    await sub.cancel()
-    (sku,) = await env.bot.fetch_skus()
-    env.inject_error("GET", "/skus/*/subscriptions/*", status=400, code=10013)
+    # discord.py 2.7.1 has no way to send the user ID here.
     with pytest.raises(discord.HTTPException) as error:
-        await sku.fetch_subscription(sub.id)
-    assert (error.value.status, error.value.code) == (400, 10013)
-    assert [(s.id, s.status.value) async for s in sku.subscriptions(user=alice)] == [(sub.id, 2)]
-    assert (await sku.fetch_subscription(sub.id)).canceled_at == env.now()
+        await premium.snapshot().fetch_subscription(sub.id if known else 5)
+    assert (error.value.status, error.value.code, error.value.text) == (400, 10013, "Unknown User")
+    assert [item.id async for item in premium.snapshot().subscriptions(user=alice)] == [sub.id]
+
+
+async def test_subscription_detail_with_a_user_returns_only_that_users_row(env, alice):
+    """Simulator policy: the recordings never send user_id to this route."""
+    premium = env.create_sku("Premium", flags=discord.SKUFlags(user_subscription=True))
+    sub = await env.create_subscription(premium, alice)
+    route = discord.http.Route("GET", f"/skus/{premium.id}/subscriptions/{sub.id}")
+    detail = await env.bot.http.request(route, params={"user_id": alice.id})
+    assert [detail] == await env.bot.http.list_sku_subscriptions(premium.id, user_id=alice.id)
+    with pytest.raises(discord.NotFound):
+        await env.bot.http.request(route, params={"user_id": env.create_user("Bob").id})

@@ -1,1 +1,1 @@
-Add user subscription simulation (`Env.seed_subscription()`, `Env.create_subscription()`, `SubscriptionHandle`), SKU subscription list/detail routes, and shard-zero `SUBSCRIPTION_*` events. Tests are responsible for all billing state transitions.
+Simulate user and server subscriptions with `Env.create_subscription()`, `Env.seed_subscription()` and `SubscriptionHandle`, including `SUBSCRIPTION_*` events and SKU subscription lists. As on Discord, `SKU.fetch_subscription()` in discord.py 2.7.1 fails with `400/10013`; list subscriptions instead.

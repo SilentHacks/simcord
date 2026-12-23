@@ -37,7 +37,9 @@ def list_subscriptions(ctx: RequestContext) -> Any:
 
 @route("GET", "/skus/{sku_id}/subscriptions/{subscription_id}")
 def get_subscription(ctx: RequestContext) -> Any:
-    sub = ctx.backend.get_subscription(ctx.int_arg("sku_id"), ctx.int_arg("subscription_id"))
+    sub = ctx.backend.get_subscription(
+        ctx.int_arg("sku_id"), ctx.int_arg("subscription_id"), ctx.query.get("user_id")
+    )
     return serializers.subscription_payload(sub)
 
 

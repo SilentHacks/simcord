@@ -278,6 +278,8 @@ def test_query_options_are_used_or_listed_without_effect(monkeypatch, method, te
         consumed.clear()
         assert path is not None
         sample = "2026-01-01T00:00:00+00:00" if QUERY[method, template][name] is timestamp else "1"
-        required = {"user_id": "1"} if template == "/skus/{sku_id}/subscriptions" else {}
-        dispatch(backend, method, path, json=json, params={**required, name: sample})
+        params = {name: sample}
+        if "/subscriptions" in template:
+            params["user_id"] = str(world.member_uid)
+        dispatch(backend, method, path, json=json, params=params)
         assert name in consumed, f"{method} {template} did not read {name}"

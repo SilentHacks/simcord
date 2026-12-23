@@ -84,8 +84,8 @@ def unknown_role() -> BackendError:
     return BackendError(404, 10011, "Unknown Role")
 
 
-def unknown_user() -> BackendError:
-    return BackendError(404, 10013, "Unknown User")
+def unknown_user(*, status: int = 404) -> BackendError:
+    return BackendError(status, 10013, "Unknown User")
 
 
 def unknown_webhook() -> BackendError:

@@ -53,7 +53,7 @@ def _sku_ids(env: Env, skus: Sequence[SKUHandle | int]) -> list[int]:
 
 
 class SubscriptionHandle:
-    """Drive one user's subscription transitions explicitly in tests."""
+    """Drive one user or server subscription. Nothing changes until a test calls a transition."""
 
     def __init__(self, env: Env, subscription_id: int) -> None:
         self._env = env
@@ -67,16 +67,6 @@ class SubscriptionHandle:
     def status(self) -> int:
         """Current Discord wire status (0=active, 1=inactive, 2=ending)."""
         return self._env.backend.subscriptions[self.id].status
-
-    @property
-    def current_period_start(self) -> datetime:
-        """Start of the subscription's current billing period (UTC)."""
-        return self._env.backend.subscriptions[self.id].current_period_start
-
-    @property
-    def current_period_end(self) -> datetime:
-        """End of the subscription's current billing period (UTC)."""
-        return self._env.backend.subscriptions[self.id].current_period_end
 
     @property
     def deleted(self) -> bool:
@@ -104,7 +94,7 @@ class SubscriptionHandle:
         await self._env._settle_internal(dispatch=dispatch)
 
     async def activate(self) -> None:
-        """Grant access after an initially inactive CREATE."""
+        """Grant access after ``create_subscription(..., start_inactive=True)``."""
         self._require_live()
         self._env.backend.activate_subscription(self.id)
         await self._settle()
@@ -152,16 +142,16 @@ class SubscriptionHandle:
         self._env.backend.upgrade_subscription(self.id, _fixture_id(self._env, new_sku, SKUHandle, "sku"))
         await self._settle()
 
-    async def expire(self) -> None:
-        """End an active or ending subscription (natural expiry or failed renewal)."""
+    async def end(self) -> None:
+        """End the subscription and its access now, as after expiry or a failed renewal."""
         self._require_live()
-        self._env.backend.expire_subscription(self.id)
+        self._env.backend.end_subscription(self.id)
         await self._settle()
 
-    async def chargeback(self) -> None:
-        """Immediately revoke linked entitlements and mark the subscription inactive."""
+    async def revoke(self) -> None:
+        """End the subscription and delete its entitlements, as after a chargeback."""
         self._require_live()
-        self._env.backend.chargeback_subscription(self.id)
+        self._env.backend.end_subscription(self.id, revoke=True)
         await self._settle()
 
     async def delete(self) -> None:
@@ -169,6 +159,12 @@ class SubscriptionHandle:
         self._require_live()
         self._env.backend.delete_subscription(self.id)
         await self._settle("SUBSCRIPTION_DELETE")
+
+    async def replay_latest(self) -> None:
+        """Deliver the latest subscription event again, without changing state."""
+        self._require_live()
+        self._env.backend.replay_subscription_event(self.id)
+        await self._settle("SUBSCRIPTION replay")
 
 
 for _operation_name in (
@@ -178,9 +174,10 @@ for _operation_name in (
     "resume",
     "schedule_renewal_skus",
     "upgrade",
-    "expire",
-    "chargeback",
+    "end",
+    "revoke",
     "delete",
+    "replay_latest",
 ):
     setattr(
         SubscriptionHandle,

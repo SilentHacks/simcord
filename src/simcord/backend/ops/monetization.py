@@ -335,7 +335,10 @@ class MonetizationMixin(BackendBase):
         user_id: int,
         guild_id: int | None = None,
     ) -> list[EntitlementPayload]:
-        """Access in this invocation, not purchaser history or target-user access."""
+        """Access in this invocation, not purchaser history or target-user access.
+
+        Discord's order across guild and user entitlements varies between recordings.
+        """
         # Access-state filtering is an explicit simulator policy; official docs
         # define the owner selection but do not enumerate these temporal edges.
         now = self.clock.now()
@@ -404,21 +407,25 @@ class MonetizationMixin(BackendBase):
         entitlement.consumed = True
         self.emit("ENTITLEMENT_UPDATE", serializers.entitlement_payload(entitlement))
 
-    def _validate_subscription_skus(self, sku_ids: list[int]) -> None:
+    def _validate_subscription_skus(self, sku_ids: list[int], guild_id: int | None) -> None:
         if not sku_ids or len(set(sku_ids)) != len(sku_ids):
             raise errors.SetupError("a subscription needs one or more distinct SKUs")
         for sku_id in sku_ids:
             sku = self.get_sku(sku_id)
             if sku.type != 5:
                 raise errors.SetupError("subscriptions require subscription SKUs")
-            if sku.flags & (1 << 7) and not sku.flags & (1 << 8):
+            scope = sku.flags & (128 | 256)
+            if guild_id is None and scope == 128:
                 raise errors.SetupError("user subscriptions cannot use guild-only SKUs")
+            if guild_id is not None and scope == 256:
+                raise errors.SetupError("guild subscriptions cannot use user-only SKUs")
 
     def create_subscription(
         self,
         sku_id: int,
         user_id: int,
         *,
+        guild_id: int | None = None,
         live: bool,
         period: timedelta,
         status: int,
@@ -430,9 +437,9 @@ class MonetizationMixin(BackendBase):
         current_period_start: datetime | None = None,
         current_period_end: datetime | None = None,
     ) -> Subscription:
-        self._validate_subscription_skus([sku_id])
+        self._validate_subscription_skus([sku_id], guild_id)
         if renewal_sku_ids is not None:
-            self._validate_subscription_skus(renewal_sku_ids)
+            self._validate_subscription_skus(renewal_sku_ids, guild_id)
         if not isinstance(period, timedelta) or period <= timedelta():
             raise errors.SetupError("period must be a positive timedelta")
         if type(status) is not int or status not in (ACTIVE, INACTIVE, ENDING):
@@ -441,6 +448,7 @@ class MonetizationMixin(BackendBase):
             raise errors.SetupError("country must be a string")
         _validate_entitlement_type(entitlement_type)
         _snowflake(user_id, "user_id")
+        _snowflake(guild_id, "guild_id")
         now = self.clock.now()
         start = _time(current_period_start, "current_period_start")
         end = _time(current_period_end, "current_period_end")
@@ -472,6 +480,7 @@ class MonetizationMixin(BackendBase):
             status=status,
             period=period,
             entitlement_type=entitlement_type,
+            guild_id=guild_id,
             renewal_sku_ids=list(renewal_sku_ids) if renewal_sku_ids is not None else None,
             canceled_at=canceled_at,
             country=country,
@@ -481,8 +490,7 @@ class MonetizationMixin(BackendBase):
         if historical or status != INACTIVE:
             self._link_entitlements(sub, start, ends_at=min(now, end) if historical else None)
         if live:
-            self.emit("SUBSCRIPTION_CREATE", serializers.subscription_payload(sub))
-            self._emit_linked_creates(sub)
+            self._emit_subscription("SUBSCRIPTION_CREATE", sub)
         return sub
 
     def _link_entitlements(
@@ -492,6 +500,7 @@ class MonetizationMixin(BackendBase):
             self._insert_entitlement(
                 sku_id,
                 user_id=sub.user_id,
+                guild_id=sub.guild_id,
                 type=sub.entitlement_type,
                 starts_at=start,
                 ends_at=ends_at,
@@ -525,10 +534,13 @@ class MonetizationMixin(BackendBase):
             page.reverse()
         return page
 
-    def get_subscription(self, sku_id: int, subscription_id: int) -> Subscription:
+    def get_subscription(self, sku_id: int, subscription_id: int, user_id: int | None) -> Subscription:
+        if user_id is None:
+            # Recorded for subscriptions that exist. discord.py never sends user_id here.
+            raise errors.unknown_user(status=400)
         self.get_sku(sku_id)
         sub = self.subscriptions.get(subscription_id)
-        if sub is None or sub.deleted or sku_id not in sub.sku_ids:
+        if sub is None or sub.deleted or sub.user_id != user_id or sku_id not in sub.sku_ids:
             raise errors.BackendError(404, 0, "Unknown Subscription")
         return sub
 
@@ -538,8 +550,17 @@ class MonetizationMixin(BackendBase):
             raise errors.SetupError("subscription cannot make this transition in its current state")
         return sub
 
-    def _emit_subscription_update(self, sub: Subscription) -> None:
-        self.emit("SUBSCRIPTION_UPDATE", serializers.subscription_payload(sub))
+    def _emit_subscription(self, event: str, sub: Subscription) -> None:
+        payload = serializers.subscription_payload(sub)
+        sub.latest_event = event, deepcopy(payload)
+        self.emit(event, payload)
+
+    def replay_subscription_event(self, subscription_id: int) -> None:
+        latest = self.subscriptions[subscription_id].latest_event
+        if latest is None:
+            raise errors.SetupError("this seeded subscription has no event to replay")
+        event, payload = latest
+        self.emit(event, deepcopy(payload))
 
     def activate_subscription(self, subscription_id: int) -> None:
         sub = self._require_subscription(subscription_id, INACTIVE)
@@ -550,9 +571,9 @@ class MonetizationMixin(BackendBase):
             sub.current_period_start = now
             sub.current_period_end = now + sub.period
         sub.status = ACTIVE
-        self._link_entitlements(sub, now)
+        self._link_entitlements(sub, sub.current_period_start)
         self._emit_linked_creates(sub)
-        self._emit_subscription_update(sub)
+        self._emit_subscription("SUBSCRIPTION_UPDATE", sub)
 
     def renew_subscription(
         self,
@@ -580,28 +601,28 @@ class MonetizationMixin(BackendBase):
         sub.current_period_end = end
         if sub.renewal_sku_ids is not None:
             self._replace_subscription_skus(sub, sub.renewal_sku_ids)
-        self._emit_subscription_update(sub)
+        self._emit_subscription("SUBSCRIPTION_UPDATE", sub)
 
     def cancel_subscription(self, subscription_id: int) -> None:
         sub = self._require_subscription(subscription_id, ACTIVE)
         sub.status = ENDING
         sub.canceled_at = self.clock.now()
-        self._emit_subscription_update(sub)
+        self._emit_subscription("SUBSCRIPTION_UPDATE", sub)
 
     def resume_subscription(self, subscription_id: int) -> None:
         sub = self._require_subscription(subscription_id, ENDING)
         sub.status = ACTIVE
         sub.canceled_at = None
-        self._emit_subscription_update(sub)
+        self._emit_subscription("SUBSCRIPTION_UPDATE", sub)
 
     def schedule_renewal_skus(self, subscription_id: int, sku_ids: list[int] | None) -> None:
         sub = self._require_subscription(subscription_id, ACTIVE)
         if sku_ids is not None:
-            self._validate_subscription_skus(sku_ids)
+            self._validate_subscription_skus(sku_ids, sub.guild_id)
             sub.renewal_sku_ids = list(sku_ids)
         else:
             sub.renewal_sku_ids = None
-        self._emit_subscription_update(sub)
+        self._emit_subscription("SUBSCRIPTION_UPDATE", sub)
 
     def _close_linked_entitlements(self, sub: Subscription, *, revoke: bool = False) -> None:
         now = self.clock.now()
@@ -623,25 +644,20 @@ class MonetizationMixin(BackendBase):
 
     def upgrade_subscription(self, subscription_id: int, sku_id: int) -> None:
         sub = self._require_subscription(subscription_id, ACTIVE)
-        self._validate_subscription_skus([sku_id])
+        self._validate_subscription_skus([sku_id], sub.guild_id)
         now = self.clock.now()
         sub.current_period_start = now
         sub.current_period_end = now + sub.period
         self._replace_subscription_skus(sub, [sku_id])
-        self._emit_subscription_update(sub)
+        self._emit_subscription("SUBSCRIPTION_UPDATE", sub)
 
-    def _end_subscription(self, sub: Subscription, *, revoke: bool = False) -> None:
+    def end_subscription(self, subscription_id: int, *, revoke: bool = False) -> None:
+        sub = self._require_subscription(subscription_id, ACTIVE, ENDING)
         sub.status = INACTIVE
         self._close_linked_entitlements(sub, revoke=revoke)
-        self._emit_subscription_update(sub)
-
-    def expire_subscription(self, subscription_id: int) -> None:
-        self._end_subscription(self._require_subscription(subscription_id, ACTIVE, ENDING), revoke=False)
-
-    def chargeback_subscription(self, subscription_id: int) -> None:
-        self._end_subscription(self._require_subscription(subscription_id, ACTIVE, ENDING), revoke=True)
+        self._emit_subscription("SUBSCRIPTION_UPDATE", sub)
 
     def delete_subscription(self, subscription_id: int) -> None:
         sub = self._require_subscription(subscription_id, ACTIVE, ENDING, INACTIVE)
         sub.deleted = True
-        self.emit("SUBSCRIPTION_DELETE", serializers.subscription_payload(sub))
+        self._emit_subscription("SUBSCRIPTION_DELETE", sub)

@@ -39,7 +39,7 @@ def test_subscription_routes_validate_sku_and_detail_membership():
     sku = backend.create_sku("Premium")
     for path in ("/skus/1/subscriptions", "/skus/1/subscriptions/5"):
         with pytest.raises(simcord.BackendError) as error:
-            router.dispatch(backend, "GET", path)
+            router.dispatch(backend, "GET", path, params={"user_id": 1})
         assert (error.value.status, error.value.code) == (404, 10027)
     for kind in (2, 3, 6):
         invalid = backend.create_sku("Other", type=kind)
@@ -47,7 +47,7 @@ def test_subscription_routes_validate_sku_and_detail_membership():
             router.dispatch(backend, "GET", f"/skus/{invalid.id}/subscriptions", params={"user_id": 1})
         assert error.value.status == 400
     with pytest.raises(simcord.BackendError) as error:
-        router.dispatch(backend, "GET", f"/skus/{sku.id}/subscriptions/5")
+        router.dispatch(backend, "GET", f"/skus/{sku.id}/subscriptions/5", params={"user_id": 1})
     assert error.value.status == 404
 
 
@@ -110,6 +110,25 @@ def test_expired_period_requires_inactive_history(status, label, seconds_ago):
     assert not env.backend.entitlements and not env.backend.subscriptions
     sub = env.seed_subscription(sku, 123, id=55, status=1, current_period_end=end)
     assert env.get_entitlement(sub.entitlement_ids[0]).snapshot().ends_at == end
+
+
+def test_guild_subscriptions_reject_user_only_skus_and_link_both_owners():
+    env = simcord.Env(discord.Client(intents=discord.Intents.none()))
+    guild = env.create_guild()
+    server = env.create_sku("Guild")
+    personal = env.create_sku("User", flags=discord.SKUFlags(user_subscription=True))
+    with pytest.raises(simcord.SetupError, match="user-only"):
+        env.seed_subscription(personal, 123, guild=guild)
+    with pytest.raises(simcord.SetupError, match="user-only"):
+        env.seed_subscription(server, 123, guild=guild, renewal_sku_ids=[personal])
+    sub = env.seed_subscription(server, 123, guild=guild)
+    with pytest.raises(simcord.SetupError, match="user-only"):
+        env.backend.upgrade_subscription(sub.id, personal.id)
+    with pytest.raises(simcord.SetupError, match="user-only"):
+        env.backend.schedule_renewal_skus(sub.id, [personal.id])
+    grant = env.get_entitlement(sub.entitlement_ids[0]).snapshot()
+    assert (grant.user_id, grant.guild_id) == (123, guild.id)
+    assert "guild_id" not in serializers.subscription_payload(env.backend.subscriptions[sub.id])
 
 
 def test_user_scope_and_detached_renewal_skus():

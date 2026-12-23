@@ -769,6 +769,20 @@ async def _row_guild_left(env: simcord.Env) -> None:
     assert env.bot.get_guild(guild.id) is None
 
 
+async def _row_guild_left_keeps_subscriptions(env: simcord.Env) -> None:
+    guild = env.create_guild("Subscribed")
+    buyer = env.create_user("Buyer")
+    basic, plus = env.create_sku("Basic"), env.create_sku("Plus")
+    sub = await env.create_subscription(basic, buyer, guild=guild)
+    await sub.schedule_renewal_skus([plus])
+    assert_no_dangling_ids(env.backend)
+    await env.bot.get_guild(guild.id).leave()
+    # Billing records belong to the application and outlive its place in the server.
+    assert [item.id async for item in basic.snapshot().subscriptions(user=buyer)] == [sub.id]
+    await sub.renew()
+    await sub.delete()
+
+
 async def _row_command_deleted(env: simcord.Env) -> None:
     guild = env.create_guild("CmdDelGuild")
     role = guild.create_role("Users")
@@ -941,6 +955,7 @@ LIFECYCLE_ROWS = [
     pytest.param("member_left", _row_member_left),
     pytest.param("role_deleted", _row_role_deleted),
     pytest.param("guild_left", _row_guild_left),
+    pytest.param("guild_left_keeps_subscriptions", _row_guild_left_keeps_subscriptions),
     pytest.param("command_deleted", _row_command_deleted),
     pytest.param("command_renamed_bulk_sync", _row_command_renamed_bulk_sync),
     pytest.param("command_dropped_bulk_sync", _row_command_dropped_bulk_sync),
@@ -1027,6 +1042,7 @@ REVIEWED_ID_FIELDS = {
     "Sticker.guild_id",
     "Sticker.user_id",
     "Subscription.entitlement_ids",
+    "Subscription.guild_id",
     "Subscription.renewal_sku_ids",
     "Subscription.sku_ids",
     "Subscription.user_id",

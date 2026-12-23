@@ -126,6 +126,7 @@ def timestamp(value: Any, name: str) -> str:
     raise errors.invalid_form_body(f"{name} must be an ISO 8601 timestamp")
 
 
+_user_id = partial(integer, minimum=1, maximum=(1 << 64) - 1)
 DELETE_MESSAGE_SECONDS = partial(integer, minimum=0, maximum=604800)
 
 
@@ -169,8 +170,9 @@ QUERY = {
         "before": snowflake,
         "after": snowflake,
         "limit": _limit(100),
-        "user_id": partial(integer, minimum=1, maximum=(1 << 64) - 1),
+        "user_id": _user_id,
     },
+    ("GET", "/skus/{sku_id}/subscriptions/{subscription_id}"): {"user_id": _user_id},
     ("GET", _CHANNEL + "/messages"): {
         "limit": _limit(100),
         "before": snowflake,

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from discord.types.sku import Entitlement as EntitlementPayload
+    from discord.types.subscription import Subscription as SubscriptionPayload
 
 
 @dataclass
@@ -54,8 +55,11 @@ class Subscription:
     status: int
     period: timedelta
     entitlement_type: int
+    # Discord reports the server only on the linked entitlements.
+    guild_id: int | None = None
     entitlement_ids: list[int] = field(default_factory=list)
     renewal_sku_ids: list[int] | None = None
     canceled_at: datetime | None = None
     country: str | None = None
     deleted: bool = False
+    latest_event: tuple[str, SubscriptionPayload] | None = None

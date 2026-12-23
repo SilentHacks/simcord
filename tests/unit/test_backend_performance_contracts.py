@@ -179,7 +179,7 @@ def test_event_delayed_end_error_and_reentrant_reschedule():
     assert first.status == 3
 
 
-def test_entitlement_owner_order_raw_dual_owners_and_callback_exception():
+def test_entitlement_owner_scope_raw_dual_owners_and_callback_exception():
     backend = Backend()
     sku = backend.create_sku("subscription")
     now = backend.clock.now()
@@ -190,11 +190,11 @@ def test_entitlement_owner_order_raw_dual_owners_and_callback_exception():
         sku.id, user_id=123, guild_id=456, id=100, scheduled_end_at=now + timedelta(seconds=1)
     )
     guild = backend.seed_entitlement(sku.id, guild_id=456, id=200)
-    assert [int(e["id"]) for e in backend.interaction_entitlements(123, 456)] == [
+    assert {int(e["id"]) for e in backend.interaction_entitlements(123, 456)} == {
         dual.id,
         guild.id,
         personal.id,
-    ]
+    }
     assert [int(e["id"]) for e in backend.interaction_entitlements(123)] == [personal.id]
     assert [e.id for e in backend.iter_entitlements(user_id=123)] == [300, 100]
     assert [e.id for e in backend.iter_entitlements(after=100, newest_first=False)] == [200, 300]

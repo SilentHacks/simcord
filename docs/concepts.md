@@ -60,6 +60,7 @@ Common builders:
 | `env.create_sku(name)` | A `SKUHandle`; subscription groups are generated automatically. |
 | `env.seed_entitlement(sku, guild=… / user=…)` | Historical `EntitlementHandle`, without CREATE. |
 | `await env.grant_entitlement(sku, guild=… / user=…)` | Live entitlement, CREATE, and settled bot reactions. |
+| `await env.create_subscription(sku, user)` | Live subscription, its entitlement and events. |
 
 !!! tip "`env.guild` is a shortcut"
     The first guild you create is available as `env.guild`, for the common single-guild

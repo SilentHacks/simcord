@@ -1006,6 +1006,7 @@ class Env:
         sku: SKUHandle | int,
         user: UserHandle | MemberActor | int,
         *,
+        guild: GuildHandle | int | None = None,
         period: timedelta = timedelta(days=30),
         status: int = 0,
         renewal_sku_ids: Sequence[SKUHandle | int] | None = None,
@@ -1016,12 +1017,13 @@ class Env:
         id: int | None = None,
         entitlement_type: int = 1,
     ) -> SubscriptionHandle:
-        """Arrange a subscription and linked grant without events, including before startup."""
+        """Arrange a subscription and its entitlement without events, including before startup."""
         from .actors import MemberActor
 
         sub = self.backend.create_subscription(
             _fixture_id(self, sku, SKUHandle, "sku"),
             _fixture_id(self, user, (UserHandle, MemberActor), "user"),
+            guild_id=_fixture_id(self, guild, GuildHandle, "guild") if guild is not None else None,
             live=False,
             period=period,
             status=status,
@@ -1040,14 +1042,18 @@ class Env:
         sku: SKUHandle | int,
         user: UserHandle | MemberActor | int,
         *,
+        guild: GuildHandle | int | None = None,
         period: timedelta = timedelta(days=30),
-        renewal_sku_ids: Sequence[SKUHandle | int] | None = None,
         start_inactive: bool = False,
         country: str | None = None,
         id: int | None = None,
         entitlement_type: int = 1,
     ) -> SubscriptionHandle:
-        """Deliver a live subscription CREATE, optionally deferring access until activate()."""
+        """Buy a subscription for a user, or for ``guild`` with ``user`` as the buyer.
+
+        Emits an inactive CREATE, the entitlement CREATE, then an active UPDATE.
+        ``start_inactive=True`` stops after the first event until ``activate()``.
+        """
         from .actors import MemberActor
 
         self._begin_operation("create_subscription")
@@ -1059,14 +1065,17 @@ class Env:
             sub = self.backend.create_subscription(
                 _fixture_id(self, sku, SKUHandle, "sku"),
                 _fixture_id(self, user, (UserHandle, MemberActor), "user"),
+                guild_id=_fixture_id(self, guild, GuildHandle, "guild") if guild is not None else None,
                 live=True,
                 period=period,
-                status=1 if start_inactive else 0,
-                renewal_sku_ids=_sku_ids(self, renewal_sku_ids) if renewal_sku_ids is not None else None,
+                status=1,
+                renewal_sku_ids=None,
                 country=country,
                 id=id,
                 entitlement_type=entitlement_type,
             )
+            if not start_inactive:
+                self.backend.activate_subscription(sub.id)
             self._mark_mutation()
             try:
                 await self._settle_internal(dispatch="SUBSCRIPTION_CREATE")
