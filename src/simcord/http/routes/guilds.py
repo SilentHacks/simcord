@@ -335,6 +335,7 @@ def remove_member_role(ctx: RequestContext) -> Any:
     ctx.require_guild_permissions(guild_id, "manage_roles")
     member = backend.get_member(guild_id, user_id)
     backend.require_role_assignable(guild_id, backend.bot_user.id, role_id)
+    backend.get_role(guild_id, role_id)
     old = list(member.role_ids)
     backend.remove_member_role(guild_id, user_id, role_id)
     _audit_roles(ctx, guild_id, user_id, old, member.role_ids)

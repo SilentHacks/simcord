@@ -289,3 +289,12 @@ async def test_a_webhook_token_edit_is_logged_without_a_user(env, channel):
     )
     entry = env.guild.audit_log()[-1]
     assert (entry.action_type, entry.user_id, entry.reason) == (51, None, "rename")
+
+
+async def test_removing_an_unknown_role_is_refused_even_for_the_owner(env, channel, alice):
+    env.backend.get_guild(env.guild.id).owner_id = env.bot.user.id
+    member = env.bot.get_guild(env.guild.id).get_member(alice.id)
+    with pytest.raises(discord.NotFound) as caught:
+        await member.remove_roles(discord.Object(999))
+    assert caught.value.code == 10011
+    assert env.guild.audit_log() == []
