@@ -39,8 +39,8 @@ class Audit:
     """The entry a route writes: its number, target, changed keys and options."""
 
     action: int
-    #: ``World`` attribute naming the target, a literal ``"new"`` for a resource the
-    #: request created, or None where Discord sends no target.
+    #: ``World`` attribute naming the target, ``"bot"`` for the bot's user, ``"new"`` for a
+    #: resource the request created, or None where Discord sends no target.
     target: str | None
     changes: str = ""
     options: str = ""
@@ -636,7 +636,7 @@ ROWS: tuple[Row, ...] = (
         "voice_state_update member_remove raw_member_remove member_ban",
         Audit(22, "member_uid"),
     ),
-    Row("edit_own_nick", "GUILD_MEMBER_UPDATE", "member_update", Audit(24, "new", "nick")),
+    Row("edit_own_nick", "GUILD_MEMBER_UPDATE", "member_update", Audit(24, "bot", "nick")),
     Row("edit_member_nick", "GUILD_MEMBER_UPDATE", "member_update", Audit(24, "member_uid", "nick")),
     Row(
         "timeout_member",
@@ -652,8 +652,18 @@ ROWS: tuple[Row, ...] = (
         "raw_bulk_message_delete bulk_message_delete",
         Audit(73, "text", options="count"),
     ),
-    Row("pin_message", "CHANNEL_PINS_UPDATE MESSAGE_CREATE", "guild_channel_pins_update message"),
-    Row("unpin_message", "CHANNEL_PINS_UPDATE", "guild_channel_pins_update"),
+    Row(
+        "pin_message",
+        "MESSAGE_UPDATE CHANNEL_PINS_UPDATE MESSAGE_CREATE",
+        "raw_message_edit message_edit guild_channel_pins_update message",
+        Audit(74, "bot", options="channel_id message_id"),
+    ),
+    Row(
+        "unpin_message",
+        "MESSAGE_UPDATE CHANNEL_PINS_UPDATE",
+        "raw_message_edit message_edit guild_channel_pins_update",
+        Audit(75, "bot", options="channel_id message_id"),
+    ),
     Row(
         "create_invite",
         "INVITE_CREATE",
@@ -689,13 +699,13 @@ ROWS: tuple[Row, ...] = (
         ),
     ),
     Row("clear_reactions", "MESSAGE_REACTION_REMOVE_ALL", "raw_reaction_clear reaction_clear"),
+    Row("rename_channel", "CHANNEL_UPDATE", "guild_channel_update", Audit(11, "text", "name")),
     Row(
-        "rename_channel",
-        "CHANNEL_UPDATE MESSAGE_CREATE",
-        "guild_channel_update message",
-        Audit(11, "text", "name"),
+        "rename_thread",
+        "THREAD_UPDATE MESSAGE_CREATE",
+        "raw_thread_update thread_update message",
+        Audit(111, "thread", "name"),
     ),
-    Row("rename_thread", "THREAD_UPDATE", "raw_thread_update thread_update", Audit(111, "thread", "name")),
     Row(
         "archive_thread",
         "THREAD_UPDATE THREAD_LIST_SYNC",
@@ -848,7 +858,7 @@ async def test_route_sends_exactly_its_events_and_audit_entry(row: Row):
 
 
 def _check_entry(seen: Observed, audit: Audit, entry: AuditLogEntry) -> None:
-    known = vars(seen.world)
+    known = {**vars(seen.world), "bot": seen.world.backend.bot_user.id}
     if audit.target == "new":
         assert entry.target_id is not None and entry.target_id not in known.values()
     else:

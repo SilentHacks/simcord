@@ -657,6 +657,8 @@ class MessageMixin(BackendBase):
         message.pinned = pinned
         self._index_message(message)
         channel = self.get_channel(channel_id)
+        # SimCord policy: Discord documents these three events but not their order.
+        self.emit("MESSAGE_UPDATE", dict(serializers.message_payload(self, message)))
         payload: dict[str, Any] = {"channel_id": str(channel_id), "last_pin_timestamp": self.now_iso()}
         if channel.guild_id is not None:
             payload["guild_id"] = str(channel.guild_id)

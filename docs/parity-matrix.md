@@ -26,7 +26,7 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Bulk delete (`purge` / `delete_messages`) | ✅ | 2–100 messages, single `MESSAGE_DELETE_BULK`, audit-logged |
 | Embeds, attachments, replies, mentions | ✅ | In-memory CDN; slash `ATTACHMENT` options accept `(filename, bytes)` uploads; `attachment.read()` works |
 | Message forwarding | ⚠️ | Native `actor.forward(message, channel)` and SDK `message.forward(channel)`; immutable rich snapshots, permissions, content-access projection and Preview. Already-forwarded sources fail explicitly rather than flattening unverified nested semantics. |
-| Pins | ✅ | Current paginated endpoints; `pin_messages`, not `manage_messages`, authorizes pin/unpin |
+| Pins | ✅ | Current paginated endpoints; `pin_messages`, not `manage_messages`, authorizes pin/unpin; sends `MESSAGE_UPDATE`, then `CHANNEL_PINS_UPDATE`, then the "pinned a message" notice (order is SimCord policy) |
 | Typing | ✅ | Both directions |
 | Reactions | ✅ | Add/remove/list, clear-all & clear-emoji, gateway events |
 | DM channels | ✅ | User→bot and bot→user; closing a DM clears lookup so reopening succeeds; `UserHandle.slash()` / `.autocomplete()` exercise bot-DM commands |

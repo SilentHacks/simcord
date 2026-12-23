@@ -343,14 +343,69 @@ async def test_service_messages_have_native_recipients_references_and_names(env,
 
 async def test_generated_service_messages_preserve_native_names(env, channel):
     source = await env.bot.get_channel(channel.id).send("source")
-    await env.bot.get_channel(channel.id).edit(name="renamed")
-    renamed = next(item for item in channel.history() if item.type.value == MessageType.CHANNEL_NAME_CHANGE)
-    native = await env.bot.get_channel(channel.id).fetch_message(renamed.id)
-    assert native.content == "renamed" and "**renamed**" in native.system_content
-    await source.create_thread(name="discussion")
+    created = await source.create_thread(name="discussion")
+    await created.edit(name="renamed")
+    await created.edit(name="renamed")
+    (renamed,) = [
+        item async for item in created.history() if item.type.value == MessageType.CHANNEL_NAME_CHANGE
+    ]
+    assert renamed.content == "renamed" and "**renamed**" in renamed.system_content
     thread = next(item for item in channel.history() if item.type.value == MessageType.THREAD_CREATED)
     native = await env.bot.get_channel(channel.id).fetch_message(thread.id)
     assert native.content == "discussion" and "**discussion**" in native.system_content
+
+
+async def test_renaming_a_channel_that_is_not_a_thread_posts_nothing(env, channel):
+    """Discord documents the rename notice for threads only."""
+    seen = []
+
+    async def on_message(message):
+        seen.append(message)
+
+    env.bot.add_listener(on_message)
+    await env.bot.get_channel(channel.id).edit(name="renamed")
+    await env.settle()
+    assert (seen, channel.history(), channel.last_message) == ([], [], None)
+
+
+async def test_pinning_updates_the_message_and_is_logged(env, channel, alice):
+    room = env.bot.get_channel(channel.id)
+    sent = await alice.send(channel, "rules")
+    cached = next(message for message in env.bot.cached_messages if message.id == sent.id)
+    # Message.pin() marks its own object; a partial message leaves that to the event.
+    partial = room.get_partial_message(sent.id)
+    edits = []
+
+    async def on_edit(before, after):
+        edits.append((before.pinned, after.pinned))
+
+    env.bot.add_listener(on_edit, "on_message_edit")
+    await partial.pin(reason="reference")
+    await partial.pin()
+    await env.settle()
+    assert edits == [(False, True)] and cached.pinned
+    await partial.unpin(reason="old")
+    await partial.unpin()
+    await env.settle()
+    assert edits == [(False, True), (True, False)] and not cached.pinned
+
+    entries = [entry async for entry in room.guild.audit_logs(oldest_first=True)]
+    assert [(entry.action.name, entry.reason) for entry in entries] == [
+        ("message_pin", "reference"),
+        ("message_unpin", "old"),
+    ]
+    for entry in entries:
+        assert entry.target.id == alice.id
+        assert (entry.extra.channel.id, entry.extra.message_id) == (channel.id, sent.id)
+
+
+async def test_a_member_pinning_updates_the_message_without_an_audit_entry(env, channel, alice):
+    message = await env.bot.get_channel(channel.id).send("rules")
+    moderator = env.guild.create_role("Moderator", permissions=discord.Permissions(pin_messages=True))
+    bob = env.guild.add_member(env.create_user("bob"), roles=[moderator])
+    await bob.set_pinned(message, True)
+    assert next(item for item in env.bot.cached_messages if item.id == message.id).pinned
+    assert env.guild.audit_log() == []
 
 
 async def test_ephemeral_messages_stay_hidden_across_replies_bulk_delete_and_reads(env, channel, alice):

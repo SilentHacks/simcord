@@ -179,17 +179,11 @@ class ChannelMixin(BackendBase):
             for attr, value in thread_metadata.items():
                 setattr(channel.thread_metadata, attr, value)
         self.announce_channel_update(channel.id)
-        if (
-            "name" in changes
-            and old_name != channel.name
-            and channel.guild_id is not None
-            and not channel.is_thread
-        ):
+        if channel.is_thread and old_name != channel.name:
             cast("Backend", self).create_system_message(
                 channel.id,
                 MessageType.CHANNEL_NAME_CHANGE,
                 self.bot_user.id,
-                target_channel_id=channel.id,
             )
         return channel
 

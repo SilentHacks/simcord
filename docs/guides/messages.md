@@ -204,8 +204,8 @@ that surface incomplete. Sticker reference captures remain blocked until permitt
 evidence is available.
 
 Pinning a message, creating a message thread, and adding a member to a configured system
-channel can create typed service messages in channel history. Channel-name changes do too.
-These messages update `channel.last_message` and may arrive after the operation's primary
+channel can create typed service messages in channel history. Renaming a thread posts one
+in that thread; renaming any other channel does not. These messages update `channel.last_message` and may arrive after the operation's primary
 event, so keep the returned message/ID or filter history by `Message.type` instead of
 assuming the final history item is always the bot's reply. `GuildHandle.create_system_message`
 seeds a typed service message for offline setup; its text and identity references are

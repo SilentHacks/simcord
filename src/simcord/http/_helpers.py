@@ -712,6 +712,8 @@ def prepare_bot_message(
         if ordinary_send and exc.code == 50035 and "Cannot send an empty message" in exc.message:
             raise errors.BackendError(400, 50006, "Cannot send an empty message") from exc
         raise
+    if interaction is not None:
+        message.application_id = backend.application_id
     try:
         check_attachment_references(message.components, uploads)
     except (ComponentValidationError, TypeError, ValueError) as exc:

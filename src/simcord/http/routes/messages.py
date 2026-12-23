@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ...backend import errors, serializers
+from ...backend.models import Message
 from ...enums import AuditLogAction, ChannelType
 from .._access import require_text_access
 from .._helpers import commit_bot_message, edit_bot_message, message_response, prepare_bot_message
@@ -162,16 +163,27 @@ def delete_message(ctx: RequestContext) -> Any:
 @route("PUT", "/channels/{channel_id}/messages/pins/{message_id}")
 def pin_message(ctx: RequestContext) -> Any:
     channel = _pin_access(ctx)
-    ctx.require_message(channel.id, ctx.int_arg("message_id"))
+    message = ctx.require_message(channel.id, ctx.int_arg("message_id"))
     ctx.fields()
-    ctx.backend.set_pinned(channel.id, ctx.int_arg("message_id"), True)
+    _set_pinned(ctx, message, True)
 
 
 @route("DELETE", "/channels/{channel_id}/messages/pins/{message_id}")
 def unpin_message(ctx: RequestContext) -> Any:
     channel = _pin_access(ctx)
-    ctx.require_message(channel.id, ctx.int_arg("message_id"))
-    ctx.backend.set_pinned(channel.id, ctx.int_arg("message_id"), False)
+    _set_pinned(ctx, ctx.require_message(channel.id, ctx.int_arg("message_id")), False)
+
+
+def _set_pinned(ctx: RequestContext, message: Message, pinned: bool) -> None:
+    if message.pinned == pinned:
+        return
+    ctx.backend.set_pinned(message.channel_id, message.id, pinned)
+    ctx.audit(
+        ctx.backend.get_channel(message.channel_id).guild_id,
+        AuditLogAction.MESSAGE_PIN if pinned else AuditLogAction.MESSAGE_UNPIN,
+        target_id=message.author_id,
+        options={"channel_id": str(message.channel_id), "message_id": str(message.id)},
+    )
 
 
 def _pin_access(ctx: RequestContext) -> Any:
