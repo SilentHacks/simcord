@@ -526,11 +526,12 @@ class GuildHandle:
         as the webhook would — they arrive with ``message.webhook_id`` set and
         ``message.author.bot`` True, which is how a webhook (a GitHub/CI
         integration, another service posting an embed, etc.) appears to the bot
-        under test. This is the test-driven counterpart to the bot creating and
-        executing a webhook itself over the API.
+        under test. It belongs to the guild owner, not to an application, so
+        buttons and selects the bot could answer are refused; a webhook the bot
+        creates with ``TextChannel.create_webhook`` belongs to its application.
         """
         _require_handle(self._env, channel, guild_id=self.id)
-        webhook = self._env.backend.create_webhook(channel.id, name, self._env.backend.bot_user.id)
+        webhook = self._env.backend.create_webhook(channel.id, name, self._guild.owner_id)
         return WebhookHandle(self._env, webhook)
 
     def create_emoji(self, name: str, *, animated: bool = False) -> GuildEmoji:

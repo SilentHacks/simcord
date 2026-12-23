@@ -94,6 +94,8 @@ class Message:
     reply_author_interaction: bool = False
     interaction_metadata: dict[str, Any] | None = None
     webhook_id: int | None = None
+    #: The application owning the webhook that sent this message, if any.
+    application_id: int | None = None
     #: Incoming webhook per-message avatar URL override, when supplied.
     author_avatar: str | None = None
     #: A per-message display-name override (an incoming webhook's ``username=``).

@@ -274,8 +274,8 @@ verified = env.create_user(
 ```
 
 A **webhook** is a different source: its messages have `author.bot` True *and*
-`message.webhook_id` set. Create one on a channel and post through it — this is
-the test-driven counterpart to the bot creating and executing a webhook itself:
+`message.webhook_id` set. Create one on a channel and post through it as another
+service would. It belongs to the guild owner, not to your bot's application:
 
 ```python
 hook = env.guild.create_webhook(channel, "CI")

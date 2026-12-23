@@ -373,3 +373,30 @@ async def test_hidden_channel_webhooks_update_and_rest_reads(env):
     with pytest.raises(discord.Forbidden) as ch_err2:
         await cached_guild.fetch_channel(hidden.id)
     assert ch_err2.value.code == 50001
+
+
+async def test_channel_overwrite_decides_hidden_webhook_reads(env):
+    """The ordinary permission calculation decides, so a channel overwrite counts like a role."""
+    backend = env.backend
+    bot_role = next(r for r in backend.get_guild(env.guild.id).roles.values() if r.managed)
+    hooks = {}
+    for name, allowed in (("granted", True), ("denied", False)):
+        channel = env.guild.create_text_channel(
+            name,
+            overwrites={
+                env.guild.default_role: discord.PermissionOverwrite(view_channel=False),
+                env.bot.user: discord.PermissionOverwrite(manage_webhooks=allowed),
+            },
+        )
+        hooks[name] = env.guild.create_webhook(channel, "Hook")
+
+    backend.edit_role(env.guild.id, bot_role.id, {"permissions": 0})
+    await env.settle()
+    assert (await env.bot.fetch_webhook(hooks["granted"].id)).id == hooks["granted"].id
+
+    manage = discord.Permissions(manage_webhooks=True).value
+    backend.edit_role(env.guild.id, bot_role.id, {"permissions": manage})
+    await env.settle()
+    with pytest.raises(discord.Forbidden) as exc:
+        await env.bot.fetch_webhook(hooks["denied"].id)
+    assert exc.value.code == 50013

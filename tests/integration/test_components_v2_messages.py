@@ -170,6 +170,12 @@ async def test_application_owned_webhook_components_and_click(env, channel, alic
     )
     assert patched["content"] == "edited"
     assert patched["components"][0]["components"][0]["custom_id"] == "wh_btn"
+    # Editing keeps them without the flag too (policy: only sends were recorded that way).
+    repatched = router.dispatch(
+        env.backend, "PATCH", f"{path}/messages/{posted['id']}", json={"components": interactive}
+    )
+    assert repatched["components"][0]["components"][0]["custom_id"] == "wh_btn"
+    assert {row["application_id"] for row in (posted, patched, repatched)} == {str(env.bot.application_id)}
     posted_v2 = router.dispatch(
         env.backend,
         "POST",
@@ -191,6 +197,30 @@ async def test_application_owned_webhook_components_and_click(env, channel, alic
     res = await alice.click(msg, custom_id="wh_btn")
     assert res.acknowledged
     assert clicked == [("wh_btn", app_hook.id)]
+    assert msg.application_id == env.bot.application_id
+    await app_hook.delete()
+    assert (await cached.fetch_message(msg.id)).application_id == env.bot.application_id
+
+
+async def test_test_created_and_follower_webhooks_have_no_application(env, channel):
+    seen: list[discord.Message] = []
+
+    @env.bot.listen()
+    async def on_message(message: discord.Message) -> None:
+        seen.append(message)
+
+    handle = env.guild.create_webhook(channel, "CI")
+    news = env.guild.create_news_channel("news")
+    await env.bot.get_channel(news.id).follow(destination=env.bot.get_channel(channel.id))
+    raw = await env.bot.http.channel_webhooks(channel.id)
+    assert [row["application_id"] for row in raw] == [None, None]
+    fetched = await env.bot.fetch_webhook(handle.id)
+    assert fetched.user is not None and fetched.user.id == env.guild.owner.id
+
+    await handle.send("built")
+    raw_message = await env.bot.http.get_message(channel.id, seen[0].id)
+    assert "application_id" not in raw_message
+    assert seen[0].application_id is None and seen[0].webhook_id == handle.id
 
 
 async def test_layout_media_attachment_resolves_and_reads(env, channel):

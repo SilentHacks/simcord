@@ -209,6 +209,8 @@ def assert_no_dangling_ids(backend: Backend) -> None:
             all_live_msg_ids.add(mid)
             if msg.channel_id != cid or msg.id != mid:
                 errors.append(f"messages[{cid}][{mid}] identity mismatch")
+            if msg.application_id not in (None, backend.application_id):
+                errors.append(f"messages[{cid}][{mid}].application_id {msg.application_id} foreign")
             if msg.author_id not in backend.users:
                 errors.append(f"messages[{cid}][{mid}].author_id {msg.author_id} missing")
 
@@ -226,6 +228,8 @@ def assert_no_dangling_ids(backend: Backend) -> None:
             errors.append(f"webhooks[{wid}].channel_id {wh.channel_id} missing")
         if wh.guild_id is not None and wh.guild_id not in backend.guilds:
             errors.append(f"webhooks[{wid}].guild_id {wh.guild_id} missing")
+        if wh.application_id not in (None, backend.application_id):
+            errors.append(f"webhooks[{wid}].application_id {wh.application_id} foreign")
         if backend.webhook_tokens.get(wh.token) != wid:
             errors.append(f"webhooks[{wid}] missing from webhook_tokens")
     for token, wid in backend.webhook_tokens.items():
@@ -985,6 +989,7 @@ REVIEWED_ID_FIELDS = {
     "Invite.inviter_id",
     "Member.role_ids",
     "Member.user_id",
+    "Message.application_id",
     "Message.author_id",
     "Message.channel_id",
     "Message.mention_role_ids",
@@ -1015,6 +1020,7 @@ REVIEWED_ID_FIELDS = {
     "VoiceState.guild_id",
     "VoiceState.session_id",
     "VoiceState.user_id",
+    "Webhook.application_id",
     "Webhook.channel_id",
     "Webhook.creator_id",
     "Webhook.guild_id",

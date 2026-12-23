@@ -641,9 +641,18 @@ ROUTE_PERMISSION_SPECS: tuple[RoutePermissionSpec, ...] = (
         ("view_channel", "manage_webhooks"),
         body=lambda w: {"name": "Alerts"},
     ),
+    # Recorded: webhook reads need Manage Webhooks, not View Channel. Writes to a
+    # hidden channel's webhooks are not recorded and keep requiring both.
+    route_spec("list_channel_webhooks", "GET", "/channels/{channel_id}/webhooks", ("manage_webhooks",)),
+    route_spec("fetch_webhook", "GET", "/webhooks/{webhook_id}", ("manage_webhooks",)),
     route_spec(
-        "list_channel_webhooks", "GET", "/channels/{channel_id}/webhooks", ("view_channel", "manage_webhooks")
+        "edit_webhook",
+        "PATCH",
+        "/webhooks/{webhook_id}",
+        ("view_channel", "manage_webhooks"),
+        body=lambda w: {"name": "Renamed"},
     ),
+    route_spec("delete_webhook", "DELETE", "/webhooks/{webhook_id}", ("view_channel", "manage_webhooks")),
     route_spec("list_guild_webhooks", "GET", "/guilds/{guild_id}/webhooks", ("manage_webhooks",)),
     route_spec(
         "create_public_thread",

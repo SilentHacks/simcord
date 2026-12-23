@@ -153,8 +153,8 @@ def _is_interactive_component(component: dict[str, Any]) -> bool:
 
 def _incoming_webhook_body(ctx: RequestContext, webhook: Webhook) -> tuple[dict[str, Any], bool]:
     body = {} if ctx.json is None else dict(object_value(ctx.json, "body"))
-    # Application-owned webhooks support V1/V2 Link and interactive components
-    # regardless of whether with_components is passed.
+    # Only the bot under test can own a webhook. Recorded: its sends keep every
+    # component whether or not with_components is passed.
     if webhook.application_id is not None:
         return body, True
     with_components = ctx.query.get("with_components", False)
@@ -225,10 +225,9 @@ def _incoming_webhook(ctx: RequestContext) -> Webhook:
     return backend.webhooks[webhook_id]
 
 
-def _incoming_message(ctx: RequestContext, webhook: Webhook | None = None) -> Any:
-    resolved = _incoming_webhook(ctx) if webhook is None else webhook
-    message = ctx.backend.get_message(resolved.channel_id, ctx.int_arg("message_id"))
-    if message.webhook_id != resolved.id:
+def _incoming_message(ctx: RequestContext, webhook: Webhook) -> Any:
+    message = ctx.backend.get_message(webhook.channel_id, ctx.int_arg("message_id"))
+    if message.webhook_id != webhook.id:
         raise errors.unknown_message()
     return message
 
@@ -266,7 +265,7 @@ def delete_original_response(ctx: RequestContext) -> Any:
 def get_followup(ctx: RequestContext) -> Any:
     if ctx.args["token"] in ctx.backend.interaction_tokens:
         return message_response(ctx, _interaction_message(ctx), exempt_root=True)
-    return message_response(ctx, _incoming_message(ctx), exempt_root=True)
+    return message_response(ctx, _incoming_message(ctx, _incoming_webhook(ctx)), exempt_root=True)
 
 
 @route("PATCH", "/webhooks/{webhook_id}/{token}/messages/{message_id}")
@@ -291,5 +290,5 @@ def delete_followup(ctx: RequestContext) -> Any:
         message = _interaction_message(ctx)
         ctx.backend.delete_message(message.channel_id, message.id)
         return
-    message = _incoming_message(ctx)
+    message = _incoming_message(ctx, _incoming_webhook(ctx))
     ctx.backend.delete_message(message.channel_id, message.id)

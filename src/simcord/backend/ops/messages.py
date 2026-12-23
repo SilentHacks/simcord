@@ -208,6 +208,7 @@ class MessageMixin(BackendBase):
         mention_users, mention_roles, ping_users, ping_roles, mention_everyone = self._mention_state(
             channel, author_id, mention_content, mention_policy, reply_author_id
         )
+        webhook = self.webhooks.get(webhook_id) if webhook_id is not None else None
         return Message(
             id=self.snowflake(),
             channel_id=channel_id,
@@ -237,6 +238,7 @@ class MessageMixin(BackendBase):
             reply_author_interaction=reply_author_interaction,
             interaction_metadata=deepcopy(interaction_metadata),
             webhook_id=webhook_id,
+            application_id=webhook.application_id if webhook is not None else None,
             author_name=author_name,
             author_avatar=author_avatar,
             poll=poll,

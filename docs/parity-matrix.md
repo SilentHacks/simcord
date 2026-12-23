@@ -92,8 +92,8 @@ Discord documents that only administrators can set `MANAGE_ROLES` in overwrites 
 creating a channel; SimCord applies the same rule when editing one.
 Where Discord does not document secondary gateway events for parent-child clean-up
 (dropping webhooks, invites, threads, scheduled events, guild channel pointers, AutoMod
-channel references, or command-permission overrides on channel deletion; stripping role
-overwrites, emoji role lists, AutoMod exemptions, or command permissions on role deletion;
+channel references, or command-permission overrides on channel deletion; stripping
+emoji role lists, AutoMod exemptions, or command permissions on role deletion;
 dropping thread membership on member removal; expiring
 invites by `max_age`; or clearing a stage instance's `scheduled_event_id`
 when the event is deleted), SimCord policy removes the dependent state silently without
@@ -101,7 +101,13 @@ emitting extra undocumented events (`CHANNEL_DELETE` already lets discord.py evi
 threads and voice/stage scheduled events; category deletion emits `CHANNEL_UPDATE` per
 child, stage channels emit `STAGE_INSTANCE_DELETE`, and voice disconnects emit
 `VOICE_STATE_UPDATE` before the parent removal event). Expired invites fail fetch with
-`404` / `10006` (`Unknown Invite`).
+`404` / `10006` (`Unknown Invite`). Role deletion follows recorded Discord: a
+`GUILD_MEMBER_UPDATE` per member who had the role, a `CHANNEL_UPDATE` per channel that had
+overwrites for it, then `GUILD_ROLE_DELETE`.
+Reading a hidden channel's webhooks with a channel-level Manage Webhooks overwrite, and
+refusing to create, edit, or delete webhooks there, are SimCord policy; only server-wide
+Manage Webhooks reads were recorded. Editing a message through a webhook the bot's
+application owns keeps its components without `with_components`; only sends were recorded.
 
 <!-- inputs:begin (generated — do not edit by hand) -->
 

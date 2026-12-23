@@ -383,6 +383,8 @@ def message_payload(
         payload["interaction_metadata"] = dict(message.interaction_metadata)
     if message.webhook_id is not None:
         payload["webhook_id"] = str(message.webhook_id)
+    if message.application_id is not None:
+        payload["application_id"] = str(message.application_id)
     if message.poll is not None:
         payload["poll"] = poll_payload(message.poll, for_user=for_user)
     return cast("message_types.Message", payload)

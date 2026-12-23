@@ -14,11 +14,10 @@ show up in production.
 ## Components V2 layouts
 
 `discord.ui.LayoutView` is supported on send, edit, interaction responses, and incoming
-webhooks. Application-owned webhooks (created by the bot with `application_id` set) accept
-V1 and V2 interactive and link components regardless of `with_components`; non-application
-webhooks require `with_components=true` and accept only non-interactive components (including
-Link and Premium buttons, rejecting interactive controls with `50035`). V2 layouts are
-validated as Discord would validate them: at most 40 components,
+webhooks. A webhook your bot created belongs to its application and accepts every component.
+Any other webhook, including one from `guild.create_webhook`, ignores components unless
+`with_components=true`, and then accepts only non-interactive ones such as link buttons
+(`50035` otherwise). V2 layouts are validated as Discord would validate them: at most 40 components,
 legal nesting, unique `custom_id` values (1–100 characters), and stable positive component
 IDs. A LayoutView message must set the `components_v2` flag; V2 messages cannot also carry
 content, embeds, polls, or stickers. Component text displays contribute to message mentions.
