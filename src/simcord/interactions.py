@@ -53,12 +53,6 @@ def base_payload(
             record.command_type = int(data.get("type", AppCommandType.CHAT_INPUT))
             if data.get("target_id") is not None:
                 record.target_id = int(data["target_id"])
-                record.target_type = record.command_type
-                if record.command_type == AppCommandType.MESSAGE:
-                    resolved = data.get("resolved") or {}
-                    target = (resolved.get("messages") or {}).get(str(record.target_id)) or {}
-                    if target.get("channel_id") is not None:
-                        record.target_channel_id = int(target["channel_id"])
         except (TypeError, ValueError):
             record.command_type = None
     channel = backend.get_channel(channel_id)

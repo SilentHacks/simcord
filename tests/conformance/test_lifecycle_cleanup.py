@@ -54,6 +54,7 @@ def assert_no_dangling_ids(backend: Backend) -> None:
     - ``ScheduledEvent.user_ids``: Discord's ``Get Guild Scheduled Event Users`` docs
       specify ``member`` is included "if it exists", so departed users' subscriber IDs
       remain valid user references in ``backend.users``.
+    - ``Channel.slowmode_until``: keyed by user ID (persists in ``backend.users``).
     - ``Channel.overwrites`` of type ``MEMBER``: keyed by user ID (persists in ``backend.users``).
     - ``Command`` permission entries of type ``2`` (user): keyed by user ID.
     - ``Backend.interactions``: short-lived/historical interaction records.
@@ -1014,7 +1015,6 @@ REVIEWED_ID_FIELDS = {
     "Interaction.guild_id",
     "Interaction.message_id",
     "Interaction.source_message_id",
-    "Interaction.target_channel_id",
     "Interaction.target_id",
     "Interaction.user_id",
     "Invite.channel_id",

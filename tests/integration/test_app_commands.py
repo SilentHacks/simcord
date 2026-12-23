@@ -5,6 +5,7 @@ from discord import app_commands
 import simcord
 from simcord import OptionError
 from simcord.enums import AppCommandType, MessageType
+from simcord.results import to_discord_message
 
 
 async def test_bulk_sync_preserves_existing_command_ids_and_permissions(env):
@@ -68,8 +69,25 @@ async def test_user_context_menu(env, channel, alice):
 
     stored = env.backend.get_message(channel.id, result.response.id)
     assert stored.type == MessageType.CONTEXT_MENU_COMMAND
-    assert stored.interaction_metadata["target_id"] == bob.id
-    assert stored.interaction_metadata["target_type"] == AppCommandType.USER
+    # message.mdx, Application Command Interaction Metadata: target_user for a user command.
+    assert set(stored.interaction_metadata) & {"target_id", "target_type", "target_channel_id"} == set()
+    metadata = to_discord_message(env, stored).interaction_metadata
+    assert (metadata.target_user.id, metadata.target_message_id) == (bob.id, None)
+
+
+async def test_message_context_menu_names_its_target_message(env, channel, alice):
+    @env.bot.tree.context_menu(name="Quote")
+    async def quote(interaction: discord.Interaction, message: discord.Message):
+        await interaction.response.send_message(f"> {message.content}")
+
+    await env.bot.tree.sync()
+    target = await alice.send(channel, "original")
+    await alice.context_menu(channel, "Quote", target)
+    metadata = channel.last_message.interaction_metadata
+    assert (metadata.target_user, metadata.target_message_id) == (None, target.id)
+    await alice.slash(channel, "config set", key="lang", value="en")
+    metadata = channel.last_message.interaction_metadata
+    assert (metadata.target_user, metadata.target_message_id) == (None, None)
 
 
 async def test_autocomplete(env, channel, alice):

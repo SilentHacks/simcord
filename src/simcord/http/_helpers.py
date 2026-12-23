@@ -673,10 +673,12 @@ def prepare_bot_message(
         if interaction.command_type is not None:
             interaction_metadata["command_type"] = interaction.command_type
         if interaction.target_id is not None:
-            interaction_metadata["target_id"] = interaction.target_id
-            interaction_metadata["target_type"] = interaction.target_type
-        if interaction.target_channel_id is not None:
-            interaction_metadata["target_channel_id"] = str(interaction.target_channel_id)
+            if interaction.command_type == AppCommandType.USER:
+                interaction_metadata["target_user"] = serializers.user_payload(
+                    backend.get_user(interaction.target_id)
+                )
+            else:
+                interaction_metadata["target_message_id"] = str(interaction.target_id)
         if interaction.command_type == AppCommandType.CHAT_INPUT:
             message_type = MessageType.CHAT_INPUT_COMMAND
         elif interaction.command_type in {AppCommandType.USER, AppCommandType.MESSAGE}:

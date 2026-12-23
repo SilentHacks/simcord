@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from ...backend import errors, serializers
 from ...backend.ops.commands import COMMAND_FIELDS
+from ...enums import AppCommandType
 from .._inputs import (
     array_of,
     boolean,
@@ -18,6 +20,7 @@ from .._inputs import (
     string_map,
     text,
 )
+from .._limits import require_room
 from ..router import RequestContext, route
 
 _COMMAND_SCHEMA = {
@@ -52,10 +55,26 @@ def _command_fields(ctx: RequestContext, payload: Any, *, creating: bool = True)
     )
 
 
+_LIMITED = {
+    AppCommandType.CHAT_INPUT: "slash commands",
+    AppCommandType.USER: "user commands",
+    AppCommandType.MESSAGE: "message commands",
+}
+
+
+def _require_command_room(names: Iterable[tuple[str, int]]) -> None:
+    """Check a scope's commands, given as the name and type of each, against Discord's limits."""
+    for command_type, count in Counter(kind for _, kind in set(names)).items():
+        if command_type in _LIMITED:
+            require_room(_LIMITED[AppCommandType(command_type)], 0, count)
+
+
 def _bulk_upsert_commands(ctx: RequestContext, guild_id: int | None) -> list[dict[str, Any]]:
     if not isinstance(ctx.json, list):
         raise errors.invalid_form_body("Bulk command registration requires an array")
-    return ctx.backend.register_commands(guild_id, [_command_fields(ctx, payload) for payload in ctx.json])
+    payloads = [_command_fields(ctx, payload) for payload in ctx.json]
+    _require_command_room((payload["name"], payload.get("type", 1)) for payload in payloads)
+    return ctx.backend.register_commands(guild_id, payloads)
 
 
 @route("PUT", "/applications/{application_id}/commands")
@@ -85,7 +104,12 @@ def get_guild_commands(ctx: RequestContext) -> Any:
 @route("POST", "/applications/{application_id}/guilds/{guild_id}/commands")
 def create_guild_command(ctx: RequestContext) -> Any:
     ctx.require_own_application()
-    return ctx.backend.upsert_command(ctx.int_arg("guild_id"), _command_fields(ctx, ctx.json))
+    guild_id = ctx.int_arg("guild_id")
+    payload = _command_fields(ctx, ctx.json)
+    _require_command_room(
+        [*ctx.backend.commands.get(guild_id, {}), (payload["name"], payload.get("type", 1))]
+    )
+    return ctx.backend.upsert_command(guild_id, payload)
 
 
 @route("GET", "/applications/{application_id}/guilds/{guild_id}/commands/{command_id}")

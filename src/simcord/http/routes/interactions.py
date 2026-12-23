@@ -12,7 +12,7 @@ from typing import Any
 from ...backend import errors
 from ...backend.models import EPHEMERAL_FLAG, Channel, Interaction, Webhook
 from ...components import ComponentValidationError, validate_modal, walk_components
-from ...enums import CallbackType, ChannelType
+from ...enums import CallbackType, ChannelType, InteractionType
 from .._helpers import (
     bot_message,
     commit_bot_message,
@@ -21,23 +21,46 @@ from .._helpers import (
     prepare_bot_message,
     vet_modal,
 )
-from .._inputs import array_of, integer, nullable, object_value, snowflake, string_map, text
+from .._inputs import array_of, integer, length, nullable, object_value, snowflake, string_map, text
 from ..router import RequestContext, UnsupportedField, route
 from .channels import commit_forum_post, post_name
 
 
 def _choice_value(value: Any, name: str) -> str | int | float:
     if isinstance(value, str):
-        return value
+        return length(0, 100, text)(value, name)
     if not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value):
         return value
     raise errors.invalid_form_body(f"{name} must be a string or number")
 
 
 _AUTOCOMPLETE_CHOICE_SCHEMA = {
-    "name": text,
+    "name": length(1, 100, text),
     "value": _choice_value,
     "name_localizations": nullable(string_map),
+}
+#: Which callbacks answer each interaction type.
+_CALLBACK_TYPES = {
+    InteractionType.PING: {CallbackType.PONG},
+    InteractionType.APPLICATION_COMMAND: {
+        CallbackType.CHANNEL_MESSAGE_WITH_SOURCE,
+        CallbackType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+        CallbackType.MODAL,
+    },
+    InteractionType.MESSAGE_COMPONENT: {
+        CallbackType.CHANNEL_MESSAGE_WITH_SOURCE,
+        CallbackType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+        CallbackType.DEFERRED_UPDATE_MESSAGE,
+        CallbackType.UPDATE_MESSAGE,
+        CallbackType.MODAL,
+    },
+    InteractionType.APPLICATION_COMMAND_AUTOCOMPLETE: {CallbackType.APPLICATION_COMMAND_AUTOCOMPLETE_RESULT},
+    InteractionType.MODAL_SUBMIT: {
+        CallbackType.CHANNEL_MESSAGE_WITH_SOURCE,
+        CallbackType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+        CallbackType.DEFERRED_UPDATE_MESSAGE,
+        CallbackType.UPDATE_MESSAGE,
+    },
 }
 _UNIMPLEMENTED_CALLBACK_TYPES = {
     10: "Premium required interaction callbacks are not supported.",
@@ -64,6 +87,17 @@ def interaction_callback(ctx: RequestContext) -> Any:
     callback_type = body["type"]
     data = body.get("data", {})
     message = None
+    if callback_type in _UNIMPLEMENTED_CALLBACK_TYPES:
+        raise UnsupportedField(
+            ctx.method,
+            ctx.path,
+            ["type"],
+            note=_UNIMPLEMENTED_CALLBACK_TYPES[callback_type],
+        )
+    if callback_type not in _CALLBACK_TYPES[InteractionType(record.type)]:
+        raise errors.invalid_form_body(
+            f"callback type {callback_type} cannot answer interaction type {int(record.type)}"
+        )
 
     # The marker methods set `responded`, so they must run only after the
     # callback is handled successfully: a callback that 400s (e.g. an oversized
@@ -109,24 +143,15 @@ def interaction_callback(ctx: RequestContext) -> Any:
             raise errors.invalid_form_body(str(detail)) from exc
         record.show_modal(modal)
     elif callback_type == CallbackType.APPLICATION_COMMAND_AUTOCOMPLETE_RESULT:
-        choices = ctx.fields({"choices": array_of(object_value)}, body=data)
+        choices = ctx.fields({"choices": length(0, 25, array_of(object_value))}, body=data)
         vetted = [
             ctx.fields(_AUTOCOMPLETE_CHOICE_SCHEMA, required=("name", "value"), body=choice)
             for choice in choices.get("choices", [])
         ]
         record.complete_autocomplete(vetted)
-    elif callback_type == CallbackType.PONG:
+    else:
         ctx.fields(body=data)
         record.pong()
-    elif callback_type in _UNIMPLEMENTED_CALLBACK_TYPES:
-        raise UnsupportedField(
-            ctx.method,
-            ctx.path,
-            ["type"],
-            note=_UNIMPLEMENTED_CALLBACK_TYPES[callback_type],
-        )
-    else:
-        raise errors.invalid_form_body(f"unknown interaction callback type {callback_type}")
     if not ctx.query.get("with_response", False):
         return None
 

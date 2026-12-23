@@ -521,32 +521,19 @@ def _message_projection(
                     invoker_id = None
                 if invoker_id is not None and _user_allowed(preview, page, invoker_id):
                     interaction_header["user"] = _identity_wire(resolve_identity(preview, page, invoker_id))
-        target_id_value = metadata.get("target_id")
-        target_type_value = metadata.get("target_type")
-        try:
-            target_id = int(target_id_value) if target_id_value is not None else None
-            target_type = AppCommandType(int(target_type_value)) if target_type_value is not None else None
-        except (TypeError, ValueError):
-            target_id = None
-            target_type = None
-        if target_id is not None and target_type == AppCommandType.USER:
+        if "target_user" in metadata:
+            target_id = int(metadata["target_user"]["id"])
             if _user_allowed(preview, page, target_id):
                 interaction_header["target_user"] = _identity_wire(resolve_identity(preview, page, target_id))
-        elif target_id is not None and target_type == AppCommandType.MESSAGE:
-            try:
-                target_channel_id = int(metadata["target_channel_id"])
-                target_message = env.backend.get_message(target_channel_id, target_id)
-            except (BackendError, KeyError, TypeError, ValueError):
-                target_message = None
-                target_channel_id = 0
+        elif "target_message_id" in metadata:
+            # A message command answers in the channel of the message it was run on.
+            target_channel_id = message.channel_id
+            target_message = env.backend.messages[target_channel_id].get(int(metadata["target_message_id"]))
             if target_message is not None and can_access_message(
                 env, target_channel_id, target_message, page.viewer, history=True
             ):
-                try:
-                    target_channel = env.backend.get_channel(target_channel_id)
-                except BackendError:
-                    target_channel = None
-                if target_channel is not None and target_channel.guild_id is not None:
+                target_channel = env.backend.get_channel(target_channel_id)
+                if target_channel.guild_id is not None:
                     page.referenced_messages.add((target_channel_id, target_message.id))
                     page.message_references[(str(message.id), "interaction")] = (
                         target_channel_id,

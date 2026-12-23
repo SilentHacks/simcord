@@ -29,13 +29,34 @@ COMMAND_FIELDS = (
 )
 
 
+def _bad_length(minimum: int, maximum: int) -> dict[str, Any]:
+    if minimum:
+        code, message = "BASE_TYPE_BAD_LENGTH", f"Must be between {minimum} and {maximum} in length."
+    else:
+        code, message = "BASE_TYPE_MAX_LENGTH", f"Must be {maximum} or fewer in length."
+    return {"_errors": [{"code": code, "message": message}]}
+
+
+def _check_lengths(item: dict[str, Any], **limits: tuple[int, int]) -> None:
+    """Check named strings of a command, option or choice, and their translations."""
+    for name, (minimum, maximum) in limits.items():
+        for value in (item.get(name), *(item.get(f"{name}_localizations") or {}).values()):
+            if isinstance(value, str) and not minimum <= len(value) <= maximum:
+                raise errors.invalid_form_body(errors={name: _bad_length(minimum, maximum)})
+
+
+def _text_size(item: dict[str, Any]) -> int:
+    """The characters Discord counts towards a command's size: the longest translation of each."""
+    size = len(item["value"]) if isinstance(item.get("value"), str) else 0
+    for name in ("name", "description"):
+        texts = (item.get(name) or "", *(item.get(f"{name}_localizations") or {}).values())
+        size += max(len(text) for text in texts)
+    return size + sum(_text_size(child) for key in ("options", "choices") for child in item.get(key) or ())
+
+
 def _prepare_options(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if len(options) > 25:
-        raise errors.invalid_form_body(
-            errors={
-                "_errors": [{"code": "BASE_TYPE_MAX_LENGTH", "message": "Must be 25 or fewer in length."}]
-            }
-        )
+        raise errors.invalid_form_body(errors=_bad_length(0, 25))
     prepared = []
     optional_seen = False
     for index, option in enumerate(options):
@@ -57,6 +78,17 @@ def _prepare_options(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
             )
         optional_seen |= not required
         normalized = dict(option)
+        choices = option.get("choices") or []
+        if not isinstance(choices, list) or not all(isinstance(choice, dict) for choice in choices):
+            raise errors.invalid_form_body("Command option choices must be an array of objects")
+        try:
+            _check_lengths(option, name=(1, 32), description=(1, 100))
+            if len(choices) > 25:
+                raise errors.invalid_form_body(errors={"choices": _bad_length(0, 25)})
+            for choice in choices:
+                _check_lengths(choice, name=(1, 100), value=(0, 100))
+        except errors.BackendError as exc:
+            raise errors.invalid_form_body(errors={str(index): exc.errors}) from None
         normalized["name_localizations"] = normalized.get("name_localizations") or None
         normalized["description_localizations"] = normalized.get("description_localizations") or None
         for key in ("required", "autocomplete"):
@@ -88,12 +120,15 @@ class CommandsMixin(BackendBase):
         cmd = dict(payload)
         cmd.setdefault("type", AppCommandType.CHAT_INPUT)
         cmd.setdefault("description", "")
+        _check_lengths(cmd, name=(1, 32), description=(0, 100))
         options = cmd.pop("options", None)
         if options:
             try:
                 cmd["options"] = _prepare_options(options)
             except errors.BackendError as exc:
                 raise errors.invalid_form_body(errors={"options": exc.errors}) from None
+        if cmd["type"] == AppCommandType.CHAT_INPUT and _text_size(cmd) > 8000:
+            raise errors.invalid_form_body("A command can hold at most 8000 characters")
         permissions = cmd.get("default_member_permissions")
         cmd["default_member_permissions"] = str(permissions) if permissions is not None else None
         cmd.setdefault("dm_permission", True)

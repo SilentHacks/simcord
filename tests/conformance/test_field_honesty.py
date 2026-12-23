@@ -530,7 +530,7 @@ async def test_interaction_response_switch_preserves_acknowledgement(env, channe
     assert env.backend.get_message(channel.id, record.message_id).content == "Delivered"
 
 
-def test_ban_body_validates_pending_delete_message_seconds_and_rejects_unknown():
+def test_ban_body_validates_delete_message_seconds_and_rejects_unknown():
     world = build_world()
     path = f"/guilds/{world.gid}/bans/{world.member_uid}"
     before = state(world.backend)
@@ -549,9 +549,10 @@ def test_ban_body_validates_pending_delete_message_seconds_and_rejects_unknown()
     assert world.member_uid in world.backend.get_guild(world.gid).bans
 
 
-@pytest.mark.parametrize("callback_type", [1, 5, 6])
-def test_interaction_callback_types_1_5_6_vet_data_body(callback_type):
+@pytest.mark.parametrize(("callback_type", "interaction_type"), [(1, 1), (5, 2), (6, 3)])
+def test_interaction_callback_types_1_5_6_vet_data_body(callback_type, interaction_type):
     world = build_world()
+    world.backend.interactions[world.callback_id].type = interaction_type
     path = f"/interactions/{world.callback_id}/{world.callback_token}/callback"
     before = state(world.backend)
     with pytest.raises(router.UnsupportedField) as caught:
@@ -576,6 +577,11 @@ def test_deferred_callback_type_5_rejects_unsupported_flags():
 
     router.dispatch(world.backend, "POST", path, json={"type": 5, "data": {"flags": 1 << 6}})
     assert world.backend.interactions[world.callback_id].ephemeral is True
+
+
+def _autocomplete_body(world):
+    world.backend.interactions[world.callback_id].type = 4
+    return {"type": 8, "data": {"choices": [{"name": "a", "value": "a", "zz": 1}]}}
 
 
 @pytest.mark.parametrize(
@@ -656,7 +662,7 @@ def test_deferred_callback_type_5_rejects_unsupported_flags():
         (
             "POST",
             "/interactions/{interaction_id}/{token}/callback",
-            lambda w: {"type": 8, "data": {"choices": [{"name": "a", "value": "a", "zz": 1}]}},
+            _autocomplete_body,
         ),
         (
             "POST",
@@ -695,9 +701,10 @@ def test_unknown_keys_in_nested_objects_raise_unsupported_field(method, template
     world = build_world()
     path = resolve(template, world)
     assert path is not None
+    body = make_body(world)
     before = state(world.backend)
     with pytest.raises(router.UnsupportedField) as caught:
-        router.dispatch(world.backend, method, path, json=make_body(world))
+        router.dispatch(world.backend, method, path, json=body)
     assert caught.value.fields == ["zz"]
     assert state(world.backend) == before
 
