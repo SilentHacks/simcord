@@ -254,6 +254,7 @@ async def test_requests_that_change_nothing_are_not_logged(env, channel, alice):
     await event.edit(name="meet")
     await hook.edit(name="news")
     await room.set_permissions(role, overwrite=None)
+    assert await guild.prune_members(days=7) == 0
     assert await logged(env) == before
 
 
@@ -289,6 +290,13 @@ async def test_a_webhook_token_edit_is_logged_without_a_user(env, channel):
     )
     entry = env.guild.audit_log()[-1]
     assert (entry.action_type, entry.user_id, entry.reason) == (51, None, "rename")
+
+
+async def test_the_audit_log_names_webhooks_without_their_tokens(env, channel):
+    hook = await env.bot.get_channel(channel.id).create_webhook(name="news")
+    log = await env.bot.http.request(discord.http.Route("GET", f"/guilds/{env.guild.id}/audit-logs"))
+    assert [webhook["id"] for webhook in log["webhooks"]] == [str(hook.id)]
+    assert "token" not in log["webhooks"][0]
 
 
 async def test_removing_an_unknown_role_is_refused_even_for_the_owner(env, channel, alice):
