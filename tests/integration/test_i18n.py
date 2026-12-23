@@ -125,6 +125,7 @@ async def test_interaction_locales_across_all_interaction_types() -> None:
         dm_res = await alice_user.slash("probe", term="dm")
         assert dm_res.response is not None
         assert dm_res.response.content == "slash:de:none:dm"
+        await alice_user.select(dm_res.response, custom_id="pick_one", values=["a"])
 
         assert observed == [
             ("autocomplete", discord.Locale.german, discord.Locale.japanese),
@@ -135,6 +136,7 @@ async def test_interaction_locales_across_all_interaction_types() -> None:
             ("user_ctx", discord.Locale.german, discord.Locale.japanese),
             ("msg_ctx", discord.Locale.german, discord.Locale.japanese),
             ("slash", discord.Locale.german, None),
+            ("select", discord.Locale.german, None),
         ]
         env.raise_errors()
 

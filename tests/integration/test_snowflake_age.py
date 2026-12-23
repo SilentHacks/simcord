@@ -71,3 +71,29 @@ async def test_create_user_pinned_id_and_validation() -> None:
             env.create_user("pre-epoch", created_at=datetime(2014, 1, 1, tzinfo=UTC))
 
         env.raise_errors()
+
+
+async def test_created_at_leaves_the_clock_and_later_ids_alone() -> None:
+    bot = commands.Bot(command_prefix="!", intents=discord.Intents.all())
+
+    async with simcord.run(bot) as env:
+        started = env.now()
+        guild = env.create_guild()
+        channel = guild.create_text_channel("general")
+        recent = guild.add_member(env.create_user("recent"))
+        first = await recent.send(channel, "first")
+        old = guild.add_member(env.create_user("old", created_at=started - timedelta(days=900)))
+        ahead = guild.add_member(env.create_user("ahead", created_at=started + timedelta(days=1)))
+        second = await old.send(channel, "second")
+        third = await ahead.send(channel, "third")
+
+        assert env.now() == started
+        assert old.id < recent.id < first.id < second.id < third.id < ahead.id
+        cached = bot.get_channel(channel.id)
+        assert isinstance(cached, discord.TextChannel)
+        assert [m.id async for m in cached.history(oldest_first=True)] == [first.id, second.id, third.id]
+        # Member pages follow user IDs, so age decides the order.
+        page = await bot.http.get_members(guild.id, 2, None)
+        assert int(page[0]["user"]["id"]) == old.id
+        rest = await bot.http.get_members(guild.id, 100, recent.id)
+        assert [int(row["user"]["id"]) for row in rest] == [ahead.id]

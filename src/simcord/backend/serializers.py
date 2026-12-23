@@ -65,6 +65,11 @@ if TYPE_CHECKING:
     from .state import BackendBase
 
 
+def integration_owners_payload(guild_id: int | None) -> dict[str, str]:
+    """Who installed the app: the guild, or ``"0"`` in the bot's DMs (both recorded)."""
+    return {"0": str(guild_id or 0)}
+
+
 def command_permissions_payload(
     application_id: str,
     guild_id: int,

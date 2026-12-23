@@ -266,3 +266,38 @@ async def test_component_modal_rechecks_channel_access_without_consuming_on_deni
     assert accepted.response.content == "restored"
     assert submissions == ["restored"]
     assert len(env.backend.interactions) == before + 1
+
+
+@pytest.mark.parametrize("in_guild", [True, False])
+async def test_interactions_name_the_installation_owner(in_guild):
+    """Recorded: the guild owns the installation in a server, and ``"0"`` does in a bot DM."""
+    bot = commands.Bot(command_prefix="!", intents=discord.Intents.default())
+    seen = []
+
+    class Again(discord.ui.View):
+        @discord.ui.button(label="Again")
+        async def again(self, interaction, _button):
+            seen.append((interaction.is_guild_integration(), interaction.is_user_integration()))
+            await interaction.response.defer()
+
+    @bot.tree.command(description="Hello")
+    async def hello(interaction: discord.Interaction):
+        seen.append((interaction.is_guild_integration(), interaction.is_user_integration()))
+        await interaction.response.send_message("hi", view=Again())
+
+    async with simcord.run(bot) as env:
+        guild = env.create_guild()
+        channel = guild.create_text_channel("general")
+        user = env.create_user("sam")
+        member = guild.add_member(user)
+        await bot.tree.sync()
+        result = await (member.slash(channel, "hello") if in_guild else user.slash("hello"))
+        await (member if in_guild else user).click(result.response, label="Again")
+
+        assert seen == [(in_guild, False)] * 2
+        owners = {"0": str(guild.id) if in_guild else "0"}
+        payloads = [p for k, e, p in env.backend.transcript if k == "GATEWAY" and e == "INTERACTION_CREATE"]
+        assert [p["authorizing_integration_owners"] for p in payloads] == [owners, owners]
+        channel_id = channel.id if in_guild else user.dm_channel.id
+        message = await bot.http.get_message(channel_id, result.response.id)
+        assert message["interaction_metadata"]["authorizing_integration_owners"] == owners

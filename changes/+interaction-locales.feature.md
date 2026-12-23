@@ -1,1 +1,1 @@
-Set user locales (`Env.create_user(..., locale=...)`, `set_locale()`) and guild `preferred_locale` on all interactions (`interaction.locale` and `interaction.guild_locale`, `None` in DMs).
+Interactions now report the user's locale (`env.create_user(..., locale="de")` or `set_locale()`) and the guild's `preferred_locale`, instead of always `en-US`. `interaction.guild_locale` is `None` in DMs.

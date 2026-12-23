@@ -73,7 +73,7 @@ def base_payload(
         "channel": dict(serializers.channel_payload(backend, channel)),
         "locale": backend.get_user(user_id).locale,
         "entitlements": backend.interaction_entitlements(user_id, guild_id),
-        "authorizing_integration_owners": {},
+        "authorizing_integration_owners": serializers.integration_owners_payload(guild_id),
         "context": 0 if guild_id is not None else 1,
         "attachment_size_limit": 26214400,
     }

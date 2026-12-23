@@ -641,7 +641,7 @@ def prepare_bot_message(
             "id": str(interaction.id),
             "type": interaction.type,
             "user": serializers.user_payload(backend.users[interaction.user_id]),
-            "authorizing_integration_owners": {},
+            "authorizing_integration_owners": serializers.integration_owners_payload(interaction.guild_id),
         }
         if interaction.command_name is not None:
             interaction_metadata["name"] = interaction.command_name
