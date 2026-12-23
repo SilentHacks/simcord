@@ -136,23 +136,6 @@ async def test_webhook_username_override_is_modelled(env, channel):
     assert last.author.name == "Custom Name"
 
 
-async def test_webhook_forum_fields_rejected_loudly(env, channel):
-    """Creating a forum thread via webhook is unmodelled, so it fails loudly.
-
-    ``thread_name``/``applied_tags`` are a real ``Webhook.send`` feature simcord
-    does not model; sending one raises ``UnsupportedField`` carrying its reason
-    rather than silently posting a plain message into the wrong place.
-    """
-    from simcord.http import router
-
-    cached = env.bot.get_channel(channel.id)
-    webhook = await cached.create_webhook(name="Announcer")
-    with pytest.raises(router.UnsupportedField) as exc:
-        await webhook.send("hi", thread_name="New Post", wait=True)
-    assert "thread_name" in exc.value.fields
-    assert any("forum" in note for note in getattr(exc.value, "__notes__", []))
-
-
 async def test_webhook_fetch_edit_delete(env, channel):
     cached = env.bot.get_channel(channel.id)
     webhook = await cached.create_webhook(name="Announcer")

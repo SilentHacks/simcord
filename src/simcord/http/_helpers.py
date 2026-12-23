@@ -396,12 +396,10 @@ _IDENTITY_SCHEMA = {"username": nullable(text_value), "avatar_url": nullable(tex
 
 # ``Webhook.send`` adds fields that a plain channel send never carries, so the
 # webhook-execute route classifies them explicitly rather than letting them fall
-# through to the bare "unmodelled key" path:
-#   * ``avatar_url`` — an incoming webhook's per-message avatar override is
-#     modelled when supplied through the incoming-webhook execute route.
+# through to the bare "unmodelled key" path. ``thread_name`` and ``applied_tags``
+# reach here only when the message does not start a forum post.
 _WEBHOOK_REJECTED = {
-    "thread_name": "simcord does not model creating a forum thread via webhook offline.",
-    "applied_tags": "simcord does not model creating a forum thread via webhook offline.",
+    "applied_tags": "Tags apply only to a webhook message that starts a forum post.",
 }
 
 
@@ -592,6 +590,7 @@ def prepare_bot_message(
             schema.update(_IDENTITY_SCHEMA)
         else:
             ignore.update(_IDENTITY_SCHEMA)
+            reject["thread_name"] = "Interaction followups cannot start a forum post."
     body = ctx.fields(
         schema,
         ignore=ignore,

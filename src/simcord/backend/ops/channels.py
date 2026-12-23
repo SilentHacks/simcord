@@ -268,13 +268,6 @@ class ChannelMixin(BackendBase):
                 channel.guild_id, actor_id, channel.id, "manage_threads", denied_code=50001
             )
 
-    def unarchive_thread_for_send(self, channel_id: int, actor_id: int) -> None:
-        """Unarchive only after the caller has validated the complete message."""
-        self.require_thread_mutable(channel_id, actor_id, sending=True)
-        channel = self.get_channel(channel_id)
-        if channel.is_thread and channel.thread_metadata and channel.thread_metadata.archived:
-            self.edit_channel(channel.id, {}, thread_metadata={"archived": False})
-
     def add_thread_member(self, thread_id: int, user_id: int, *, actor_id: int | None = None) -> Channel:
         """Add a member; ``actor_id`` names whoever added them, if not themselves."""
         thread = self.get_thread(thread_id)
@@ -401,7 +394,8 @@ class ChannelMixin(BackendBase):
                 auto_archive_duration=auto_archive_duration, archive_timestamp=now, create_timestamp=now
             ),
         )
-        thread.thread_members[owner_id] = now
+        if owner_id not in self.webhooks:  # a webhook can start a post but not join it
+            thread.thread_members[owner_id] = now
         self.channels[thread.id] = thread
         self._channel_order[thread.id] = self._registration_order()
         self.messages.setdefault(thread.id, {})
@@ -459,7 +453,7 @@ class ChannelMixin(BackendBase):
         available = {int(tag["id"]) for tag in forum.available_tags if tag.get("id") is not None}
         if len(tags) > 5 or any(tag not in available for tag in tags):
             raise errors.invalid_form_body("applied_tags: Unknown or excessive tags")
-        if starter.channel_id != forum_id or starter.author_id != self.bot_user.id:
+        if starter.channel_id != forum_id or starter.author_id not in (self.bot_user.id, starter.webhook_id):
             raise errors.invalid_form_body("Invalid forum starter")
         # A reply to a message in the parent forum cannot become a reply in a
         # newly created thread. Forward references retain their source channel.
@@ -480,7 +474,7 @@ class ChannelMixin(BackendBase):
         except (ComponentValidationError, TypeError, ValueError) as exc:
             raise errors.invalid_form_body(str(exc)) from exc
 
-        thread_id = self.snowflake()
+        thread_id = starter.id  # Discord gives a post and its first message one ID
         staged = [
             (self.cdn.prepare_attachment(self.snowflake(), thread_id, filename, data, description), data)
             for filename, data, description in upload_list

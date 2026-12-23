@@ -277,9 +277,14 @@ def test_query_options_are_used_or_listed_without_effect(monkeypatch, method, te
             if method == "PATCH":
                 path += f"/messages/{world.wh_msg}"
             json = {"content": "Webhook message"}
+        sample = "2026-01-01T00:00:00+00:00" if QUERY[method, template][name] is timestamp else "1"
+        if name == "thread_id":
+            sample = str(world.thread)
+            sent = backend.create_message(world.thread, world.webhook, "news", webhook_id=world.webhook)
+            path = f"/webhooks/{world.webhook}/{world.webhook_token}"
+            path += "" if method == "POST" else f"/messages/{sent.id}"
         consumed.clear()
         assert path is not None
-        sample = "2026-01-01T00:00:00+00:00" if QUERY[method, template][name] is timestamp else "1"
         params = {name: sample}
         if "/subscriptions" in template:
             params["user_id"] = str(world.member_uid)

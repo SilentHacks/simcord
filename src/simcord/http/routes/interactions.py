@@ -10,12 +10,20 @@ import math
 from typing import Any
 
 from ...backend import errors
-from ...backend.models import EPHEMERAL_FLAG, Interaction, Webhook
+from ...backend.models import EPHEMERAL_FLAG, Channel, Interaction, Webhook
 from ...components import ComponentValidationError, validate_modal, walk_components
-from ...enums import CallbackType
-from .._helpers import bot_message, edit_bot_message, message_response, vet_modal
-from .._inputs import array_of, integer, nullable, object_value, string_map, text
+from ...enums import CallbackType, ChannelType
+from .._helpers import (
+    bot_message,
+    commit_bot_message,
+    edit_bot_message,
+    message_response,
+    prepare_bot_message,
+    vet_modal,
+)
+from .._inputs import array_of, integer, nullable, object_value, snowflake, string_map, text
 from ..router import RequestContext, UnsupportedField, route
+from .channels import commit_forum_post, post_name
 
 
 def _choice_value(value: Any, name: str) -> str | int | float:
@@ -143,6 +151,42 @@ def interaction_callback(ctx: RequestContext) -> Any:
     return response
 
 
+def _webhook_channel(ctx: RequestContext, channel_id: int) -> Channel:
+    """The webhook's channel, or the ``thread_id`` named inside it."""
+    channel = ctx.backend.get_channel(channel_id)
+    thread_id = ctx.query.get("thread_id")
+    if thread_id is None or thread_id == channel.id:
+        return channel
+    thread = ctx.backend.channels.get(thread_id)
+    if thread is None or not thread.is_thread or thread.parent_id != channel.id:
+        raise errors.unknown_channel()
+    return thread
+
+
+def _new_post(
+    ctx: RequestContext, webhook: Webhook, channel: Channel, body: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Take the forum post options out of ``body``; None when this sends to ``channel`` itself."""
+    in_forum = ctx.backend.get_channel(webhook.channel_id).type == ChannelType.FORUM
+    if body.get("thread_name") is None:
+        if channel.type == ChannelType.FORUM:
+            raise errors.BackendError(
+                400, 220001, "Webhooks posted to forum channels must have a thread_name or thread_id"
+            )
+        body.pop("thread_name", None)
+        return None
+    if not in_forum:
+        raise errors.BackendError(400, 220003, "Webhooks can only create threads in forum channels")
+    if channel.type != ChannelType.FORUM:
+        raise errors.BackendError(
+            400, 220002, "Webhooks posted to forum channels cannot have both a thread_name and thread_id"
+        )
+    return {
+        "name": post_name(body.pop("thread_name")),
+        "applied_tags": array_of(snowflake)(body.pop("applied_tags", None) or [], "applied_tags"),
+    }
+
+
 def _is_interactive_component(component: dict[str, Any]) -> bool:
     ctype = component.get("type")
     if ctype == 2:
@@ -177,6 +221,7 @@ def execute_webhook(ctx: RequestContext) -> Any:
         record = backend.interaction_by_token(token)
         if ctx.int_arg("webhook_id") != backend.application_id:
             raise errors.unknown_webhook()
+        _require_interaction_channel(ctx, record)
         if record.loading:
             # This endpoint is an edit until the thinking original is completed.
             # The original's immutable ephemeral flag wins in either direction.
@@ -191,14 +236,26 @@ def execute_webhook(ctx: RequestContext) -> Any:
         return message_response(ctx, message, exempt_root=True)
     webhook = _incoming_webhook(ctx)
     body, _ = _incoming_webhook_body(ctx, webhook)
-    message = bot_message(
+    channel = _webhook_channel(ctx, webhook.channel_id)
+    post = _new_post(ctx, webhook, channel, body)
+    prepared = prepare_bot_message(
         ctx,
-        webhook.channel_id,
+        channel.id,
         author_id=webhook.webhook_user_id,
         webhook_id=webhook.id,
         body=body,
         webhook_execute=True,
     )
+    if post is None:
+        message = commit_bot_message(ctx, channel.id, prepared)
+    else:
+        message = commit_forum_post(
+            ctx,
+            channel.id,
+            post["name"],
+            prepared,
+            applied_tags=post["applied_tags"],
+        )
     # Discord waits for an upload whether or not the caller asked to.
     wait = ctx.query.get("wait", False) or bool(ctx.files)
     return message_response(ctx, message, exempt_root=True) if wait else None
@@ -212,8 +269,15 @@ def _record(ctx: RequestContext) -> Interaction:
     return record
 
 
+def _require_interaction_channel(ctx: RequestContext, record: Interaction) -> None:
+    """An interaction's messages stay in its own channel, whichever ``thread_id`` is named."""
+    if ctx.query.get("thread_id", record.channel_id) != record.channel_id:
+        raise errors.unknown_channel()
+
+
 def _interaction_message(ctx: RequestContext) -> Any:
     record = _record(ctx)
+    _require_interaction_channel(ctx, record)
     message_id = ctx.int_arg("message_id")
     if message_id != record.message_id and message_id not in record.followup_ids:
         raise errors.unknown_message()
@@ -228,10 +292,13 @@ def _incoming_webhook(ctx: RequestContext) -> Webhook:
     return backend.webhooks[webhook_id]
 
 
-def _incoming_message(ctx: RequestContext, webhook: Webhook) -> Any:
-    message = ctx.backend.get_message(webhook.channel_id, ctx.int_arg("message_id"))
+def _incoming_message(ctx: RequestContext, webhook: Webhook, *, mutate: bool = False) -> Any:
+    channel = _webhook_channel(ctx, webhook.channel_id)
+    message = ctx.backend.get_message(channel.id, ctx.int_arg("message_id"))
     if message.webhook_id != webhook.id:
         raise errors.unknown_message()
+    if mutate:
+        ctx.backend.require_thread_mutable(channel.id, webhook.webhook_user_id)
     return message
 
 
@@ -278,7 +345,7 @@ def edit_followup(ctx: RequestContext) -> Any:
         message = edit_bot_message(ctx, message)
         return message_response(ctx, message, exempt_root=True)
     webhook = _incoming_webhook(ctx)
-    message = _incoming_message(ctx, webhook)
+    message = _incoming_message(ctx, webhook, mutate=True)
     body, with_components = _incoming_webhook_body(ctx, webhook)
     message = edit_bot_message(ctx, message, body=body)
     response = message_response(ctx, message, exempt_root=True)
@@ -293,5 +360,5 @@ def delete_followup(ctx: RequestContext) -> Any:
         message = _interaction_message(ctx)
         ctx.backend.delete_message(message.channel_id, message.id)
         return
-    message = _incoming_message(ctx, _incoming_webhook(ctx))
+    message = _incoming_message(ctx, _incoming_webhook(ctx), mutate=True)
     ctx.backend.delete_message(message.channel_id, message.id)

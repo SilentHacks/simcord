@@ -7,7 +7,7 @@ import re
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from ...components import (
     COMPONENTS_V2_FLAG,
@@ -32,6 +32,9 @@ from ..models import (
     SystemMessageMetadata,
 )
 from .base import BackendBase
+
+if TYPE_CHECKING:
+    from ..state import Backend
 
 #: Discord compares an enforced nonce with "the past few minutes"; five is SimCord policy.
 NONCE_WINDOW = datetime.timedelta(minutes=5)
@@ -223,6 +226,8 @@ class MessageMixin(BackendBase):
             channel, author_id, mention_content, mention_policy, reply_author_id
         )
         webhook = self.webhooks.get(webhook_id) if webhook_id is not None else None
+        if webhook is not None and author_name is None:
+            author_name = webhook.name  # renaming the webhook leaves its older messages alone
         return Message(
             id=self.snowflake(),
             channel_id=channel_id,
@@ -269,6 +274,14 @@ class MessageMixin(BackendBase):
                 author_id=message.author_id,
                 content=message.content,
             )
+        meta = channel.thread_metadata
+        if (
+            meta is not None
+            and meta.archived
+            and message.system_metadata is None
+            and not message.is_ephemeral
+        ):
+            cast("Backend", self).edit_channel(channel.id, {}, thread_metadata={"archived": False})
         previous = self.messages[channel.id].get(message.id)
         if previous is not None:
             self._index_message(previous, remove=True)

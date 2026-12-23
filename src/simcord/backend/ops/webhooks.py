@@ -51,7 +51,7 @@ class WebhookMixin(BackendBase):
         """Edit a webhook's name and/or channel, announcing WEBHOOKS_UPDATE."""
         webhook = self.get_webhook(webhook_id)
         if changes.get("name") is not None:
-            webhook.name = changes["name"]
+            webhook.name = self.users[webhook.webhook_user_id].name = changes["name"]
         if changes.get("channel_id") is not None:
             webhook.channel_id = int(changes["channel_id"])
         self._emit_webhooks_update(webhook.channel_id)

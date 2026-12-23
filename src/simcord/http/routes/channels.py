@@ -8,7 +8,7 @@ from typing import Any
 
 from ...backend import errors, serializers
 from ...backend.access import channel_accessible
-from ...backend.models import Channel, Guild, Overwrite, Webhook
+from ...backend.models import Channel, Guild, Message, Overwrite, Webhook
 from ...backend.permissions import flag
 from ...enums import AuditLogAction, ChannelType, OverwriteType
 from .._access import require_text_access
@@ -200,6 +200,12 @@ def _reject_nsfw(ctx: RequestContext) -> None:
         return
     if "nsfw" in body and body["nsfw"] is not False:
         raise UnsupportedField(ctx.method, ctx.path, ["nsfw"], note="NSFW channels are not supported.")
+
+
+def post_name(name: Any) -> str:
+    """Validate the ``thread_name`` a webhook gives a new post."""
+    validate_channel_fields({"name": text(name, "thread_name")}, ChannelType.PUBLIC_THREAD)
+    return name
 
 
 _THREAD_TYPES = (ChannelType.NEWS_THREAD, ChannelType.PUBLIC_THREAD, ChannelType.PRIVATE_THREAD)
@@ -626,34 +632,59 @@ def _created_thread(ctx: RequestContext, thread: Channel) -> dict[str, Any]:
         AuditLogAction.THREAD_CREATE,
         target_id=thread.id,
         after=ctx.backend.audit_fields(thread),
+        anonymous="token" in ctx.args,
     )
     return dict(serializers.thread_payload(ctx.backend, thread))
 
 
 def _create_forum_post(ctx: RequestContext, forum_id: int, body: dict[str, Any]) -> dict[str, Any]:
-    """A forum post is a public thread plus its mandatory starter message.
+    """Post with the message nested under ``message``, as ``ForumChannel.create_thread`` does.
 
-    discord.py's ``ForumChannel.create_thread`` posts here with the message
-    nested under ``message`` and the chosen tags under ``applied_tags``; the
-    response carries the thread fields with the starter ``message`` embedded.
+    The response carries the thread fields with the starter ``message`` embedded.
     """
-    backend = ctx.backend
-    starter, upload_data = prepare_bot_message(ctx, forum_id, body=body["message"])
-    thread, message = backend.create_forum_post(
+    prepared = prepare_bot_message(ctx, forum_id, body=body["message"])
+    message = commit_forum_post(
+        ctx,
         forum_id,
         body["name"],
-        starter,
+        prepared,
         auto_archive_duration=body.get("auto_archive_duration") or 4320,
         applied_tags=body.get("applied_tags", ()),
         rate_limit_per_user=body.get("rate_limit_per_user") or 0,
+    )
+    payload = dict(serializers.thread_payload(ctx.backend, ctx.backend.get_channel(message.channel_id)))
+    payload["message"] = message_response(ctx, message)
+    return payload
+
+
+def commit_forum_post(
+    ctx: RequestContext,
+    forum_id: int,
+    name: str,
+    prepared: tuple[Message, list[bytes]],
+    *,
+    applied_tags: Iterable[int] = (),
+    auto_archive_duration: int = 4320,
+    rate_limit_per_user: int = 0,
+) -> Message:
+    """Create and log a post: a public thread plus its mandatory starter message."""
+    starter, upload_data = prepared
+    if ctx.backend.is_sent(starter):
+        return starter
+    thread, message = ctx.backend.create_forum_post(
+        forum_id,
+        name,
+        starter,
         uploads=[
             (file.filename, data, file.description) for file, data in zip(ctx.files, upload_data, strict=True)
         ],
         broadcast=not starter.is_ephemeral,
+        applied_tags=applied_tags,
+        auto_archive_duration=auto_archive_duration,
+        rate_limit_per_user=rate_limit_per_user,
     )
-    payload = _created_thread(ctx, thread)
-    payload["message"] = message_response(ctx, message)
-    return payload
+    _created_thread(ctx, thread)
+    return message
 
 
 @route("POST", "/channels/{channel_id}/messages/{message_id}/threads")

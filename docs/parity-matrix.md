@@ -94,6 +94,11 @@ A flags-only edit of someone else's message without Manage Messages fails with `
 replying to a system message with `50035`. Text that is not an emoji fails as a reaction with
 `404` / `10014`: Discord documents the code, discord.py the status. Whether a custom emoji exists is
 not checked.
+A webhook request whose `thread_id` is not a thread of the webhook's channel fails with `404` /
+`10003`, and so does an interaction token's request naming another channel. A webhook may post in a
+locked thread, but cannot edit or delete its messages in an archived one (`400` / `50083`, as recorded
+for bots). A forum post a webhook starts is logged without a user, like every request made with a
+token, and the webhook does not join it. Messages sent before a webhook was renamed keep their name.
 Scheduled-event subscriber paging (`GET /guilds/{guild_id}/scheduled-events/{event_id}/users`)
 follows Discord's documented ascending-by-user-ID order; discord.py's own paging
 expects the opposite order and repeats rows above 100.
@@ -133,7 +138,7 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 
 | Route | Query option | Behavior |
 | --- | --- | --- |
-| `DELETE /webhooks/{webhook_id}/{token}/messages/{message_id}` | `thread_id` | Pending S05; currently has no effect. |
+| `DELETE /webhooks/{webhook_id}/{token}/messages/{message_id}` | `thread_id` | Implemented |
 | `GET /applications/{application_id}/commands` | `with_localizations` | No effect: Command reads always include the stored localization dictionaries. |
 | `GET /applications/{application_id}/entitlements` | `after` | Implemented |
 | `GET /applications/{application_id}/entitlements` | `before` | Implemented |
@@ -196,12 +201,12 @@ Routes not listed for query options accept none. Unknown query options raise `Un
 | `GET /users/@me/guilds` | `limit` | Implemented |
 | `GET /users/@me/guilds` | `shard` | Refused: Large-bot REST shard filtering is not modeled. |
 | `GET /users/@me/guilds` | `with_counts` | Pending S26; currently has no effect. |
-| `GET /webhooks/{webhook_id}/{token}/messages/{message_id}` | `thread_id` | Pending S05; currently has no effect. |
-| `PATCH /webhooks/{webhook_id}/{token}/messages/{message_id}` | `thread_id` | Pending S05; currently has no effect. |
+| `GET /webhooks/{webhook_id}/{token}/messages/{message_id}` | `thread_id` | Implemented |
+| `PATCH /webhooks/{webhook_id}/{token}/messages/{message_id}` | `thread_id` | Implemented |
 | `PATCH /webhooks/{webhook_id}/{token}/messages/{message_id}` | `with_components` | Implemented |
 | `POST /channels/{channel_id}/threads` | `use_nested_fields` | No effect: Forum starter messages are always nested. |
 | `POST /interactions/{interaction_id}/{token}/callback` | `with_response` | Implemented |
-| `POST /webhooks/{webhook_id}/{token}` | `thread_id` | Pending S05; currently has no effect. |
+| `POST /webhooks/{webhook_id}/{token}` | `thread_id` | Implemented |
 | `POST /webhooks/{webhook_id}/{token}` | `wait` | Implemented |
 | `POST /webhooks/{webhook_id}/{token}` | `with_components` | Implemented |
 | `PUT /guilds/{guild_id}/bans/{user_id}` | `delete_message_seconds` | Pending S11; currently has no effect. |

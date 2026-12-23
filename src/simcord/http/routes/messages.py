@@ -52,8 +52,7 @@ def send_message(ctx: RequestContext) -> Any:
     channel_id = ctx.int_arg("channel_id")
     _send_permissions(ctx, channel_id)
     prepared = prepare_bot_message(ctx, channel_id, ordinary_send=True)
-    if not ctx.backend.is_sent(prepared[0]):
-        ctx.backend.unarchive_thread_for_send(channel_id, ctx.backend.bot_user.id)
+
     return message_response(ctx, commit_bot_message(ctx, channel_id, prepared))
 
 

@@ -79,6 +79,15 @@ def _seed_left_thread(w: World) -> None:
     w.backend.remove_thread_member(w.thread, w.backend.bot_user.id)
 
 
+def _archive_thread(w: World) -> None:
+    w.backend.edit_channel(w.thread, {}, thread_metadata={"archived": True})
+
+
+def _seed_forum_webhook(w: World) -> None:
+    webhook = w.backend.create_webhook(w.forum, "Alerts", w.member_uid)
+    w.webhook, w.webhook_token = webhook.id, webhook.token
+
+
 def _seed_thread_member(w: World) -> None:
     w.backend.add_thread_member(w.thread, w.member_uid)
 
@@ -121,7 +130,7 @@ EXTRA_SPECS: tuple[RoutePermissionSpec, ...] = (
         "unarchive_thread",
         "PATCH",
         "/channels/{channel_id}",
-        setup=lambda w: w.backend.edit_channel(w.thread, {}, thread_metadata={"archived": True}),
+        setup=_archive_thread,
         body=lambda w: {"archived": False},
         path=_thread_path,
     ),
@@ -245,6 +254,21 @@ EXTRA_SPECS: tuple[RoutePermissionSpec, ...] = (
     route_spec("delete_webhook_with_token", "DELETE", "/webhooks/{webhook_id}/{token}"),
     route_spec(
         "execute_webhook", "POST", "/webhooks/{webhook_id}/{token}", body=lambda w: {"content": "news"}
+    ),
+    route_spec(
+        "execute_webhook_as_forum_post",
+        "POST",
+        "/webhooks/{webhook_id}/{token}",
+        setup=_seed_forum_webhook,
+        body=lambda w: {"content": "news", "thread_name": "post"},
+    ),
+    route_spec(
+        "execute_webhook_in_archived_thread",
+        "POST",
+        "/webhooks/{webhook_id}/{token}",
+        setup=_archive_thread,
+        body=lambda w: {"content": "news"},
+        path=lambda w: f"/webhooks/{w.webhook}/{w.webhook_token}?thread_id={w.thread}",
     ),
     route_spec(
         "edit_original_response",
@@ -816,6 +840,22 @@ ROWS: tuple[Row, ...] = (
         Audit(52, "webhook", "channel_id name type", by_bot=False),
     ),
     Row("execute_webhook", "MESSAGE_CREATE", "message"),
+    Row(
+        "execute_webhook_as_forum_post",
+        "THREAD_CREATE MESSAGE_CREATE",
+        "thread_create message",
+        Audit(
+            110,
+            "new",
+            "applied_tags archived auto_archive_duration flags locked name parent_id rate_limit_per_user type",
+            by_bot=False,
+        ),
+    ),
+    Row(
+        "execute_webhook_in_archived_thread",
+        "THREAD_UPDATE THREAD_MEMBER_UPDATE MESSAGE_CREATE",
+        "raw_thread_update thread_join message",
+    ),
     Row("edit_original_response", "MESSAGE_UPDATE", "raw_message_edit message_edit"),
     Row("delete_original_response", "MESSAGE_DELETE", "raw_message_delete message_delete"),
     Row("edit_followup", "MESSAGE_UPDATE", "raw_message_edit message_edit"),
