@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "simcord"
-version = "5.0.0"
-description = "Offline discord.py bot testing with pytest. No network, token, or test server."
+version = "5.0.1"
+description = "Test discord.py bots against a simulated Discord with pytest: slash commands, buttons, modals and permissions, with no network, token or test server."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"

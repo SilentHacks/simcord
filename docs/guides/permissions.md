@@ -1,5 +1,5 @@
 ---
-title: "Permissions and roles"
+title: "Test discord.py permissions and roles"
 description: "Test discord.py permission checks with SimCord: roles, channel overwrites, role hierarchy and timeouts are enforced for both your bot and simulated users, with Discord's real error codes such as 50013."
 ---
 

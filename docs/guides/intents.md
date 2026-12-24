@@ -1,5 +1,5 @@
 ---
-title: "Gateway events and intents"
+title: "Test discord.py gateway events and intents"
 description: "SimCord applies gateway intents the way Discord does: events outside your intents are dropped, message content is hidden without the message_content intent, and members arrive through real chunking. The 'works in tests, deaf in production' bug fails your tests."
 ---
 

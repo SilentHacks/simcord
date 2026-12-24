@@ -1,5 +1,5 @@
 ---
-title: "Responding to interactions"
+title: "Test discord.py interaction responses: deferred replies, followups and ephemeral messages"
 description: "Test how a discord.py bot answers interactions with SimCord: deferred replies, followups, edits, ephemeral messages, the three-second deadline and token expiry."
 ---
 

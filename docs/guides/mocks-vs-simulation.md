@@ -5,8 +5,10 @@ description: "When to use AsyncMock unit tests, SimCord tests, or a real Discord
 
 # Mocks or simulation
 
-Use mocks for your own services. Use SimCord when the behaviour depends on discord.py or
-on Discord.
+You can mock discord.py objects such as `ctx` and `Interaction` with `AsyncMock`, but the
+test then skips discord.py's own command handling, so checks, converters and permissions
+never run. Mock your own services, such as a database or a web API, and use SimCord when the
+behaviour depends on discord.py or on Discord.
 
 A mock test calls the command function directly and checks what it called:
 

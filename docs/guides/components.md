@@ -1,13 +1,14 @@
 ---
-title: "Buttons, selects and modals"
+title: "How to test discord.py buttons, select menus and modals"
 description: "Test discord.py buttons, select menus, modals, view timeouts, persistent views and Components V2 layouts with SimCord."
 ---
 
 # Buttons, selects and modals
 
-This guide shows how a test clicks buttons, picks options in select menus and fills in
-modals. Your bot's `View` and `Modal` callbacks run through discord.py's own dispatch, and
-each method returns an [`InteractionResult`](interactions.md#what-the-bot-sent).
+To test a discord.py button, select menu or modal, have a simulated member `click`,
+`select` or `submit_modal` on the bot's message. Your bot's `View` and `Modal` callbacks run
+through discord.py's own dispatch, and each method returns an
+[`InteractionResult`](interactions.md#what-the-bot-sent) with the bot's answer.
 
 ## Click a button
 

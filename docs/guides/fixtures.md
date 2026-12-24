@@ -1,5 +1,5 @@
 ---
-title: "Fixtures and options"
+title: "SimCord pytest fixtures and options"
 description: "Set up SimCord in pytest with the simcord_bot and simcord_env fixtures, or run it without pytest. Every option, per-test overrides, custom fixtures and sharded bots."
 ---
 

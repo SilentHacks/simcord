@@ -1,5 +1,5 @@
 ---
-title: "Messages, embeds and files"
+title: "Test discord.py prefix commands, messages and embeds"
 description: "Test discord.py prefix commands and messages with SimCord: send as a user, run converters and checks, handle attachments, embeds, replies, forwards and polls, and check Discord's message limits."
 ---
 

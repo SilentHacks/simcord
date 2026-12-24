@@ -1,12 +1,18 @@
 # SimCord
 
-> SimCord tests discord.py bots offline. It runs a real discord.py Client, Bot, AutoShardedClient or AutoShardedBot against an in-memory Discord. Tests need no token, network connection or test server.
+> SimCord is a testing framework for discord.py bots. It runs a real discord.py Client, Bot, AutoShardedClient or AutoShardedBot against a simulated Discord in memory. pytest tests act as Discord users (send messages, run slash commands, click buttons, submit modals) and check what the bot did. Tests need no token, network connection or test server.
+
+discord.py's own parsers, cache, command handling and views run unchanged. The simulated Discord enforces permissions, role hierarchy, intents, interaction rules and Discord's limits, and returns Discord's error codes (for example 50013 Missing Permissions, 40060 for an interaction answered twice, 50035 for invalid bodies). Anything it doesn't simulate raises `RouteNotImplemented` or `UnsupportedField` instead of a fake success. It needs Python 3.11 or later and discord.py 2.7.1 or a later 2.x release. MIT licensed; install with `pip install "simcord[pytest]"`.
 
 ## Start here
 
 - [Quickstart](https://simcord.readthedocs.io/en/latest/quickstart/): test a prefix command, a slash command and a button.
 - [How SimCord works](https://simcord.readthedocs.io/en/latest/concepts/): builders arrange the world, actors act as users, queries check the result.
+- [How to test a discord.py bot with pytest](https://simcord.readthedocs.io/en/latest/guides/testing-discord-py-bots/)
+- [Test a Discord bot without a token or test server](https://simcord.readthedocs.io/en/latest/guides/test-without-token/), including CI.
+- [Mocking discord.py vs simulating Discord](https://simcord.readthedocs.io/en/latest/guides/mocks-vs-simulation/): which bugs each kind of test catches.
 - [AI coding agents](https://simcord.readthedocs.io/en/latest/guides/ai-coding-agents/): instructions to give an agent, and a working loop.
+- [FAQ](https://simcord.readthedocs.io/en/latest/faq/): what SimCord is, how it compares with mocks and dpytest, common failures.
 - [API reference](https://simcord.readthedocs.io/en/latest/api/)
 - [Discord coverage](https://simcord.readthedocs.io/en/latest/parity-matrix/): what is simulated, the rules requests follow, and what isn't supported.
 

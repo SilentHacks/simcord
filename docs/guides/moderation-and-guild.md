@@ -1,5 +1,5 @@
 ---
-title: "Moderation and guild features"
+title: "Test discord.py moderation and guild features"
 description: "Test discord.py moderation and guild features with SimCord: bans, timeouts, audit logs, AutoMod, invites, webhooks, scheduled events, voice state, guild settings and guild outages."
 ---
 

@@ -1,6 +1,6 @@
 ---
 title: "Quickstart"
-description: "Get SimCord running in your discord.py project in five minutes: install, wire up the pytest fixture, and write your first passing bot test."
+description: "Write your first discord.py bot test with SimCord and pytest: a prefix command, a slash command and a button, then what a failing test shows you."
 ---
 
 # Quickstart
@@ -108,3 +108,4 @@ finding a problem.
   autocomplete and who can see a command.
 - [Buttons, selects and modals](guides/components.md).
 - [Premium features](guides/monetization.md): SKUs, entitlements and subscriptions.
+- [Preview](guides/preview.md): see the bot's messages in a browser and click through them.
