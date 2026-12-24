@@ -1,1 +1,0 @@
-AutoMod "send alert" actions now post a message in the alert channel, and `on_automod_action` reports `alert_system_message_id`, plus `message_id` when the message was not blocked. `execution.content` no longer ends in a stray newline. Creating a rule whose alert channel does not exist, or is a category or forum, now fails with `400` (`50035`).

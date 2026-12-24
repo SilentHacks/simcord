@@ -1,1 +1,0 @@
-`Client.create_guild()` and `Guild.delete()` now raise `RouteNotImplemented`: Discord no longer lets bots create or delete servers. Tests that used them to set up a server should call `env.create_guild()`.

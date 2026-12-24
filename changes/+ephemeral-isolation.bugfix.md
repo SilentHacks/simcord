@@ -1,1 +1,0 @@
-Ephemeral interaction responses stay private across every read and mutation path: replying to an ephemeral message fails with `400` by default (and omits `referenced_message` when `fail_if_not_exists=False`), bulk deletion skips ephemeral IDs without deleting them or broadcasting them in `MESSAGE_DELETE_BULK`, and ephemeral sends no longer overwrite `channel.last_message_id`.

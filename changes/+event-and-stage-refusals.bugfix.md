@@ -1,1 +1,0 @@
-A scheduled event can only go from scheduled to active or cancelled, and from active to completed; a finished event can no longer be edited (`180000`). Tests that ended an event in one step must start it first. Fetching a stage that is not live now fails with `10067` instead of `10003`.

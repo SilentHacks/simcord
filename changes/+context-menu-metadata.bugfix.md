@@ -1,1 +1,0 @@
-Replies to context menu commands now carry Discord's own fields: `message.interaction_metadata.target_user` for a user command and `target_message_id` for a message command. Tests that read the raw `target_id`, `target_type` or `target_channel_id` keys need these names instead.

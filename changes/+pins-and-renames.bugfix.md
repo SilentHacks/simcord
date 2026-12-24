@@ -1,1 +1,0 @@
-Pinning or unpinning a message now fires `on_message_edit`, marks the bot's cached message, and writes an audit entry. Renaming a channel no longer posts a message or fires `on_message`; only renaming a thread does, in that thread. Remove workarounds that skipped the extra message.

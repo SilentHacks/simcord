@@ -1,1 +1,0 @@
-Deleting a role now strips it from channel overwrites, emoji role lists, AutoMod `exempt_roles`, and command permissions; leaving a guild now removes all guild webhooks, invites, stage instances, voice states, guild commands, command permissions, and pending deadlines.

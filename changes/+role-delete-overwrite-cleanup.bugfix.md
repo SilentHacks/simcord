@@ -1,1 +1,0 @@
-Deleting a role now sends `GUILD_MEMBER_UPDATE` for every member who had it and `CHANNEL_UPDATE` for every channel that had overwrites for it, both before `GUILD_ROLE_DELETE`. Tests that count member or channel updates may see these extra events.
