@@ -218,9 +218,11 @@ async def test_test_created_and_follower_webhooks_have_no_application(env, chann
     assert fetched.user is not None and fetched.user.id == env.guild.owner.id
 
     await handle.send("built")
-    raw_message = await env.bot.http.get_message(channel.id, seen[0].id)
+    notice, built = seen
+    assert notice.type is discord.MessageType.channel_follow_add
+    raw_message = await env.bot.http.get_message(channel.id, built.id)
     assert "application_id" not in raw_message
-    assert seen[0].application_id is None and seen[0].webhook_id == handle.id
+    assert built.application_id is None and built.webhook_id == handle.id
 
 
 async def test_layout_media_attachment_resolves_and_reads(env, channel):
