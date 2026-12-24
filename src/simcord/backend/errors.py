@@ -129,6 +129,10 @@ def cannot_execute_on_channel_type() -> BackendError:
     return BackendError(400, 50024, "Cannot execute action on this channel type")
 
 
+def system_message() -> BackendError:
+    return BackendError(403, 50021, "Cannot execute action on a system message")
+
+
 def already_crossposted() -> BackendError:
     return BackendError(400, 40033, "This message has already been crossposted")
 

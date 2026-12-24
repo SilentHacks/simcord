@@ -22,7 +22,7 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | --- | --- | --- |
 | Login / READY / setup_hook | ✅ | Real discord.py login flow, application info |
 | Gateway intents | ✅ | Server-side gating, independent portal-authorized REST content projection, regular-reply exemptions, contextual interaction roots, member chunking, 4014 — see the [Intents guide](guides/intents.md) |
-| Messages (send/edit/delete/fetch/history) | ✅ | Content & embed limits enforced (`50035`); immutable edit flags are retained; `publish` (announcement crosspost) |
+| Messages (send/edit/delete/fetch/history) | ✅ | Content & embed limits enforced (`50035`); immutable edit flags are retained; `publish` (announcement crosspost) reaches every following channel |
 | Bulk delete (`purge` / `delete_messages`) | ✅ | 2–100 messages, single `MESSAGE_DELETE_BULK`, audit-logged |
 | Embeds, attachments, replies, mentions | ✅ | In-memory CDN; slash `ATTACHMENT` options accept `(filename, bytes)` uploads; `attachment.read()` works |
 | Message forwarding | ⚠️ | Native `actor.forward(message, channel)` and SDK `message.forward(channel)`; immutable rich snapshots, permissions, content-access projection and Preview. Already-forwarded sources fail explicitly rather than flattening unverified nested semantics. |
@@ -62,7 +62,7 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Guilds (edit/leave) | ✅ | `env.create_guild()` sets one up and sends `on_guild_join` when live; bots can no longer create or delete guilds on Discord, so those calls raise `RouteNotImplemented`; `Guild.edit`; `GUILD_UPDATE` audit; `Guild.leave` (cleans all guild resources and pending deadlines), `Client.fetch_guilds`, `ClientUser.edit` (bot username); `Guild.vanity_invite` (settable via `guild.set_vanity_url`). Gateway backfill treats guilds as small and does not include active stage instances. |
 | Bot restart / persistent views | ✅ | Fresh gateway backfill dispatches `on_guild_available` before `on_ready`, with startup chunking when requested by discord.py. Persistent views reattach; entitlement schedules and subscription state survive without automatic event replay. |
 | Guild availability and outages | ⚠️ | Docs-based startup stubs, outage/recovery events and shard routing. Event withholding and user-action rejection are simulator policies. Actual REST responses during outages are unmodeled; requests raise `UnavailableGuildRequest` by default. Tests can inject faults or opt into normal routing with `allow_requests=True`. See [guild outages](guides/moderation-and-guild.md#guild-outages). |
-| Channels (create/edit/delete, overwrites) | ✅ | Runtime create + list; text, voice, stage, category & forum kinds; reorder/move (`Channel.move`); category delete detaches children (`CHANNEL_UPDATE`); channel delete cleans threads, webhooks, invites, stages, scheduled events, voice, guild settings, AutoMod and command permissions; announcement `TextChannel.follow` |
+| Channels (create/edit/delete, overwrites) | ✅ | Runtime create + list; text, voice, stage, category & forum kinds; reorder/move (`Channel.move`); category delete detaches children (`CHANNEL_UPDATE`); channel delete cleans threads, webhooks, invites, stages, scheduled events, voice, guild settings, AutoMod and command permissions; announcement `TextChannel.follow`, whose follower gets what is published |
 | Webhooks | ✅ | Create, execute (with per-message `username` override), fetch/edit/delete (by id or token), guild listing; removed when parent channel or guild is deleted |
 | Fault injection / HTTP request log | ✅ | `env.inject_error`, optionally scoped to a guild; discord.py's REST and webhook server-error retries use virtual time; `env.http_requests` records every attempt, including faulted and unknown-route requests. |
 | Audit logs | ✅ | One entry, with its changes and reason, for every audited action the bot takes over the API; `guild.audit_logs()`, filtering, `on_audit_log_entry_create`. Builders and simulated members' actions write none. SimCord policy where Discord documents nothing: the entry's event follows the change's own events, a request that changes nothing writes no entry, and an entry for a request made with a webhook token has no user. Not simulated: Discord merges some repeated actions, such as moves and bulk deletes, into one entry; SimCord writes one each time. AutoMod's own actions (143–145) write no entry. discord.py 2.7.1 does not know actions 16 and 33 (channel and role positions), so `entry.target` fails for those. |
@@ -153,7 +153,14 @@ channel (`30003`), 250 roles (`30005`, counting `@everyone` by policy), 15 webho
 thread members (`30033`), 100 unfinished scheduled events (`30038`), 20 forum tags (`30048`) and 1000
 overwrites per channel (`30060`). A 51st channel in a category fails with `50035`, for want of a
 documented code. Builders and simulated members are not held to these. How many guild emojis,
-stickers or pinned posts fit is not checked, because Discord documents a code but no number. An alert action whose channel is missing, a category
+stickers or pinned posts fit is not checked, because Discord documents a code but no number.
+Following an announcement channel installs a channel follower webhook, named after the followed server
+and without a token, and posts the type 12 notice. Publishing a message posts a copy in each following
+channel, pointing at the original. By policy only text and announcement channels can follow (`50024`),
+the copies ping nobody and come after the original's `MESSAGE_UPDATE`, and publishing a system message
+fails with `403` / `50021`. The webhook outlives the channel it follows. Later edits and deletions of the
+original are not repeated in the copies, and publishing a poll to followers raises `UnsupportedField`.
+An alert action whose channel is missing, a category
 or a forum is refused with `400` / `50035`; Discord documents only that the channel must exist.
 
 <!-- inputs:begin (generated — do not edit by hand) -->

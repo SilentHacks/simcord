@@ -18,7 +18,7 @@ from .._helpers import (
 from .._inputs import array_of, snowflake
 from .._limits import require_room
 from .._paging import moment, page
-from ..router import RequestContext, route
+from ..router import RequestContext, UnsupportedField, route
 
 _BULK_DELETE_AGE = timedelta(days=14)
 
@@ -166,6 +166,13 @@ def crosspost_message(ctx: RequestContext) -> Any:
     if message.author_id != backend.bot_user.id:
         ctx.require_channel_permissions(channel_id, "manage_messages")
     ctx.fields()
+    if message.poll is not None and backend.channel_followers(channel_id):
+        raise UnsupportedField(
+            ctx.method,
+            ctx.path,
+            ["poll"],
+            note="Discord does not document what a following channel gets when a poll is published.",
+        )
     return message_response(ctx, backend.crosspost_message(channel_id, message.id))
 
 

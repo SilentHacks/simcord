@@ -48,6 +48,8 @@ def assert_no_dangling_ids(backend: Backend) -> None:
       ``GuildEmoji.user_id``, ``Sticker.user_id``, ``AutoModRule.creator_id``,
       ``Webhook.creator_id``, ``Invite.inviter_id``): users persist in ``backend.users``
       even after leaving a guild.
+    - ``Webhook.source_channel_id``: a channel follower outlives the channel it follows;
+      its payload then leaves the source out, as Discord documents.
     - Historical ``Message`` metadata (``author_id``, ``webhook_id``, mentions,
       ``reference``/``reply_author_id``/``snapshots``/``system_metadata``, reaction/poll
       voter user IDs, sticker snapshots): messages preserve historical links.
@@ -232,7 +234,9 @@ def assert_no_dangling_ids(backend: Backend) -> None:
             errors.append(f"webhooks[{wid}].guild_id {wh.guild_id} missing")
         if wh.application_id not in (None, backend.application_id):
             errors.append(f"webhooks[{wid}].application_id {wh.application_id} foreign")
-        if backend.webhook_tokens.get(wh.token) != wid:
+        if (wh.source_channel_id is None) != (wh.token is not None):
+            errors.append(f"webhooks[{wid}] has a token only if it is not a channel follower")
+        if wh.token is not None and backend.webhook_tokens.get(wh.token) != wid:
             errors.append(f"webhooks[{wid}] missing from webhook_tokens")
     for token, wid in backend.webhook_tokens.items():
         if wid not in backend.webhooks:
@@ -1059,6 +1063,7 @@ REVIEWED_ID_FIELDS = {
     "Webhook.channel_id",
     "Webhook.creator_id",
     "Webhook.guild_id",
+    "Webhook.source_channel_id",
     "Webhook.webhook_user_id",
 }
 REVIEWED_STORES = {

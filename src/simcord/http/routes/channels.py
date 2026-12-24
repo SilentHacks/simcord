@@ -901,20 +901,22 @@ def joined_archived_private_threads(ctx: RequestContext) -> Any:
 
 @route("POST", "/channels/{channel_id}/followers")
 def follow_channel(ctx: RequestContext) -> Any:
-    # TextChannel.follow(): a news channel is followed into a destination, where
-    # Discord creates a forwarding webhook. discord.py already guards that the
-    # source is a news channel client-side; we mirror the server check, then mint
-    # the destination webhook (manage_webhooks is required there).
     backend = ctx.backend
     source = ctx.require_channel_permissions(ctx.int_arg("channel_id"))
     if source.type != ChannelType.NEWS:
         raise errors.cannot_execute_on_channel_type()
     body = ctx.fields({"webhook_channel_id": snowflake}, required=("webhook_channel_id",))
     destination = ctx.require_channel_permissions(body["webhook_channel_id"], "manage_webhooks")
+    _require_follower_channel(destination)
     _require_webhook_room(ctx, destination)
-    webhook = backend.create_webhook(destination.id, source.name or "Webhook", backend.bot_user.id)
+    webhook = backend.follow_channel(source.id, destination.id, backend.bot_user.id)
     _audit_webhook(ctx, webhook, after=backend.audit_fields(webhook))
     return {"channel_id": str(source.id), "webhook_id": str(webhook.id)}
+
+
+def _require_follower_channel(channel: Channel) -> None:
+    if channel.type not in (ChannelType.TEXT, ChannelType.NEWS):
+        raise errors.cannot_execute_on_channel_type()
 
 
 def _audit_webhook(
@@ -1025,6 +1027,8 @@ def edit_webhook(ctx: RequestContext) -> Any:
         destination = ctx.require_channel_permissions(changes["channel_id"], "manage_webhooks")
         if destination.guild_id != webhook.guild_id:
             raise errors.missing_access()
+        if webhook.source_channel_id is not None:
+            _require_follower_channel(destination)
         if destination.id != webhook.channel_id:
             _require_webhook_room(ctx, destination, new=False)
     return serializers.webhook_payload(backend, _edit_webhook(ctx, webhook, changes))

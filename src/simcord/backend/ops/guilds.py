@@ -130,10 +130,9 @@ class GuildMixin(BackendBase):
         for stage_channel_id, instance in list(self.stage_instances.items()):
             if instance.guild_id == guild_id or stage_channel_id in dropped_channels:
                 del self.stage_instances[stage_channel_id]
-        for webhook_id, webhook in list(self.webhooks.items()):
+        for webhook in list(self.webhooks.values()):
             if webhook.guild_id == guild_id or webhook.channel_id in dropped_channels:
-                del self.webhooks[webhook_id]
-                self.webhook_tokens.pop(webhook.token, None)
+                backend._drop_webhook(webhook)
         for code, invite in list(self.invites.items()):
             if invite.guild_id == guild_id or invite.channel_id in dropped_channels:
                 backend._drop_invite(code, emit=False)

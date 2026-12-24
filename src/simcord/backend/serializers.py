@@ -591,7 +591,7 @@ def webhook_payload(
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "id": str(webhook.id),
-        "type": 1,
+        "type": 1 if webhook.source_channel_id is None else 2,
         "channel_id": str(webhook.channel_id),
         "guild_id": str(webhook.guild_id) if webhook.guild_id else None,
         "name": webhook.name,
@@ -600,8 +600,14 @@ def webhook_payload(
     }
     if include_user:
         payload["user"] = user_payload(backend.users[webhook.creator_id])
-    if include_token:
+    if include_token and webhook.token is not None:
         payload["token"] = webhook.token
+    source = backend.channels.get(webhook.source_channel_id or 0)
+    guild = backend.guilds.get(source.guild_id or 0) if source is not None else None
+    # Discord leaves both out once the webhook's creator can no longer reach the followed server.
+    if source is not None and guild is not None:
+        payload["source_guild"] = {"id": str(guild.id), "name": guild.name, "icon": None}
+        payload["source_channel"] = {"id": str(source.id), "name": source.name}
     return payload
 
 

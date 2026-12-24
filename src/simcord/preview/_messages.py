@@ -210,6 +210,8 @@ def _system_projection(
         system_text = f"changed this channel's name: {system_text}."
     elif message_kind == MessageType.THREAD_CREATED:
         system_text = f"started a thread: {system_text}."
+    elif message_kind == MessageType.CHANNEL_FOLLOW_ADD and message.reference is not None:
+        system_text = f"has added {system_text} to this channel."
     system: dict[str, Any] = {
         "kind": type_info["name"],
         "icon": icon,
@@ -281,7 +283,13 @@ def _system_projection(
 def _reply_projection(preview: Preview, page: _Page, message: Message) -> dict[str, Any] | None:
     env = preview.env
     reference = message.reference
-    if reference and reference.get("type", 0) != 1:
+    # A published copy and a follow notice point at another channel without replying to it.
+    if (
+        reference
+        and reference.get("type", 0) != 1
+        and message.type != MessageType.CHANNEL_FOLLOW_ADD
+        and not message.flags & env.backend.IS_CROSSPOST_FLAG
+    ):
         try:
             reference_message_id = reference.get("message_id")
             if reference_message_id is None:

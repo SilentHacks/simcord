@@ -23,6 +23,7 @@ from ...enums import ChannelType, MessageType
 from .. import errors, permissions, serializers
 from ..automod_regex import compile_pattern
 from ..models import (
+    HAS_THREAD_FLAG,
     AllowedMentions,
     AutoModRule,
     Channel,
@@ -31,6 +32,7 @@ from ..models import (
     MessageSticker,
     Poll,
     SystemMessageMetadata,
+    Webhook,
 )
 from .base import BackendBase
 
@@ -696,16 +698,63 @@ class MessageMixin(BackendBase):
 
     #: discord.MessageFlags.crossposted — set when an announcement is published.
     CROSSPOSTED_FLAG = 1 << 0
+    #: discord.MessageFlags.is_crossposted — set on the copies its followers get.
+    IS_CROSSPOST_FLAG = 1 << 1
 
     def crosspost_message(self, channel_id: int, message_id: int) -> Message:
-        """Publish an announcement message: set the crossposted flag, announce it."""
+        """Publish an announcement message: flag it, and post a copy in every following channel."""
         message = self.get_message(channel_id, message_id)
+        if message.type not in _WRITTEN_TYPES:
+            raise errors.system_message()
         if message.flags & self.CROSSPOSTED_FLAG:
             # Real Discord rejects re-publishing an already-crossposted message.
             raise errors.already_crossposted()
         message.flags |= self.CROSSPOSTED_FLAG
         self.emit("MESSAGE_UPDATE", dict(serializers.message_payload(self, message)))
+        for webhook in cast("Backend", self).channel_followers(channel_id):
+            self._deliver_crosspost(message, webhook)
         return message
+
+    def _deliver_crosspost(self, source: Message, webhook: Webhook) -> None:
+        """Post a published message in a following channel, as that channel's webhook."""
+        nobody = AllowedMentions(everyone=False, users=frozenset(), roles=frozenset())
+        mention_users, mention_roles, ping_users, ping_roles, mention_everyone = self._mention_state(
+            self.get_channel(webhook.channel_id),
+            webhook.webhook_user_id,
+            f"{source.content}\n{component_mentions(source.components)}",
+            nobody,
+            None,
+        )
+        self.commit_message(
+            Message(
+                id=self.snowflake(),
+                channel_id=webhook.channel_id,
+                author_id=webhook.webhook_user_id,
+                content=source.content,
+                timestamp=self.now_iso(),
+                flags=source.flags & ~(self.CROSSPOSTED_FLAG | HAS_THREAD_FLAG) | self.IS_CROSSPOST_FLAG,
+                tts=source.tts,
+                embeds=deepcopy(source.embeds),
+                components=deepcopy(source.components),
+                attachments=deepcopy(source.attachments),
+                stickers=list(source.stickers),
+                snapshots=deepcopy(source.snapshots),
+                allowed_mentions=nobody,
+                ping_user_ids=ping_users,
+                ping_role_ids=ping_roles,
+                mention_user_ids=mention_users,
+                mention_role_ids=mention_roles,
+                mention_everyone=mention_everyone,
+                reference={
+                    "type": 0,
+                    "channel_id": str(source.channel_id),
+                    "guild_id": str(self.get_channel(source.channel_id).guild_id),
+                    "message_id": str(source.id),
+                },
+                webhook_id=webhook.id,
+                author_name=webhook.name,
+            )
+        )
 
     def delete_message(self, channel_id: int, message_id: int) -> None:
         message = self.get_message(channel_id, message_id)

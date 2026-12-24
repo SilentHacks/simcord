@@ -213,6 +213,12 @@ EXTRA_SPECS: tuple[RoutePermissionSpec, ...] = (
     ),
     route_spec("delete_own_message", "DELETE", "/channels/{channel_id}/messages/{message_id}"),
     route_spec("crosspost", "POST", "/channels/{channel_id}/messages/{message_id}/crosspost"),
+    route_spec(
+        "crosspost_followed",
+        "POST",
+        "/channels/{channel_id}/messages/{message_id}/crosspost",
+        setup=lambda w: w.backend.follow_channel(w.news, w.text, w.member_uid) and None,
+    ),
     route_spec("expire_poll", "POST", "/channels/{channel_id}/polls/{message_id}/expire", setup=_seed_poll),
     route_spec("add_reaction", "PUT", "/channels/{channel_id}/messages/{message_id}/reactions/{emoji}/@me"),
     route_spec(
@@ -821,6 +827,7 @@ ROWS: tuple[Row, ...] = (
     Row("edit_message", "MESSAGE_UPDATE", "raw_message_edit message_edit"),
     Row("delete_own_message", "MESSAGE_DELETE", "raw_message_delete message_delete"),
     Row("crosspost", "MESSAGE_UPDATE", "raw_message_edit message_edit"),
+    Row("crosspost_followed", "MESSAGE_UPDATE MESSAGE_CREATE", "raw_message_edit message_edit message"),
     Row("expire_poll", "MESSAGE_UPDATE", "raw_message_edit message_edit"),
     Row("add_reaction", "MESSAGE_REACTION_ADD", "raw_reaction_add reaction_add"),
     Row("remove_own_reaction", "MESSAGE_REACTION_REMOVE", "raw_reaction_remove reaction_remove"),
@@ -856,7 +863,12 @@ ROWS: tuple[Row, ...] = (
         "THREAD_MEMBERS_UPDATE MESSAGE_CREATE",
         "raw_thread_member_remove thread_member_remove message",
     ),
-    Row("follow_channel", "WEBHOOKS_UPDATE", "webhooks_update", Audit(50, "new", "channel_id name type")),
+    Row(
+        "follow_channel",
+        "WEBHOOKS_UPDATE MESSAGE_CREATE",
+        "webhooks_update message",
+        Audit(50, "new", "channel_id name type"),
+    ),
     Row(
         "edit_webhook_with_token",
         "WEBHOOKS_UPDATE",

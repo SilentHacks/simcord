@@ -125,10 +125,9 @@ class ChannelMixin(BackendBase):
         self._drop_channel_messages(channel_id)
         # Drop webhooks and invites bound to the deleted channel (or its threads).
         # Keep webhook synthetic users in self.users so historical messages still serialize.
-        for webhook_id, webhook in list(self.webhooks.items()):
+        for webhook in list(self.webhooks.values()):
             if webhook.channel_id in removed_ids:
-                del self.webhooks[webhook_id]
-                self.webhook_tokens.pop(webhook.token, None)
+                backend._drop_webhook(webhook)
         for code, invite in list(self.invites.items()):
             if invite.channel_id in removed_ids:
                 backend._drop_invite(code, emit=False)
