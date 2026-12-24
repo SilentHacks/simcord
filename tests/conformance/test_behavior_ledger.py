@@ -16,7 +16,7 @@ async def test_live_behavior_ledger_has_no_new_mismatch_or_stale_gap(monkeypatch
     monkeypatch.syspath_prepend(str(ROOT))
     module = importlib.import_module("scripts.behavior_reference.ledger")
     await module.replay(ledger, gaps)
-    document = await asyncio.to_thread((ROOT / "docs" / "parity-matrix.md").read_text)
+    document = await asyncio.to_thread((ROOT / "maintainers" / "behavior-evidence.md").read_text)
     generated = document.split("<!-- behavior:begin (generated — do not edit by hand) -->", 1)[1]
     generated = generated.split("<!-- behavior:end -->", 1)[0].strip()
     assert generated == module.evidence_table(module.load_ledger(ledger))

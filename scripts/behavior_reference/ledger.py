@@ -305,7 +305,7 @@ def evidence_table(ledger):
     for row in ledger["rows"]:
         outcome = row["observation"]
         rows.append(
-            f"| `{row['id']}` | Live ({ledger['capture_date'][:10]}); [docs]({row['source']['docs']}) | {outcome['status']}/{outcome['code']} | `{row['control'] or '—'}` |"
+            f"| `{row['id']}` | Live; [docs]({row['source']['docs']}) | {outcome['status']}/{outcome['code']} | `{row['control'] or '—'}` |"
         )
     return "\n".join(rows)
 
