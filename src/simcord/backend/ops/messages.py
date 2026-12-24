@@ -666,14 +666,15 @@ class MessageMixin(BackendBase):
     def commit_message_edit(self, prepared: _PreparedMessageEdit) -> Message:
         """Apply auto-mod, then a prepared edit to the existing message, and publish it.
 
-        SimCord policy: an edit auto-mod blocks leaves the message as it was and
-        publishes nothing, like a blocked send.
+        Auto-mod only looks when the text changed, so a moderator hiding a member's
+        embeds does not trip it. SimCord policy: an edit auto-mod blocks leaves the
+        message as it was and publishes nothing, like a blocked send.
         """
         message = prepared.target
-        edited = replace(
-            message, content=prepared.fields["content"], components=prepared.fields["components"]
-        )
-        if self._auto_mod_blocks(self.get_channel(message.channel_id), edited):
+        text = {name: prepared.fields[name] for name in ("content", "components")}
+        if text != {"content": message.content, "components": message.components} and self._auto_mod_blocks(
+            self.get_channel(message.channel_id), replace(message, **text)
+        ):
             return message
         old_id = message.id
         old_keys = self._message_index_keys(message)

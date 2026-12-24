@@ -473,6 +473,16 @@ async def test_edits_are_checked_like_sends(env, channel, alice):
     assert channel.last_message.content == "spam"
 
 
+async def test_hiding_embeds_on_a_flagged_message_does_not_check_it_again(env, channel, alice):
+    message = await alice.send(channel, "spam")
+    await _rule(env, keyword_filter=["spam"])
+    env.backend.transcript.clear()
+    await (await env.bot.get_channel(channel.id).fetch_message(message.id)).edit(suppress=True)
+    await env.settle()
+    assert _executions(env) == []
+    assert channel.last_message.flags.suppress_embeds
+
+
 @pytest.mark.parametrize(
     ("changes", "field"),
     [

@@ -159,7 +159,8 @@ and without a token, and posts the type 12 notice. Publishing a message posts a 
 channel, pointing at the original. By policy only text and announcement channels can follow (`50024`),
 the copies ping nobody and come after the original's `MESSAGE_UPDATE`, and publishing a system message
 fails with `403` / `50021`. The webhook outlives the channel it follows. Later edits and deletions of the
-original are not repeated in the copies, and publishing a poll to followers raises `UnsupportedField`.
+original are not repeated in the copies. Publishing a poll to followers raises `UnsupportedField`, and
+using a button or menu on a copy raises `NotImplementedError`.
 An alert action whose channel is missing, a category
 or a forum is refused with `400` / `50035`; Discord documents only that the channel must exist.
 

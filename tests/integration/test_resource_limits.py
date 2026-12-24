@@ -259,6 +259,13 @@ async def test_finished_events_make_room(w):
     dispatch(w.b, method, path, **request)
 
 
+async def test_expired_invites_make_room(w):
+    CASES["invites"][0](w, LIMITS["invites"][0] - 1)
+    w.b.create_invite(w.text, w.user, max_age=60)
+    w.b.clock.advance(61)
+    dispatch(w.b, "POST", f"/channels/{w.text}/invites", json={})
+
+
 async def test_builders_may_exceed_the_limits(env, channel, alice):
     for n in range(16):
         env.guild.create_webhook(channel, f"Discord {n}")

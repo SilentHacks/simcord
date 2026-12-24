@@ -238,6 +238,10 @@ async def test_a_command_holds_at_most_8000_characters(env):
     command["description"] += "d" * padding
     command["description_localizations"] = {"fr": "d" * 10}
     dispatch(env.backend, "PUT", scope, json=[command])
+    longer = command | {"description_localizations": {"fr": command["description"] + "d"}}
+    with pytest.raises(BackendError) as caught:
+        dispatch(env.backend, "PUT", scope, json=[longer])
+    assert caught.value.code == 50035
     command["options"][0]["choices"][-1] = {"name": "n" * 100, "value": "v" * 91}
     with pytest.raises(BackendError) as caught:
         dispatch(env.backend, "PUT", scope, json=[command])

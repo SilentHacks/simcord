@@ -180,6 +180,15 @@ async def test_publishing_a_poll_to_followers_is_a_loud_gap(env, channel, follow
     assert len(channel.history()) == 1
 
 
+async def test_using_a_button_on_a_copy_is_a_loud_gap(env, channel, followed, alice):
+    view = discord.ui.View()
+    view.add_item(discord.ui.Button(label="Join", custom_id="join"))
+    await (await followed.send("update", view=view)).publish()
+    await env.settle()
+    with pytest.raises(NotImplementedError, match="published copy"):
+        await alice.click(channel.last_message, custom_id="join")
+
+
 async def test_following_needs_manage_webhooks_in_the_following_channel(env, followed):
     bot = env.bot.get_guild(env.guild.id).me
     private = env.guild.create_text_channel(

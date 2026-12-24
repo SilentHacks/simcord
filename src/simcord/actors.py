@@ -822,6 +822,11 @@ async def _component_select(
 
 async def _component_interaction(actor: Any, stored: Any, data: dict[str, Any]) -> InteractionResult:
     backend = actor._env.backend
+    if stored.flags & backend.IS_CROSSPOST_FLAG:
+        raise NotImplementedError(
+            "SimCord does not model using a component on a published copy: "
+            "Discord does not document what the bot receives."
+        )
     channel = ChannelHandle(actor._env, getattr(actor, "guild", None), backend.get_channel(stored.channel_id))
     return await _dispatch_actor_interaction(
         actor,
