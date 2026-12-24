@@ -1,124 +1,105 @@
 ---
-title: "Threads, reactions & DMs"
-description: "Test discord.py threads, reactions and direct messages with SimCord — create threads, message inside them, react and unreact, and exercise DM flows with real error codes."
+title: "Threads, reactions and DMs"
+description: "Test discord.py threads, forum posts, reactions and direct messages with SimCord: auto-archiving on the virtual clock, thread permissions and real error codes."
 ---
 
-# Threads, reactions & DMs
+# Threads, reactions and DMs
 
-Beyond channel messages and interactions, bots lean on threads, reactions and DMs. SimCord
-supports all three with the same real-machinery, permission-checked model.
+This guide covers threads (including auto-archiving), reactions and direct messages. The
+examples use this bot:
 
-## Reactions
+??? example "The bot"
 
-A user can add and remove reactions, and the bot sees them through `on_reaction_add` /
-`on_raw_reaction_add` and their removal counterparts:
-
-```python
-message = await alice.send(channel, "vote!")
-
-await alice.react(message, "👍")     # checks add_reactions; emits the gateway event
-await bob.react(message, "👍")
-await alice.unreact(message, "👍")
-
-fetched = channel.last_message
-counts = {str(r.emoji): r.count for r in fetched.reactions}
-assert counts["👍"] == 1
-```
-
-`await alice.set_reaction(message, "👍", reacted=True)` sets desired membership idempotently;
-use `react`/`unreact` when the test should explicitly add or remove a reaction event.
-
-Reaction-driven flows — role menus, confirmations, reaction-paginated help — are testable
-end to end: react as the user, then assert on what the bot did in response.
-
-```python
-async def test_reaction_role(simcord_env):
-    ...
-    panel = channel.last_message          # bot posted a "react 🎮 for the Gamer role"
-    await alice.react(panel, "🎮")
-    assert any(r.name == "Gamer" for r in alice.member.roles)
-```
+    ```python
+    --8<-- "examples/docs/test_threads.py:bot"
+    ```
 
 ## Threads
 
-Threads are created with builders and behave like channels for messaging. The
-[parity matrix](../parity-matrix.md) covers standalone threads and threads created from a
-message.
+Threads are made the way Discord makes them: by the bot, or by a test calling discord.py
+directly. There is no thread builder. A thread is a `ChannelHandle`, listed under its
+parent in `channel.threads`:
 
 ```python
-# Thread handles surface under the parent channel:
-for thread in channel.threads:
-    ...
-
-# Sending inside a thread checks send_messages_in_threads (not send_messages):
-await alice.send(thread, "inside the thread")
-assert thread.last_message.content == "inside the thread"
+--8<-- "examples/docs/test_threads.py:thread"
 ```
 
-`channel.threads` lists the threads under a parent, and `thread.is_thread` is `True`. The
-permission check automatically switches to `send_messages_in_threads` when you `send` into a
-thread, matching Discord.
+Starting a thread from a message also does what Discord does. It fires `on_message_edit`
+for that message, sets `message.thread`, and puts a starter message in the thread. Adding or
+removing a member posts a notice in the thread. Count messages with that in mind.
+
+`create_thread()` with no type makes a private thread, as discord.py and Discord do. Ask
+for `type=discord.ChannelType.public_thread` if the test needs a public one.
+
+### Auto-archiving
+
+A thread archives itself when its `auto_archive_duration` has passed since its last
+activity: one day by default, three days for forum posts. This runs on SimCord's clock, so
+it happens only when the test advances time:
+
+```python
+--8<-- "examples/docs/test_threads.py:archive"
+```
+
+In an archived thread, members can't edit, react, pin, vote or run commands, and those
+calls fail with 50083. Sending a message reopens an unlocked thread. Clicking a component
+in an archived thread raises `NotImplementedError`, because Discord doesn't document what
+happens.
+
+### Thread permissions
+
+| Action | Who may do it |
+| --- | --- |
+| Send in a thread | Members with Send Messages in Threads |
+| Rename, archive or lock | The thread's creator, or anyone with Manage Threads. Unarchiving or editing also needs Send Messages in Threads. |
+| Delete | Only members with Manage Threads, including the creator |
+| Pin or unpin a forum post | Manage Threads, including for the creator |
+| Send in a locked thread, or unarchive one | Manage Threads, or it fails with 160005 |
+| Change an archived thread | Only when the same edit unarchives it, otherwise 50083 |
+| Leave | Anyone, even without View Channel |
+
+Also refused, as on Discord: a second thread from the same message, a thread inside a
+thread or a voice channel, unknown forum tags, and archive durations Discord doesn't offer.
+
+A forum post and its first message share an ID. If creating a post fails, nothing is left
+behind: no thread, no starter message, no events.
+
+## Reactions
+
+`react` and `unreact` add and remove one user's reaction. The bot gets the usual
+`on_reaction_add`, `on_raw_reaction_add` and removal events:
+
+```python
+--8<-- "examples/docs/test_threads.py:counts"
+```
+
+`set_reaction(message, emoji, reacted=True)` makes sure the reaction is there (or gone,
+with `reacted=False`), without failing if it already is.
+
+A reaction-role flow, tested end to end:
+
+```python
+--8<-- "examples/docs/test_threads.py:reactions"
+```
+
+`alice.member` reads Alice from the bot's cache, so the bot needs the `members` intent for
+it to be filled in. See [Gateway events and intents](intents.md#member-lists).
 
 ## Direct messages
 
-A user can DM the bot, and the bot can DM back. A user→bot DM fires `on_message` with
-`message.guild is None`:
+A user's DM with the bot belongs to the `UserHandle`. For a guild member, that's
+`member.user`:
 
 ```python
-await alice.send_dm("hello bot")             # on_message, message.guild is None
-reply = alice.user.dm_channel.history()      # what the bot DM'd back
-assert reply[-1].content.startswith("Hi")
+--8<-- "examples/docs/test_threads.py:dm"
 ```
 
-`alice` above is a `MemberActor`; `alice.send_dm(...)` remains a supported convenience
-that delegates to `alice.user.send_dm(...)`. Other guild-scoped actor methods do not
-target DMs. Use the `UserHandle` (`alice.user`) for DM messages, commands, components,
-and modals; keep `alice` for operations in its guild.
+In its DM, a `UserHandle` can `send_dm`, `edit`, `delete`, `set_reaction`,
+`set_poll_votes`, run [DM commands](testing-slash-commands.md#commands-in-dms), and use
+[components](components.md#components-in-dms). `member.send_dm(...)` also works and does
+the same as `member.user.send_dm(...)`.
 
-Since 3.2.1, migrate calls that passed a DM channel to a guild actor:
-
-```python
-# Before 3.2.1: a guild actor was used to target a DM.
-await alice.send(alice.user.dm_channel, "hello bot")
-
-# Now: send through the user's DM-scoped handle.
-await alice.user.send_dm("hello bot")
-# This existing convenience also remains supported:
-await alice.send_dm("hello bot")
-
-# Guild operations still use the guild member.
-await alice.send(channel, "hello guild")
-```
-
-`alice.user.dm_channel` is the user's DM channel with the bot; `.history()` returns the
-conversation as real `discord.Message` objects. A `UserHandle` can also invoke global slash
-commands and autocomplete in that DM when their command contexts allow `BOT_DM`; these
-interactions carry `context == 1` and the SDK callback receives `interaction.guild is None`.
-Use `user.available_commands()` to list the slash invocations visible there. See
-[slash command visibility and DM commands](testing-slash-commands.md#bot-dm-slash-commands-and-visible-command-lists).
-
-Guild actors can edit/delete their messages and pin with `set_pinned`. In the user's bot DM,
-`UserHandle` supports their own message edits/deletes, desired reactions, and poll votes:
-
-```python
-dm_message = await alice.send_dm("hello bot")
-await alice.user.edit(dm_message, "edited in the DM")
-await alice.user.set_reaction(dm_message, "👍", reacted=True)
-```
-
-For a poll message in that same DM, call
-`await alice.user.set_poll_votes(poll_message, answers=[1])`. `UserHandle` message actions are
-restricted to that user's DM channel.
-
-!!! info "DM failures are realistic"
-    Opening a DM channel always succeeds, but a bot **sending** a DM to a user it can't
-    message fails on send with `403 50007` — catchable with `except discord.Forbidden` —
-    exactly like Discord. So "the bot assumed the DM went through" bugs are testable. (DM
-    messages also never leak into guild channel history or pins.)
-
-## Next
-
-- [Messages & prefix commands](messages.md) — the core text verbs.
-- [Permissions](permissions.md) — thread and channel permission rules.
-- [Parity matrix](../parity-matrix.md) — exactly which thread and reaction routes are
-  implemented today.
+- DMs never appear in a guild channel's history or pins.
+- The bot sending a DM to another bot fails with 403, code 50007.
+- Closing a DM doesn't delete it. The next DM to that user uses the same channel and
+  history.

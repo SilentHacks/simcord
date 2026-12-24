@@ -10,6 +10,9 @@ exclude_docs: |
   /plans/
   /reviews/
 
+validation:
+  anchors: warn
+
 theme:
   name: material
   custom_dir: overrides

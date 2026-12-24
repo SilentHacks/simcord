@@ -1,185 +1,125 @@
 ---
-title: "Permissions"
-description: "SimCord enforces Discord's real permission algorithm server-side for both your bot and simulated users — role unions, channel overwrites, hierarchy and timeouts, with authentic error codes like 50013."
+title: "Permissions and roles"
+description: "Test discord.py permission checks with SimCord: roles, channel overwrites, role hierarchy and timeouts are enforced for both your bot and simulated users, with Discord's real error codes such as 50013."
 ---
 
-# Permissions
+# Permissions and roles
 
-Permission bugs are the bugs SimCord exists to catch. The backend implements Discord's
-documented permission algorithm and applies it **server-side** to both the **bot** and the
-**simulated users** — with authentic error codes — so a missing overwrite or a hierarchy
-mistake fails your test instead of shipping.
+SimCord works out permissions the way Discord does and applies them to the bot's requests
+and to every user in the test. A missing overwrite or a role-order mistake makes the test
+fail, as it would fail in a real server. The examples use this bot:
 
-## The algorithm
+??? example "The bot"
 
-SimCord computes effective permissions exactly as Discord documents:
+    ```python
+    --8<-- "examples/docs/test_permissions.py:bot"
+    ```
 
-1. **Base permissions** from the union of the member's roles, with two short-circuits:
-   the guild **owner** and any role with **`administrator`** get everything.
-2. **Channel overwrites**, applied in order: `@everyone` overwrite → the aggregated role
-   overwrites → the member-specific overwrite.
-3. **Timeout masking** — a timed-out member is stripped of everything except viewing
-   channels and reading history.
+## Give users permissions
 
-## Setting up permissions
-
-Grant permissions through roles, and lock down channels with overwrites — the same
-`discord.Permissions` and `discord.PermissionOverwrite` objects you use in production:
+Use the same `discord.Permissions` and `discord.PermissionOverwrite` objects as in
+production. Roles grant permissions, and channel overwrites change them per channel:
 
 ```python
-import discord
-
-mods = guild.create_role("Mods", permissions=discord.Permissions(ban_members=True))
-mod = guild.add_member(simcord_env.create_user("mod"), roles=[mods])
-
-locked = guild.create_text_channel(
-    "locked",
-    overwrites={guild.default_role: discord.PermissionOverwrite(send_messages=False)},
-)
+--8<-- "examples/docs/test_permissions.py:roles"
 ```
 
-Overwrite targets can be `RoleHandle`, `MemberActor` or `UserHandle` objects, or native
-`discord.Role`, `discord.Member`, `discord.User` and `discord.ClientUser` objects from the
-same Env's SDK state. Roles and members must belong to the target guild. Foreign SDK
-state and cross-guild role/member targets are rejected before channel creation.
+Here the denied call fails discord.py's own `has_permissions` check, which reads the
+permissions Discord sent with the interaction. The bot's error handler answers, and the
+test confirms the error with `assert_error`. Without that, the test would fail at
+teardown, because SimCord counts every error that reaches discord.py's error handling.
 
-!!! info "The bot's default permissions"
-    By default the bot gets a managed integration role with broad permissions but **not**
-    `administrator` — like a typical bot invite — so channel overwrites apply to it, just
-    as in a real server. Each guild also gets a synthetic **owner** (never the bot), since
-    owners bypass every check and you rarely want the bot to.
+Overwrite keys can be role, member or user handles, or discord.py `Role`, `Member` and
+`User` objects from the same test. Roles and members must belong to the channel's guild.
 
-## What gets enforced
+## When the bot lacks a permission
 
-- **The bot sending where it can't speak** → `discord.Forbidden` with code `50013`,
-  captured in [`env.errors`](diagnostics.md) if the command doesn't handle it. This is how
-  you catch "forgot the channel overwrite" bugs.
-- **A simulated user acting where they can't** (no view/send) → the actor raises a
-  `SetupError`, clearly flagging it as a **test-setup** problem rather than a bot bug.
-- **Role hierarchy** — the bot can't kick/ban/timeout members whose top role is at or above
-  its own, can't assign or edit roles above its own, and can't grant permissions it lacks
-  (`50013`). It also can't delete the `@everyone` role.
-- **Editing others' messages** — the bot can't edit another user's message (`50005`).
-- **Timeouts** — a timed-out member loses everything except viewing and reading history.
-- **Bot reactions** — `add_reactions` is required to introduce a new emoji, not
-  to join an existing reaction or remove your own. Read Message History is not
-  required on these bot REST paths. Simulated users and Preview retain their
-  separate history-access checks.
-- **Pins** — pinning and unpinning require `pin_messages`, for both bots and
-  simulated users. `manage_messages` does not grant this permission.
+Each guild gives the bot a managed role, as inviting a bot does. The role has broad
+permissions but not Administrator, so channel overwrites apply to the bot too. The guild's
+owner is a separate user, never the bot, because the owner skips every check. Use
+`guild.me` to target the bot in an overwrite:
 
 ```python
-async def test_cannot_ban_higher_role(simcord_env):
-    guild = simcord_env.create_guild()
-    channel = guild.create_text_channel("mod")
-    admins = guild.create_role("Admins")            # above the bot's role
-    boss = guild.add_member(simcord_env.create_user("boss"), roles=[admins])
-    mod = guild.add_member(
-        simcord_env.create_user("mod"),
-        roles=[guild.create_role("Mods", permissions=discord.Permissions(ban_members=True))],
-    )
-
-    result = await mod.slash(channel, "ban", user=boss)
-    # The bot tried, Discord refused with 50013, the command surfaced it:
-    assert "can't ban" in result.response.content.lower()
-    assert guild.get_ban(boss) is None
+--8<-- "examples/docs/test_permissions.py:bot-overwrite"
 ```
 
-## Bot-visible channels
-
-The bot's cache follows Discord's [channel-obfuscation contract](https://docs.discord.com/developers/resources/channel#channel-object-obfuscated-channels):
-channels it cannot view have the name `___hidden___`, the obfuscated flag, neutral
-sensitive fields and a synthetic `@everyone` overwrite denying `view_channel`.
-Guild channel listings omit those channels; fetching one directly is denied.
-`WEBHOOKS_UPDATE` is still delivered for obfuscated channels, and webhook reads
-(`GET /channels/{id}/webhooks`, `GET /webhooks/{id}`) succeed when the bot holds
-`MANAGE_WEBHOOKS` without `VIEW_CHANNEL`.
-Role and overwrite changes update this projection, including threads under a
-hidden parent. Categories remain visible when a child is visible, and a connected
-voice channel remains visible to the bot.
-
-Builders, actors and backend state retain their authoritative data. Use a
-`ChannelHandle` to inspect test setup, not the bot cache. Interaction wire payloads
-remain unobfuscated; discord.py 2.7.1 may nevertheless resolve `Interaction.channel`
-from its existing cache, and does not expose the wire obfuscation flag on every
-channel class.
-
-Our [live evidence](../parity-matrix.md#behavior-evidence) includes opt-in gateway
-captures for text, voice, forum and category channels. Structural fields such as
-slowmode and voice limits are retained. REST list filtering follows Discord's
-documented mandatory behavior; it was not yet enforced in the dated live capture
-and is an explicit known gap, not a claim of matching that pre-rollout response.
-Uncaptured neutral-field details and category/voice visibility edge rules remain
-documented simulator policy.
-
-Visible voice occupants are projected per connection at event admission, including
-events waiting for FIFO parser delivery. Moving into a hidden channel (or losing
-visibility while stationary) clears the SDK voice cache with a departure built
-only from the last authorized snapshot and `channel_id: null`. Hidden-to-hidden
-movement discloses nothing; a reveal restores current authorized occupants.
-This departure wire shape is an intentional privacy/cache-safety inference, not
-a recorded live Discord observation. Canonical backend voice state is unchanged,
-and normal voice intent and shard routing still apply.
-
-## Bot REST behavior
-
-- Embeds, uploads and polls on ordinary messages require `embed_links`,
-  `attach_files` and `send_polls`. Replies require history (`160002`); fetching a
-  message, pinning and crossposting also check history. Listing pins without
-  history succeeds with an empty list.
-- Voice and stage text actions require `connect` (`50001`). Pinning there is
-  refused with `50019`, even when `pin_messages` is granted.
-- Archived-thread edit, delete, bulk delete, reaction and pin actions fail with
-  `50083`, for simulated members too, and so does changing the thread without
-  unarchiving it in the same request. Sending automatically unarchives an unlocked thread after validating
-  the payload. Locked sends need `manage_threads`; locked unarchive without it
-  fails with `160005`.
-- Thread creators may rename, archive and lock their threads; other members
-  need `manage_threads`. Edits and unarchive also need
-  `send_messages_in_threads`. **Deleting requires `manage_threads`, including
-  for the creator**, as confirmed by our own recording. Leaving needs no view
-  access.
-- Forum thread pinning and unpinning require `manage_threads`, even for the
-  creator. The pinned flag is returned consistently by edits, fetches, gateway
-  events and listings, and archiving the thread removes it. Pinning non-forum threads and changing
-  unsupported thread flag bits are rejected before mutation; existing unrelated
-  bits are preserved.
-- NSFW channels are not modeled: channel creation/edit and thread creation reject
-  enabling NSFW. Omitted or literal `False` metadata is accepted inertly; there is
-  no way to enable NSFW.
-- `AllowedMentions` controls the returned mention arrays. Missing TTS permission,
-  unmentionable role pings, ignored ephemeral flags on normal sends and denied
-  known external custom emojis are modeled as successful requests with reduced
-  effects, reported through [`env.degradations`](diagnostics.md#silent-degradations).
-
-These bot recordings do not establish the rules for simulated human actors.
-Actor behavior is unchanged except for the documented pin-permission split and
-the docs-based locked-thread send guard.
-
-
-## Application command visibility
-
-Before an actor dispatches a slash command, autocomplete request, or context menu, SimCord checks whether that user could see the command in that guild and channel. This is separate from callback checks such as `@app_commands.checks.has_permissions(...)`; hidden commands raise `SetupError` instead of dispatching an interaction. See [slash command visibility](testing-slash-commands.md#command-visibility) for scope/context rules, permission overrides, reason codes, and fixture setup.
-
-## Client-side checks work too
-
-Because the cache is populated through discord.py's real parsers, the client-side helpers
-see correct values with no extra setup:
+When the bot makes a request it isn't allowed to, discord.py raises `discord.Forbidden`
+with Discord's error code:
 
 ```python
-@commands.has_permissions(ban_members=True)   # the check passes/fails correctly
-...
-interaction.permissions.ban_members           # correct in your callback
-member.guild_permissions.manage_messages      # correct from the cache
+--8<-- "examples/docs/test_permissions.py:bot-forbidden"
 ```
 
-So a command guarded by `@app_commands.checks.has_permissions(...)` is tested end to end:
-the check reads real cached permissions, and if it passes, the *server-side* enforcement
-backs it up.
+When a user in the test does something they aren't allowed to, the actor raises
+[`BackendError`](../api.md#simcord.BackendError) with the same status and code.
 
-## Next
+## How permissions are worked out
 
-- [Slash commands](interactions.md) — where most permission checks fire in modern bots.
-- [Errors & diagnostics](diagnostics.md) — inspecting the `50013`/`50005` errors your bot
-  raised.
-- [Recipes](../cookbook.md) — a reusable "permission denied" test pattern.
+1. Start from the union of `@everyone` and the member's roles. The guild owner and anyone
+   with Administrator get every permission.
+2. Apply the channel's overwrites: `@everyone`, then all the member's roles together, then
+   the member's own overwrite.
+3. A member who is timed out keeps only View Channel and Read Message History.
+
+A thread uses its parent channel's overwrites. `env.explain_permissions(actor, channel)`
+shows each step, which helps when a result surprises you. See
+[Why a test failed](diagnostics.md#permission-diagnostics).
+
+## Role hierarchy
+
+New roles go just above `@everyone`, so the bot's own role stays on top unless you say
+otherwise. To test a member the bot can't touch, give their role a higher `position`:
+
+```python
+--8<-- "examples/docs/test_permissions.py:hierarchy"
+```
+
+The bot can't kick, ban or time out a member whose highest role is at or above its own.
+It also can't assign or edit roles above its own, grant permissions it doesn't have, or
+delete `@everyone`. Each of these fails with 50013.
+
+## Permissions each request needs
+
+Most rules are what you'd expect from Discord's documentation. These are the ones that
+catch people out:
+
+| The bot | Needs |
+| --- | --- |
+| sends an embed, file or poll | Embed Links, Attach Files or Send Polls, on top of Send Messages |
+| replies to a message | Read Message History, or it fails with 160002 |
+| fetches a message, pins it or publishes it | Read Message History |
+| lists pins without history | nothing; the list is empty |
+| pins or unpins | Pin Messages (Manage Messages isn't enough) |
+| adds a reaction no one has used yet | Add Reactions (joining an existing reaction doesn't need it) |
+| edits someone else's message | can't; fails with 50005 |
+| uses a voice or stage channel's text chat | Connect, or it fails with 50001 |
+| pins in a voice or stage channel | can't; fails with 50019 |
+
+Thread rules (archived and locked threads, who may rename or delete one) are in
+[Threads, reactions and DMs](threads-reactions-dms.md#thread-permissions).
+
+Some requests succeed with less effect instead of failing, as on Discord: a TTS message
+without the permission, a ping of a role that can't be mentioned, an external emoji the
+bot can't use. SimCord records each one in
+[`env.degradations`](diagnostics.md#silent-degradations).
+
+## Channels the bot can't see
+
+Discord hides the details of channels a bot can't view, and SimCord does the same in
+the bot's cache:
+
+- the channel's name is `___hidden___`, and topic and similar fields are blank;
+- guild channel lists leave it out, and fetching it fails;
+- a category stays visible if any channel in it is visible, and a voice channel the bot
+  is connected to stays visible;
+- voice members in a hidden channel aren't shown.
+
+This updates as roles and overwrites change. Your test's handles still show the real
+channel, so inspect setup through the `ChannelHandle`, not the bot's cache. Interactions
+in a hidden channel still carry the real channel. discord.py 2.7.1, though, may give
+`interaction.channel` from its cache, with the hidden name.
+
+## Command visibility
+
+Whether a user can see and run an application command is a separate set of rules. See
+[Who can see a command](testing-slash-commands.md#who-can-see-a-command).
