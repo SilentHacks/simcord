@@ -1,0 +1,1 @@
+Rewrite the README and documentation home page to lead with Preview and explain which bugs SimCord catches, answer common discord.py testing questions in the guides and FAQ (including how SimCord compares with dpytest), and redirect the old dpytest migration page to that answer.

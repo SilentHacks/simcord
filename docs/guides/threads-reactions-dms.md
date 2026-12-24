@@ -1,5 +1,5 @@
 ---
-title: "Threads, reactions and DMs"
+title: "Test discord.py threads, reactions and DMs"
 description: "Test discord.py threads, forum posts, reactions and direct messages with SimCord: auto-archiving on the virtual clock, thread permissions and real error codes."
 ---
 

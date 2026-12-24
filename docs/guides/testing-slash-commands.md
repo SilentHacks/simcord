@@ -1,14 +1,18 @@
 ---
 title: "How to test discord.py slash commands"
-description: "Test discord.py application commands, subcommands, autocomplete, context menus, command permissions and locales with pytest and no Discord connection."
+description: "Test discord.py slash commands with pytest: run app commands, subcommands, autocomplete and context menus as a simulated user, check options and command permissions, with no Discord connection or token."
 ---
 
 # Slash and context-menu commands
 
-This guide shows how to run your bot's application commands from a test: slash commands,
-subcommands, context menus and autocomplete. It also covers who is allowed to see a
-command. For what happens after the command runs (deferring, followups, editing the
-reply), see [Responding to interactions](interactions.md).
+To test a discord.py slash command, have a simulated member run it with
+`await member.slash(channel, "name", option=value)` and check the result it returns. The
+command reaches your bot as a real interaction, so discord.py's command tree, option
+conversion, checks and response handling all run, with no token or test server.
+
+This guide covers slash commands, subcommands, context menus, autocomplete and who is
+allowed to see a command. For what happens after the command runs (deferring, followups,
+editing the reply), see [Responding to interactions](interactions.md).
 
 ## Run a slash command
 

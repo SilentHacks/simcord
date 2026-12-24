@@ -1,11 +1,12 @@
 ---
 title: "Test a Discord bot without a token or test server"
-description: "Run discord.py bot tests offline with SimCord: no bot token, no gateway connection, no test guild and no rate limits, locally or in CI."
+description: "Run discord.py bot tests offline with SimCord: no bot token, no gateway connection, no test guild and no rate limits, locally or in CI such as GitHub Actions."
 ---
 
 # Test a Discord bot without a token or test server
 
-SimCord tests never connect to Discord, so they need no bot token, test application or
+You can test a Discord bot without a token by running it against SimCord's simulated
+Discord. The tests never connect to Discord, so they need no bot token, test application or
 test server:
 
 ```python
@@ -25,9 +26,11 @@ gateway events from a simulated Discord in memory. Nothing is sent over the netw
 - test servers that collect messages, roles and channels between runs
 - tests that interfere with each other through a shared server
 
-## CI
+## Run the tests in CI
 
-An ordinary job is enough:
+<a id="ci"></a>
+
+An ordinary job is enough. In GitHub Actions:
 
 ```yaml
 - uses: actions/checkout@v7

@@ -92,8 +92,9 @@ unchanged, or SimCord can't tell when that work has finished.
 
 The whole advance shares one `settle_timeout` budget of real time. If the bot is still
 busy when it runs out, `advance_time` raises `TimeoutError`, and the time already passed
-stays passed. The error's notes give the time asked for and the time reached. Fix what was blocking, then advance only the time that's left. Don't repeat
-the whole advance or the action that started it.
+stays passed. The error's notes give the time asked for and the time reached. Fix what
+was blocking, then advance only the time that's left. Don't repeat the whole advance or the
+action that started it.
 
 ## IDs and timestamps
 
