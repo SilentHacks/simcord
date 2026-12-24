@@ -1,6 +1,6 @@
 site_name: SimCord
 site_description: "SimCord is a discord.py testing framework. Simulate Discord and test your bot offline — no network, no token, no test server, no Terms of Service concerns. Prefix commands, slash commands, components, modals, permissions and events, all in-process and deterministic."
-site_url: https://simcord.readthedocs.io/
+site_url: !ENV [READTHEDOCS_CANONICAL_URL, "https://simcord.readthedocs.io/en/latest/"]
 site_author: SilentHacks
 repo_url: https://github.com/SilentHacks/simcord
 repo_name: SilentHacks/simcord

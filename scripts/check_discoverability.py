@@ -146,7 +146,7 @@ def main() -> int:
             "guides/preview/",
         ):
             require(
-                f"https://simcord.readthedocs.io/{slug}" in locations,
+                f"https://simcord.readthedocs.io/en/latest/{slug}" in locations,
                 f"sitemap: missing {slug}",
                 failures,
             )

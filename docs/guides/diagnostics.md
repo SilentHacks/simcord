@@ -225,6 +225,6 @@ failure from the bot's.
 
 If the bot calls part of Discord's API that SimCord doesn't simulate, the request raises
 `simcord.RouteNotImplemented` with the route's name. It isn't a `discord.HTTPException`,
-so the bot's own `except` clauses can't hide it. The
+so an `except discord.HTTPException` in the bot doesn't hide it. The
 [coverage page](../parity-matrix.md) lists what's simulated. Please
 [report a missing route](https://github.com/SilentHacks/simcord/issues/new?template=parity-gap.md).

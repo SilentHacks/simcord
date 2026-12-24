@@ -29,7 +29,7 @@ for the reasons production would:
 - a disabled button can't be clicked;
 - a request the bot lacks permission for raises `Forbidden` with Discord's error code;
 - answering an interaction twice raises the same error Discord returns;
-- an exception your bot swallows still fails the test.
+- an error in a command or listener fails the test, where discord.py would only log it.
 
 When a test fails, the report includes a [transcript](guides/diagnostics.md#the-transcript)
 of every gateway event and REST call in order. Anything SimCord doesn't simulate raises

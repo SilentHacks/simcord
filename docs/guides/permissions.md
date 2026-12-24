@@ -91,7 +91,7 @@ catch people out:
 | lists pins without history | nothing; the list is empty |
 | pins or unpins | Pin Messages (Manage Messages isn't enough) |
 | adds a reaction no one has used yet | Add Reactions (joining an existing reaction doesn't need it) |
-| edits someone else's message | can't; fails with 50005 |
+| edits someone else's message | can't; fails with 50005. Suppressing its embeds needs Manage Messages. |
 | uses a voice or stage channel's text chat | Connect, or it fails with 50001 |
 | pins in a voice or stage channel | can't; fails with 50019 |
 

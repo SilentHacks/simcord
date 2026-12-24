@@ -9,7 +9,7 @@
   the bot did.
 - `preview_example.py`: opens the panel in [Preview](https://simcord.readthedocs.io/en/latest/guides/preview/),
   clicks through to the modal, and takes a screenshot.
-- `docs/`: every sample in the documentation, as tests.
+- `docs/`: the documentation's complete samples, as tests.
 
 ## Run them
 
