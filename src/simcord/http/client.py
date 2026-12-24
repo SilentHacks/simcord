@@ -47,8 +47,8 @@ def _raise_for(error: BackendError) -> NoReturn:
 
 
 def _path_of(url: str) -> str:
-    # Strip "https://discord.com/api/v10" and the query string from a routed URL.
-    path = url.split("?", 1)[0]
+    # Strip the API prefix; the dispatcher validates any inline query string.
+    path = url
     idx = path.find(_API_PREFIX)
     if idx != -1:
         path = path[idx + len(_API_PREFIX) :]
@@ -96,11 +96,13 @@ class FakeHTTPClient(HTTPClient):
         retry_delay: Callable[[int], Awaitable[None]],
         *,
         message_content_access: bool = True,
+        members_access: bool = True,
     ) -> None:
         super().__init__(loop)
         self.backend = backend
         self._retry_delay = retry_delay
         self.message_content_access = message_content_access
+        self.members_access = members_access
         _dpy_internals.initialize_http_session(self)
 
     async def static_login(self, token: str) -> Any:
@@ -142,6 +144,7 @@ class FakeHTTPClient(HTTPClient):
             files=file_list,
             reason=kwargs.get("reason"),
             message_content_access=self.message_content_access,
+            members_access=self.members_access,
         )
 
 
@@ -160,10 +163,12 @@ class FakeWebhookAdapter:
         retry_delay: Callable[[int], Awaitable[None]],
         *,
         message_content_access: bool = True,
+        members_access: bool = True,
     ) -> None:
         self.backend = backend
         self._retry_delay = retry_delay
         self.message_content_access = message_content_access
+        self.members_access = members_access
 
     def __getattr__(self, name: str) -> Any:
         return _dpy_internals.bind_webhook_helper(self, name)
@@ -195,4 +200,5 @@ class FakeWebhookAdapter:
             files=file_list,
             reason=kwargs.get("reason"),
             message_content_access=self.message_content_access,
+            members_access=self.members_access,
         )

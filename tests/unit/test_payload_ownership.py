@@ -286,7 +286,8 @@ def test_ingress_copy_failure_precedes_deferred_index_and_cdn_changes(http):
 @pytest.mark.parametrize("http", [False, True])
 def test_content_edits_preserve_message_poll_and_omitted_components(http):
     backend, _, channel = _world()
-    poll = Poll("Question", [PollAnswer(1, "Yes")], backend.iso_after(60))
+    # Discord refuses a request to edit a poll message; the backend itself does not.
+    poll = None if http else Poll("Question", [PollAnswer(1, "Yes")], backend.iso_after(60))
     message = backend.create_message(
         channel.id, backend.bot_user.id, "original", components=_components(), poll=poll
     )

@@ -90,6 +90,10 @@ def _command_access(backend: Any, command: dict[str, Any], *, user_id: int, chan
     if guild_id is None:
         return _result(True)
 
+    # Discord Developer Documentation, Threads: nobody can use commands in an archived thread.
+    if channel.thread_metadata is not None and channel.thread_metadata.archived:
+        return _result(False, "archived-thread")
+
     # Discord Permissions documentation: Administrator can use all commands; Use Application Commands gates access.
     perms = backend.compute_permissions(guild_id, user_id, channel_id)
     permissions = discord.Permissions(perms)

@@ -30,6 +30,7 @@ from ._payload import detach
 from .backend import serializers
 from .backend.access import channel_viewable
 from .backend.errors import UnavailableGuildRequest
+from .backend.models import EPHEMERAL_FLAG
 
 if TYPE_CHECKING:
     from .backend import Backend
@@ -99,12 +100,17 @@ class FakeGateway:
             parser(payload)
 
     def _feed(self, event: str, payload: Mapping[str, Any]) -> None:
-        gate = _intents.required_intent(event, payload)
+        bot_id = self._backend.bot_user.id
+        gate = _intents.required_intent(event, payload, bot_id=bot_id)
         if gate is not None and not getattr(self.intents, gate):
             # Real Discord never sends events outside the declared intents.
             # Record the drop so a confused test can explain itself.
             self._backend.transcript.append(("DROPPED", event, f"requires the {gate} intent"))
             _log.debug("Dropping %s: bot lacks the %s intent", event, gate)
+            return
+        if (reason := _intents.missing_event_permission(self._backend, event, payload, bot_id)) is not None:
+            self._backend.transcript.append(("DROPPED", event, reason))
+            _log.debug("Dropping %s: %s", event, reason)
             return
         try:
             parser = self._state.parsers[event]
@@ -115,14 +121,20 @@ class FakeGateway:
         # backend state shared with other subscribers — and the intent
         # shaping below must not leak back into the backend either.
         mutable: dict[str, Any] = detach(dict(payload))
+        if event == "THREAD_MEMBERS_UPDATE" and not self.intents.members:
+            if not _intents.filter_thread_members_update(mutable, bot_id):
+                self._backend.transcript.append(("DROPPED", event, "requires the members intent"))
+                _log.debug("Dropping %s: other-member update requires the members intent", event)
+                return
         if not self._project(event, mutable):
             self._backend.transcript.append(("DROPPED", event, "channel not visible to bot"))
             return
-        bot_id = self._backend.bot_user.id
         if not self.intents.message_content:
             censored = False
             if event in ("MESSAGE_CREATE", "MESSAGE_UPDATE"):
                 censored = _intents.censor_message(mutable, bot_id, backend=self._backend)
+            elif event == "AUTO_MODERATION_ACTION_EXECUTION":
+                censored = _intents.censor_auto_mod_action(mutable)
             elif event == "INTERACTION_CREATE":
                 data = mutable.get("data") or {}
                 if mutable.get("type") in (3, 5) and isinstance(mutable.get("message"), dict):
@@ -220,13 +232,43 @@ class FakeGateway:
                 if self._visible(int(t["id"])) and not t.get("thread_metadata", {}).get("archived", False)
             ]
             if event == "GUILD_CREATE":
-                self._visible_threads[guild_id] = {int(t["id"]) for t in payload["threads"]}
+                self._visible_threads[guild_id] = self._threads_in_view(guild_id)
             payload["voice_states"] = [
                 v
                 for v in payload.get("voice_states", [])
                 if v.get("channel_id") is None or self._visible(int(v["channel_id"]))
             ]
             return True
+        if event in {"MESSAGE_CREATE", "MESSAGE_UPDATE"}:
+            if int(payload.get("flags") or 0) & EPHEMERAL_FLAG:
+                author = payload.get("author")
+                if not isinstance(author, Mapping) or str(author.get("id")) != str(self._backend.bot_user.id):
+                    return False
+                payload.pop("guild_id", None)
+                payload.pop("member", None)
+                return True
+            referenced = payload.get("referenced_message")
+            if isinstance(referenced, Mapping) and int(referenced.get("flags") or 0) & EPHEMERAL_FLAG:
+                payload.pop("referenced_message", None)
+        if event == "MESSAGE_DELETE":
+            channel_id_raw = payload.get("channel_id")
+            message_id_raw = payload.get("id")
+            if channel_id_raw is not None and message_id_raw is not None:
+                stored = self._backend.messages.get(int(channel_id_raw), {}).get(int(message_id_raw))
+                if stored is not None and stored.is_ephemeral:
+                    return False
+        if event == "MESSAGE_DELETE_BULK":
+            channel_id_raw = payload.get("channel_id")
+            if channel_id_raw is not None and isinstance(payload.get("ids"), list):
+                store = self._backend.messages.get(int(channel_id_raw), {})
+                kept = [
+                    mid
+                    for mid in payload["ids"]
+                    if not ((msg := store.get(int(mid))) is not None and msg.is_ephemeral)
+                ]
+                if not kept:
+                    return False
+                payload["ids"] = kept
         guild_id = payload.get("guild_id")
         if guild_id is None:
             return True
@@ -260,11 +302,29 @@ class FakeGateway:
             return True
         if event.startswith("THREAD_"):
             channel_id = int(payload["id"])
+            if event == "THREAD_MEMBERS_UPDATE" and str(self._backend.bot_user.id) in payload.get(
+                "removed_member_ids", ()
+            ):
+                # Always sent, even though leaving a private thread hides it.
+                return True
             if event == "THREAD_DELETE":
                 return channel_id in self._visible_threads.get(int(guild_id), set())
             return self._visible(channel_id)
+        if event in {"GUILD_SCHEDULED_EVENT_USER_ADD", "GUILD_SCHEDULED_EVENT_USER_REMOVE"}:
+            event_id_raw = payload.get("guild_scheduled_event_id")
+            if event_id_raw is not None:
+                guild = self._backend.guilds.get(int(guild_id))
+                sched = guild.scheduled_events.get(int(event_id_raw)) if guild is not None else None
+                if sched is not None and sched.channel_id is not None:
+                    return self._visible(sched.channel_id)
+        if event == "WEBHOOKS_UPDATE":
+            return True
         channel_id = payload.get("channel_id")
         return channel_id is None or self._visible(int(channel_id))
+
+    def _threads_in_view(self, guild_id: int) -> set[int]:
+        guild = self._backend.guilds.get(guild_id)
+        return {tid for tid in guild.thread_ids if self._visible(tid)} if guild is not None else set()
 
     def _refresh_visibility(self, guild_id: int, event: str, payload: Mapping[str, Any]) -> None:
         guild = self._backend.guilds.get(guild_id)
@@ -275,26 +335,29 @@ class FakeGateway:
         self._visible_channels[guild_id] = visible
         original = int(payload["id"]) if event.startswith("CHANNEL_") else None
         for channel_id in sorted(previous ^ visible):
+            if channel_id in self._backend.awaiting_channel_update:
+                continue
             if channel_id != original and channel_id in self._backend.channels:
                 self._feed(
                     "CHANNEL_UPDATE",
                     serializers.channel_payload(self._backend, self._backend.channels[channel_id]),
                 )
-        threads = [
-            thread
-            for tid in guild.thread_ids
-            if (thread := self._backend.channels.get(tid)) is not None
-            and self._visible(tid)
-            and (metadata := thread.thread_metadata) is not None
-            and not metadata.archived
-        ]
-        thread_ids = {t.id for t in threads}
+        # Archived threads count as seen, so that deleting one reaches the bot, but
+        # only active ones are synced.
+        thread_ids = self._threads_in_view(guild_id)
         previous_threads = self._visible_threads.get(guild_id, set())
         self._visible_threads[guild_id] = thread_ids
+        active = {thread.id: thread for thread in self._backend.active_threads(guild_id)}
         # A sync also evicts cached threads after revocation. The documented
         # reveal sync is certain; using the same envelope for revocation is a
         # cache-safety inference pending a live reference capture.
-        if previous_threads != thread_ids:
+        # The thread this event is about, and any deleted with its channel, are not
+        # access changes: discord.py learns of them from the event itself.
+        gained_or_lost = {tid for tid in previous_threads ^ thread_ids if tid in active}
+        if event.startswith("THREAD_"):
+            gained_or_lost.discard(int(payload["id"]))
+        if gained_or_lost:
+            threads = [thread for tid, thread in active.items() if tid in thread_ids]
             data = serializers.thread_list_payload(self._backend, threads)
             data["guild_id"] = str(guild_id)
             self._feed("THREAD_LIST_SYNC", data)

@@ -5,6 +5,8 @@ from typing import Any
 
 #: discord.MessageFlags.ephemeral — only the interaction's invoker sees the message.
 EPHEMERAL_FLAG = 1 << 6
+#: Set on a message while a thread started from it exists.
+HAS_THREAD_FLAG = 1 << 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,7 +81,9 @@ class Message:
     type: int = 0
     flags: int = 0
     pinned: bool = False
+    pinned_at: str | None = None
     tts: bool = False
+    nonce: str | int | None = None
     embeds: list[dict[str, Any]] = field(default_factory=list)
     components: list[dict[str, Any]] = field(default_factory=list)
     attachments: list[dict[str, Any]] = field(default_factory=list)
@@ -94,6 +98,8 @@ class Message:
     reply_author_interaction: bool = False
     interaction_metadata: dict[str, Any] | None = None
     webhook_id: int | None = None
+    #: The application owning the webhook that sent this message, if any.
+    application_id: int | None = None
     #: Incoming webhook per-message avatar URL override, when supplied.
     author_avatar: str | None = None
     #: A per-message display-name override (an incoming webhook's ``username=``).

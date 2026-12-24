@@ -11,6 +11,12 @@ from typing import Any
 
 
 class BackendError(Exception):
+    """Discord refused something a simulated user did.
+
+    ``status`` is the HTTP status, ``code`` Discord's error code and
+    ``message`` its text. ``errors`` holds the field errors for ``50035``.
+    """
+
     def __init__(self, status: int, code: int, message: str, *, errors: dict[str, Any] | None = None) -> None:
         super().__init__(f"{status} (error code: {code}): {message}")
         self.status = status
@@ -26,11 +32,17 @@ class BackendError(Exception):
 
 
 class SetupError(Exception):
-    """The test mis-set-up or mis-drove the virtual world (not a bot bug)."""
+    """The test asked for something impossible. This is a mistake in the test, not the bot."""
 
 
 class UnavailableGuildRequest(Exception):
-    """A gateway member request or an undeclared HTTP request to an unavailable guild."""
+    """The bot made a request to a guild that is in an outage.
+
+    ``guild_id`` is the guild and ``request`` describes the request. HTTP
+    requests raise this unless the outage was started with
+    ``allow_requests=True`` or the test injected an error for that guild.
+    Gateway member requests always raise it.
+    """
 
     def __init__(self, guild_id: int, request: str, *, http: bool = False) -> None:
         message = f"{request} targets unavailable guild {guild_id}"
@@ -45,7 +57,11 @@ class UnavailableGuildRequest(Exception):
 
 
 class OptionError(SetupError):
-    """A slash option value that violates its declared Discord constraints."""
+    """A slash command got options Discord wouldn't send.
+
+    ``code`` names the problem and ``option`` the option, or ``None`` for
+    ``command-not-leaf``. A subclass of ``SetupError``.
+    """
 
     def __init__(self, code: str, option: str | None, message: str) -> None:
         self.code = code
@@ -84,8 +100,8 @@ def unknown_role() -> BackendError:
     return BackendError(404, 10011, "Unknown Role")
 
 
-def unknown_user() -> BackendError:
-    return BackendError(404, 10013, "Unknown User")
+def unknown_user(*, status: int = 404) -> BackendError:
+    return BackendError(status, 10013, "Unknown User")
 
 
 def unknown_webhook() -> BackendError:
@@ -100,12 +116,24 @@ def unknown_ban() -> BackendError:
     return BackendError(404, 10026, "Unknown Ban")
 
 
+def failed_to_ban() -> BackendError:
+    return BackendError(400, 500000, "Failed to ban users")
+
+
+def slowmode() -> BackendError:
+    return BackendError(429, 20016, "This action cannot be performed due to slowmode rate limit")
+
+
 def already_acknowledged() -> BackendError:
     return BackendError(400, 40060, "Interaction has already been acknowledged")
 
 
 def cannot_edit_other_user() -> BackendError:
     return BackendError(403, 50005, "Cannot edit a message authored by another user")
+
+
+def cannot_edit_poll() -> BackendError:
+    return BackendError(400, 520003, "Cannot edit a poll message")
 
 
 def invalid_form_body(detail: str | None = None, *, errors: dict[str, Any] | None = None) -> BackendError:
@@ -115,6 +143,10 @@ def invalid_form_body(detail: str | None = None, *, errors: dict[str, Any] | Non
 
 def cannot_execute_on_channel_type() -> BackendError:
     return BackendError(400, 50024, "Cannot execute action on this channel type")
+
+
+def system_message() -> BackendError:
+    return BackendError(403, 50021, "Cannot execute action on a system message")
 
 
 def already_crossposted() -> BackendError:

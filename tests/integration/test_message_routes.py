@@ -242,7 +242,7 @@ def test_update_callback_requires_source_before_acknowledgement(env, channel, al
     record = backend.new_interaction(interaction_type, channel.id, alice.id, env.guild.id)
     path = f"/interactions/{record.id}/{record.token}/callback"
     before_events = [item for item in backend.transcript if item[0] == "GATEWAY"]
-    with pytest.raises(simcord.BackendError, match="requires a source message") as caught:
+    with pytest.raises(simcord.BackendError, match=r"requires a source message|cannot answer") as caught:
         router.dispatch(backend, "POST", path, json={"type": 7, "data": data})
     assert caught.value.code == 50035
     assert not record.responded
@@ -291,9 +291,10 @@ def test_initial_callback_deadline_and_unacknowledged_token(env, channel, alice,
     before_events = [item for item in backend.transcript if item[0] == "GATEWAY"]
     backend.advance_clock(elapsed)
     if elapsed < 3:
-        router.dispatch(
-            backend, "POST", callback, json={"type": callback_type, "data": {"content": "accepted"}}
-        )
+        payload: dict[str, object] = {"type": callback_type}
+        if callback_type == 4:
+            payload["data"] = {"content": "accepted"}
+        router.dispatch(backend, "POST", callback, json=payload)
         assert record.responded
         if callback_type == 6:
             assert record.message_id == source.id
@@ -338,12 +339,12 @@ def test_acknowledged_continuation_deadline_and_error_precedence(
     callback = f"/interactions/{record.id}/{record.token}/callback"
     webhook = f"/webhooks/{backend.application_id}/{record.token}"
     backend.advance_clock(2.999)
-    router.dispatch(
-        backend,
-        "POST",
-        callback,
-        json={"type": callback_type, "data": {"content": "accepted", "flags": 64 if ephemeral else 0}},
-    )
+    payload: dict[str, object] = {"type": callback_type}
+    if callback_type == 4:
+        payload["data"] = {"content": "accepted", "flags": 64 if ephemeral else 0}
+    elif callback_type == 5:
+        payload["data"] = {"flags": 64 if ephemeral else 0}
+    router.dispatch(backend, "POST", callback, json=payload)
     original_id = record.message_id
     # Even beyond three seconds, an acknowledged callback is a duplicate,
     # not an unacknowledged timeout. Admission takes precedence over its body.

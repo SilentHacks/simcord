@@ -95,3 +95,113 @@ def test_snowflakes_are_monotonic_and_timestamped():
 
     # Embedded timestamps decode to the fixed virtual epoch (2026+).
     assert discord.utils.snowflake_time(flakes[0]).year >= 2026
+
+
+def test_query_map_forbids_reading_undeclared_or_ignored_options():
+    backend = Backend()
+    guild = backend.create_guild("g")
+    # The prune estimate accepts ``days`` but documents that it has no effect.
+    ctx = router.RequestContext(
+        backend, {"guild_id": str(guild.id)}, method="GET", template="/guilds/{guild_id}/prune"
+    )
+    q = router._query_fields(ctx, {})
+    for bad in ("undeclared", "days"):
+        with pytest.raises(AssertionError, match="undeclared query option"):
+            _ = bad in q
+        with pytest.raises(AssertionError, match="undeclared query option"):
+            q.get(bad)
+        with pytest.raises(AssertionError, match="undeclared query option"):
+            _ = q[bad]
+
+    # GET /guilds/{guild_id}/prune has days in NO_EFFECT, so handlers cannot read it either.
+    prune_ctx = router.RequestContext(
+        backend, {"guild_id": str(guild.id)}, method="GET", template="/guilds/{guild_id}/prune"
+    )
+    prune_q = router._query_fields(prune_ctx, {"days": 7})
+    with pytest.raises(AssertionError, match="undeclared query option"):
+        prune_q.get("days")
+
+
+def test_fields_rejects_undocumented_ignore_even_when_key_absent():
+    from simcord.http._inputs import text
+
+    backend = Backend()
+    ctx = router.RequestContext(
+        backend, {}, json={}, method="PATCH", path="/guilds/1", template="/guilds/{guild_id}"
+    )
+    with pytest.raises(AssertionError, match="Undocumented ignored input"):
+        ctx.fields({"name": text}, ignore={"undocumented_field": text})
+
+
+def test_fields_requires_callable_validator_for_every_declared_field():
+    from simcord.http._inputs import text
+
+    backend = Backend()
+    ctx = router.RequestContext(
+        backend, {}, json={}, method="PATCH", path="/guilds/1", template="/guilds/{guild_id}"
+    )
+    with pytest.raises(AssertionError, match="Required fields missing from schema"):
+        ctx.fields({"name": text}, required=("missing",))
+    with pytest.raises(AssertionError, match="validator is not callable"):
+        ctx.fields({"name": None})  # type: ignore[dict-item]
+
+
+def test_repeated_query_options_raise_discord_400():
+    backend = Backend()
+    guild = backend.create_guild("g")
+    channel = backend.create_channel(guild.id, "general")
+    for path, params in (
+        (f"/channels/{channel.id}/messages?limit=1&limit=2", None),
+        (f"/channels/{channel.id}/messages?limit=1", {"limit": 2}),
+    ):
+        with pytest.raises(BackendError) as caught:
+            router.dispatch(backend, "GET", path, params=params)
+        assert (caught.value.status, caught.value.code) == (400, 50035)
+
+
+def test_id_wildcards_do_not_swallow_unimplemented_literal_routes():
+    backend = Backend()
+    guild = backend.create_guild("g")
+    for suffix, params in (("roles/member-counts", {}), ("members/search", {"query": "al"})):
+        path = f"/guilds/{guild.id}/{suffix}"
+        with pytest.raises(router.RouteNotImplemented) as caught:
+            router.dispatch(backend, "GET", path, params=params)
+        assert (caught.value.method, caught.value.path) == ("GET", path)
+
+
+def test_http_request_records_inline_query_params():
+    backend = Backend()
+    guild = backend.create_guild("g")
+    channel = backend.create_channel(guild.id, "general")
+    router.dispatch(backend, "GET", f"/channels/{channel.id}/messages?limit=1")
+    entry = backend.http_requests[-1]
+    assert entry.path == f"/channels/{channel.id}/messages"
+    assert entry.params == {"limit": "1"}
+
+
+def test_literal_route_beats_non_id_wildcard_regardless_of_registration_order(monkeypatch):
+    monkeypatch.setattr(router, "_ROUTES", {})
+
+    @router.route("GET", "/items/{key}")
+    def wildcard(ctx):
+        return ("wildcard", ctx.args["key"])
+
+    @router.route("GET", "/items/special")
+    def literal(ctx):
+        return ("literal",)
+
+    backend = Backend()
+    assert router.dispatch(backend, "GET", "/items/special") == ("literal",)
+    assert router.dispatch(backend, "GET", "/items/other") == ("wildcard", "other")
+
+
+def test_dispatch_does_not_swallow_raw_handler_bugs(monkeypatch):
+    monkeypatch.setattr(router, "_ROUTES", {})
+
+    @router.route("GET", "/boom")
+    def buggy(ctx):
+        raise RuntimeError("internal bug")
+
+    backend = Backend()
+    with pytest.raises(RuntimeError, match="internal bug"):
+        router.dispatch(backend, "GET", "/boom")

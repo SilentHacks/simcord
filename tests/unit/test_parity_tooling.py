@@ -17,6 +17,8 @@ def _full_document() -> str:
             parity.gaps_section(),
             "## middle 2",
             parity.out_of_scope_section(),
+            "## middle 3",
+            parity.inputs_section(),
             "# footer",
         ]
     )

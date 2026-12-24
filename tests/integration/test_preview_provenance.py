@@ -286,7 +286,7 @@ async def test_dm_bot_navigation_avatar_survives_human_focus_and_capture(env, al
         assert page.snapshot == frozen
         capture = await preview.screenshot(tmp_path / "dm.png", target=human)
         assert capture.complete and capture.target_id == str(human.id)
-        env.backend.delete_channel(channel.id)
+        del env.backend.dm_channels[user.id]
         with pytest.raises(SetupError):
             preview._authorize_asset(page, avatar_id, content=False)
         revoked = tmp_path / "revoked.png"

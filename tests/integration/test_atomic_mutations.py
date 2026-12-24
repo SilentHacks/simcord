@@ -132,15 +132,17 @@ async def test_role_delete_rejects_unmanageable_roles_without_effects(env, kind)
     assert _history(env) == before
 
 
-def test_fixture_vanity_keeps_supplied_code_without_gateway_event(env):
+def test_fixture_vanity_keeps_supplied_code_and_only_updates_the_guild(env):
     channel = env.guild.create_text_channel("landing")
-    before = _history(env)
+    seen = len(env.backend.transcript)
     env.guild.set_vanity_url("requested-code")
     invite = env.backend.get_invite("requested-code")
     assert invite.code == "requested-code"
     assert invite.guild_id == env.guild.id and invite.channel_id == channel.id
     assert env.backend.get_guild(env.guild.id).vanity_url_code == "requested-code"
-    assert _history(env) == before
+    [(kind, event, payload)] = env.backend.transcript[seen:]
+    assert (kind, event, payload["vanity_url_code"]) == ("GATEWAY", "GUILD_UPDATE", "requested-code")
+    assert not env.guild.audit_log()
 
 
 def test_unban_failure_preserves_state_and_history(env):

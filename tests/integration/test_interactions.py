@@ -266,3 +266,97 @@ async def test_component_modal_rechecks_channel_access_without_consuming_on_deni
     assert accepted.response.content == "restored"
     assert submissions == ["restored"]
     assert len(env.backend.interactions) == before + 1
+
+
+@pytest.mark.parametrize("in_guild", [True, False])
+async def test_interactions_name_the_installation_owner(in_guild):
+    """Recorded: the guild owns the installation in a server, and ``"0"`` does in a bot DM."""
+    bot = commands.Bot(command_prefix="!", intents=discord.Intents.default())
+    seen = []
+
+    class Again(discord.ui.View):
+        @discord.ui.button(label="Again")
+        async def again(self, interaction, _button):
+            seen.append((interaction.is_guild_integration(), interaction.is_user_integration()))
+            await interaction.response.defer()
+
+    @bot.tree.command(description="Hello")
+    async def hello(interaction: discord.Interaction):
+        seen.append((interaction.is_guild_integration(), interaction.is_user_integration()))
+        await interaction.response.send_message("hi", view=Again())
+
+    async with simcord.run(bot) as env:
+        guild = env.create_guild()
+        channel = guild.create_text_channel("general")
+        user = env.create_user("sam")
+        member = guild.add_member(user)
+        await bot.tree.sync()
+        result = await (member.slash(channel, "hello") if in_guild else user.slash("hello"))
+        await (member if in_guild else user).click(result.response, label="Again")
+
+        assert seen == [(in_guild, False)] * 2
+        owners = {"0": str(guild.id) if in_guild else "0"}
+        payloads = [p for k, e, p in env.backend.transcript if k == "GATEWAY" and e == "INTERACTION_CREATE"]
+        assert [p["authorizing_integration_owners"] for p in payloads] == [owners, owners]
+        channel_id = channel.id if in_guild else user.dm_channel.id
+        message = await bot.http.get_message(channel_id, result.response.id)
+        assert message["interaction_metadata"]["authorizing_integration_owners"] == owners
+
+
+_CALLBACKS = {
+    1: {},
+    4: {"content": "hi"},
+    5: {},
+    6: {},
+    7: {"content": "edited"},
+    8: {"choices": []},
+    9: {
+        "custom_id": "m",
+        "title": "Modal",
+        "components": [{"type": 1, "components": [{"type": 4, "custom_id": "t", "style": 1, "label": "L"}]}],
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("interaction_type", "accepted"),
+    [(1, {1}), (2, {4, 5, 9}), (3, {4, 5, 6, 7, 9}), (4, {8}), (5, {4, 5, 6, 7})],
+)
+async def test_each_interaction_type_takes_only_its_own_callbacks(
+    env, channel, alice, interaction_type, accepted
+):
+    # receiving-and-responding.mdx, Interaction Callback Type and its two footnotes.
+    source = await env.bot.get_channel(channel.id).send("source")
+    env.backend.transcript.clear()
+    for callback_type, data in _CALLBACKS.items():
+        record = env.backend.new_interaction(interaction_type, channel.id, alice.id, env.guild.id)
+        record.source_message_id = source.id
+        request = env.bot.http.request(
+            discord.http.Route("POST", f"/interactions/{record.id}/{record.token}/callback"),
+            json={"type": callback_type, "data": data},
+        )
+        if callback_type in accepted:
+            await request
+            assert record.responded
+            continue
+        with pytest.raises(discord.HTTPException) as caught:
+            await request
+        assert caught.value.code == 50035
+        assert not record.responded
+
+
+async def test_autocomplete_offers_at_most_25_choices(env, channel, alice):
+    def request(record, *choices):
+        return env.bot.http.request(
+            discord.http.Route("POST", f"/interactions/{record.id}/{record.token}/callback"),
+            json={"type": 8, "data": {"choices": [dict(name=name, value=value) for name, value in choices]}},
+        )
+
+    record = env.backend.new_interaction(4, channel.id, alice.id, env.guild.id)
+    for choices in ([("a", 1)] * 26, [("a" * 101, 1)], [("", 1)], [("a", "v" * 101)]):
+        with pytest.raises(discord.HTTPException) as caught:
+            await request(record, *choices)
+        assert caught.value.code == 50035
+        assert not record.responded
+    await request(record, *[("a" * 100, "v" * 100)] * 25)
+    assert len(record.autocomplete_choices) == 25

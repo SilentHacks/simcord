@@ -10,7 +10,7 @@ import math
 import weakref
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
@@ -41,8 +41,8 @@ from ._settlement import (
 )
 from .backend import Backend
 from .backend.errors import SetupError
-from .builders import GuildHandle, UserHandle
-from .monetization import EntitlementHandle, SKUHandle, _fixture_id
+from .builders import GuildHandle, UserHandle, _normalize_locale
+from .monetization import EntitlementHandle, SKUHandle, SubscriptionHandle, _fixture_id, _sku_ids
 from .types import HttpLogEntry
 
 if TYPE_CHECKING:
@@ -57,7 +57,29 @@ _C = TypeVar("_C", bound=Callable[..., Any])
 
 
 class Env:
-    """A running test environment around a single bot."""
+    """A simulated Discord around one bot.
+
+    Most tests get one from the pytest plugin or ``simcord.run``. Create one
+    yourself only to control start and shutdown; see
+    "A fixture of your own" in the fixtures guide.
+
+    Args:
+        bot: The ``discord.Client`` or ``commands.Bot`` to run.
+        strict_sync: Raise ``SetupError`` when a user runs a command the bot
+            never synced. With ``False``, such commands are registered on use.
+        check_errors: Fail the test at shutdown if the bot raised an error the
+            test didn't check.
+        approved_intents: The privileged intents approved in the Developer
+            Portal. ``None`` approves all three; ``discord.Intents.none()``
+            approves none. This also decides REST access to message content.
+        shard_count: How many shards to run, for an ``AutoShardedClient``.
+        settle_timeout: Seconds each action may wait for the bot's work to
+            finish.
+        start_time: The simulated UTC start time, as an aware ``datetime``.
+            ``None`` starts at 2026-01-01. Supported from 2015-01-01 up to,
+            not including, 2154-05-15 07:35:11.104. Anything else raises
+            ``SetupError``.
+    """
 
     def __init__(
         self,
@@ -709,6 +731,8 @@ class Env:
             self.backend.next_poll_deadline(),
             self.backend.next_scheduled_event_deadline(),
             self.backend.next_entitlement_deadline(),
+            self.backend.next_invite_deadline(),
+            self.backend.next_archive_deadline(),
         )
         return min(
             (
@@ -724,6 +748,8 @@ class Env:
             self.backend.expire_due_polls()
             self.backend.activate_due_scheduled_events()
             self.backend.process_entitlement_deadlines()
+            self.backend.expire_due_invites()
+            self.backend.archive_idle_threads()
 
     def _move_clock(self, target: float) -> None:
         amount = max(0.0, target - self._virtual_time)
@@ -771,8 +797,6 @@ class Env:
         try:
             assert self._loop is not None
             requested = self.now()
-            from datetime import timedelta
-
             requested += timedelta(seconds=amount)
             deadline = self._loop.time() + self.settle_timeout
             await self._advance_to(self._virtual_time + amount, deadline)
@@ -936,15 +960,20 @@ class Env:
         self,
         name: str,
         *,
+        id: int | None = None,
+        created_at: datetime | None = None,
         bot: bool = False,
         system: bool = False,
         global_name: str | None = None,
         discriminator: str = "0",
         public_flags: discord.PublicUserFlags | None = None,
         avatar: str | None = None,
+        locale: str | discord.Locale = "en-US",
     ) -> UserHandle:
         """Create a virtual user.
 
+        Pass ``id`` to pin an exact snowflake or ``created_at`` (aware UTC datetime)
+        to set ``user.created_at`` for account-age checks (mutually exclusive).
         ``bot=True`` makes messages this user posts arrive with
         ``message.author.bot`` set — the way a bot/application account, or a
         webhook (see :meth:`GuildHandle.create_webhook`), appears to the bot
@@ -953,18 +982,23 @@ class Env:
         ``name``/username); ``discriminator`` is the legacy four-digit tag
         (``"0"`` for migrated accounts); ``public_flags`` carries badge flags
         such as ``verified_bot``; ``avatar`` is the avatar image hash
-        (``None`` falls back to a default avatar).
+        (``None`` falls back to a default avatar); ``locale`` sets the user's
+        Discord client locale reported on ``interaction.locale``.
         """
+        normalized_locale = _normalize_locale(locale)
         return UserHandle(
             self,
             self.backend.make_user(
                 name,
+                id=id,
+                created_at=created_at,
                 bot=bot,
                 system=system,
                 global_name=global_name,
                 discriminator=discriminator,
                 public_flags=public_flags.value if public_flags is not None else 0,
                 avatar=avatar,
+                locale=normalized_locale,
             ),
         )
 
@@ -990,6 +1024,91 @@ class Env:
             )
         sku = self.backend.create_sku(name, type=type.value, flags=flags.value, id=id, slug=slug)
         return SKUHandle(self, sku.id)
+
+    def seed_subscription(
+        self,
+        sku: SKUHandle | int,
+        user: UserHandle | MemberActor | int,
+        *,
+        guild: GuildHandle | int | None = None,
+        period: timedelta = timedelta(days=30),
+        status: int = 0,
+        renewal_sku_ids: Sequence[SKUHandle | int] | None = None,
+        canceled_at: datetime | None = None,
+        current_period_start: datetime | None = None,
+        current_period_end: datetime | None = None,
+        country: str | None = None,
+        id: int | None = None,
+        entitlement_type: int = 1,
+    ) -> SubscriptionHandle:
+        """Arrange a subscription and its entitlement without events, including before startup."""
+        from .actors import MemberActor
+
+        sub = self.backend.create_subscription(
+            _fixture_id(self, sku, SKUHandle, "sku"),
+            _fixture_id(self, user, (UserHandle, MemberActor), "user"),
+            guild_id=_fixture_id(self, guild, GuildHandle, "guild") if guild is not None else None,
+            live=False,
+            period=period,
+            status=status,
+            renewal_sku_ids=_sku_ids(self, renewal_sku_ids) if renewal_sku_ids is not None else None,
+            canceled_at=canceled_at,
+            current_period_start=current_period_start,
+            current_period_end=current_period_end,
+            country=country,
+            id=id,
+            entitlement_type=entitlement_type,
+        )
+        return SubscriptionHandle(self, sub.id)
+
+    async def create_subscription(
+        self,
+        sku: SKUHandle | int,
+        user: UserHandle | MemberActor | int,
+        *,
+        guild: GuildHandle | int | None = None,
+        period: timedelta = timedelta(days=30),
+        start_inactive: bool = False,
+        country: str | None = None,
+        id: int | None = None,
+        entitlement_type: int = 1,
+    ) -> SubscriptionHandle:
+        """Buy a subscription for a user, or for ``guild`` with ``user`` as the buyer.
+
+        Emits an inactive CREATE, the entitlement CREATE, then an active UPDATE.
+        ``start_inactive=True`` stops after the first event until ``activate()``.
+        """
+        from .actors import MemberActor
+
+        self._begin_operation("create_subscription")
+        try:
+            if not self._started:
+                raise SetupError("create_subscription requires a running Env")
+            if not isinstance(start_inactive, bool):
+                raise SetupError("start_inactive must be a boolean")
+            sub = self.backend.create_subscription(
+                _fixture_id(self, sku, SKUHandle, "sku"),
+                _fixture_id(self, user, (UserHandle, MemberActor), "user"),
+                guild_id=_fixture_id(self, guild, GuildHandle, "guild") if guild is not None else None,
+                live=True,
+                period=period,
+                status=1,
+                renewal_sku_ids=None,
+                country=country,
+                id=id,
+                entitlement_type=entitlement_type,
+            )
+            if not start_inactive:
+                self.backend.activate_subscription(sub.id)
+            self._mark_mutation()
+            try:
+                await self._settle_internal(dispatch="SUBSCRIPTION_CREATE")
+            except BaseException as error:
+                error.add_note(f"Subscription {sub.id} was committed. Do not retry creation.")
+                raise
+            return SubscriptionHandle(self, sub.id)
+        finally:
+            self._end_operation()
 
     def seed_entitlement(
         self,
@@ -1073,18 +1192,26 @@ class Env:
         self.backend.get_entitlement(entitlement_id)
         return EntitlementHandle(self, entitlement_id)
 
+    def get_subscription(self, subscription_id: int) -> SubscriptionHandle:
+        """Recover a subscription's handle by ID, including after a committed purchase times out."""
+        subscription_id = _fixture_id(self, subscription_id, SubscriptionHandle, "subscription")
+        if subscription_id not in self.backend.subscriptions:
+            raise SetupError(f"no subscription with id {subscription_id}")
+        return SubscriptionHandle(self, subscription_id)
+
     def create_guild(
         self,
         name: str = "Test Guild",
         *,
         id: int | None = None,
+        created_at: datetime | None = None,
         shard_id: int | None = None,
         owner: UserHandle | None = None,
         description: str | None = None,
         verification_level: discord.VerificationLevel | None = None,
         notifications: discord.NotificationLevel | None = None,
         content_filter: discord.ContentFilter | None = None,
-        preferred_locale: str | None = None,
+        preferred_locale: str | discord.Locale | None = None,
         afk_timeout: int | None = None,
         unavailable: bool = False,
         allow_requests: bool = False,
@@ -1093,6 +1220,8 @@ class Env:
 
         Pass ``id`` to pin a known id — e.g. to match a bot that syncs its
         commands to a hardcoded guild id, so ``strict_sync`` can stay on.
+        Pass an aware ``created_at`` datetime to generate a snowflake encoding
+        that creation timestamp (mutually exclusive with ``id``).
         ``shard_id`` creates a snowflake owned by that shard; when both are
         provided they must agree. Pass ``owner`` to make a specific user the
         guild owner (owners bypass every permission check); by default a fresh
@@ -1135,7 +1264,7 @@ class Env:
         if content_filter is not None:
             settings["explicit_content_filter"] = content_filter.value
         if preferred_locale is not None:
-            settings["preferred_locale"] = preferred_locale
+            settings["preferred_locale"] = _normalize_locale(preferred_locale)
         if afk_timeout is not None:
             settings["afk_timeout"] = afk_timeout
         handle = GuildHandle(
@@ -1143,6 +1272,7 @@ class Env:
             self.backend.create_guild(
                 name,
                 id=id,
+                created_at=created_at,
                 owner_id=owner.id if owner is not None else None,
                 shard_id=shard_id,
                 shard_count=self._shard_count,
@@ -1164,11 +1294,15 @@ class Env:
     # ----------------------------------------------------------- diagnostics
 
     def explain_permissions(self, actor: Any, channel: Any) -> dict[str, Any]:
-        """Explain effective bits using JSON-friendly ordered overwrite steps.
+        """Show how a member's permissions in a channel are worked out.
 
-        ``actor`` and ``channel`` accept handles, discord.py objects, or integer
-        IDs. Threads report their requested ID and inherited permission channel.
-        This traces permission bits, not visibility, hierarchy, or REST policy.
+        ``actor`` and ``channel`` accept handles, discord.py objects or IDs.
+        The result has ``actor_id``, ``guild_id``, ``channel_id``,
+        ``permission_channel_id`` (the parent, for a thread), ``effective``
+        (the final bits) and ``steps``. Each step has ``source``, ``before``,
+        ``allow``, ``deny`` and ``after``, where
+        ``after = (before & ~deny) | allow``. It explains permission bits only,
+        not role hierarchy or the rules of a particular request.
         """
         from .backend import permissions
 
@@ -1311,6 +1445,7 @@ def _guard_env_sync(method: Any) -> Any:
 Env.create_user = _guard_env_sync(Env.create_user)  # type: ignore[method-assign]
 Env.create_guild = _guard_env_sync(Env.create_guild)  # type: ignore[method-assign]
 Env.create_sku = _guard_env_sync(Env.create_sku)  # type: ignore[method-assign]
+Env.seed_subscription = _guard_env_sync(Env.seed_subscription)  # type: ignore[method-assign]
 Env.seed_entitlement = _guard_env_sync(Env.seed_entitlement)  # type: ignore[method-assign]
 Env.inject_error = _guard_env_sync(Env.inject_error)  # type: ignore[method-assign]
 Env.clear_injected_errors = _guard_env_sync(Env.clear_injected_errors)  # type: ignore[method-assign]
@@ -1335,12 +1470,13 @@ def _summarize(payload: Any, limit: int = 140) -> str:
 
 
 class run:
-    """``async with simcord.run(bot) as env:`` — attach, fake-login, READY.
+    """Start a bot in a simulated Discord: ``async with simcord.run(bot) as env:``.
 
-    On exit, uninspected bot errors are re-raised as an ``ExceptionGroup``.
-    Error inspection acknowledges only the current prefix. Result handles stay
-    live, while individual mutable payload reads are detached snapshots.
-    Disable teardown checking with ``simcord.run(bot, check_errors=False)``.
+    The bot logs in and receives READY before the block runs. Keyword
+    arguments are the ``Env`` options. On exit the bot shuts down, and errors
+    the test didn't check are raised as an ``ExceptionGroup``. Reading
+    ``env.errors`` checks the errors captured so far. Pass
+    ``check_errors=False`` to skip this.
     """
 
     def __init__(self, bot: discord.Client, **options: Any) -> None:

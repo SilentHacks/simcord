@@ -12,9 +12,10 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any, cast
 
-from ..enums import VOICE_CHANNEL_TYPES, ChannelType
+from ..enums import VOICE_CHANNEL_TYPES, ChannelType, MessageType
 from .cdn import sticker_url
 from .models import (
+    HAS_THREAD_FLAG,
     SKU,
     AuditLogEntry,
     AutoModRule,
@@ -25,11 +26,13 @@ from .models import (
     Invite,
     Member,
     Message,
+    Overwrite,
     Poll,
     Role,
     ScheduledEvent,
     StageInstance,
     Sticker,
+    Subscription,
     User,
     VoiceState,
     Webhook,
@@ -41,6 +44,7 @@ if TYPE_CHECKING:
     from discord.types import (
         channel as channel_types,
     )
+    from discord.types import command as command_types
     from discord.types import (
         guild as guild_types,
     )
@@ -54,6 +58,7 @@ if TYPE_CHECKING:
         role as role_types,
     )
     from discord.types import sku as sku_types
+    from discord.types import subscription as subscription_types
     from discord.types import (
         threads as thread_types,
     )
@@ -62,6 +67,25 @@ if TYPE_CHECKING:
     )
 
     from .state import BackendBase
+
+
+def integration_owners_payload(guild_id: int | None) -> dict[str, str]:
+    """Who installed the app: the guild, or ``"0"`` in the bot's DMs (both recorded)."""
+    return {"0": str(guild_id or 0)}
+
+
+def command_permissions_payload(
+    application_id: str,
+    guild_id: int,
+    command_id: int,
+    permissions: list[command_types.ApplicationCommandPermissions],
+) -> command_types.GuildApplicationCommandPermissions:
+    return {
+        "id": str(command_id),
+        "application_id": application_id,
+        "guild_id": str(guild_id),
+        "permissions": [entry.copy() for entry in permissions],
+    }
 
 
 def sku_payload(sku: SKU) -> sku_types.SKU:
@@ -76,6 +100,24 @@ def sku_payload(sku: SKU) -> sku_types.SKU:
             "flags": sku.flags,
         },
     )
+
+
+def subscription_payload(subscription: Subscription) -> subscription_types.Subscription:
+    renewal = subscription.renewal_sku_ids
+    payload: dict[str, Any] = {
+        "id": str(subscription.id),
+        "user_id": str(subscription.user_id),
+        "sku_ids": [str(sku_id) for sku_id in subscription.sku_ids],
+        "entitlement_ids": [str(item) for item in subscription.entitlement_ids],
+        "renewal_sku_ids": [str(item) for item in renewal] if renewal is not None else None,
+        "current_period_start": subscription.current_period_start.isoformat(),
+        "current_period_end": subscription.current_period_end.isoformat(),
+        "status": subscription.status,
+        "canceled_at": subscription.canceled_at.isoformat() if subscription.canceled_at else None,
+    }
+    if subscription.country is not None:
+        payload["country"] = subscription.country
+    return cast("subscription_types.Subscription", payload)
 
 
 def entitlement_payload(entitlement: Entitlement, *, interaction: bool = False) -> sku_types.Entitlement:
@@ -120,7 +162,7 @@ def user_payload(user: User) -> user_types.User:
             "public_flags": user.public_flags,
             "verified": True,
             "mfa_enabled": False,
-            "locale": "en-US",
+            "locale": user.locale,
             "flags": 0,
         },
     )
@@ -146,6 +188,7 @@ def role_payload(role: Role) -> role_types.Role:
             "flags": 0,
             "icon": None,
             "unicode_emoji": None,
+            **({"tags": {"bot_id": str(role.bot_id)}} if role.bot_id is not None else {}),
         },
     )
 
@@ -176,11 +219,13 @@ def member_payload(
     return cast("member_types.MemberWithUser", payload)
 
 
-def overwrite_payloads(channel: Channel) -> list[dict[str, Any]]:
-    return [
-        {"id": str(o.target_id), "type": o.type, "allow": str(o.allow), "deny": str(o.deny)}
-        for o in channel.overwrites
-    ]
+def overwrite_payload(overwrite: Overwrite) -> dict[str, Any]:
+    return {
+        "id": str(overwrite.target_id),
+        "type": overwrite.type,
+        "allow": str(overwrite.allow),
+        "deny": str(overwrite.deny),
+    }
 
 
 def channel_payload(backend: BackendBase, channel: Channel) -> channel_types.GuildChannel:
@@ -191,7 +236,7 @@ def channel_payload(backend: BackendBase, channel: Channel) -> channel_types.Gui
         "type": channel.type,
         "name": channel.name,
         "position": channel.position,
-        "permission_overwrites": overwrite_payloads(channel),
+        "permission_overwrites": [overwrite_payload(o) for o in channel.overwrites],
         "parent_id": str(channel.parent_id) if channel.parent_id else None,
         "topic": channel.topic,
         "rate_limit_per_user": channel.rate_limit_per_user,
@@ -204,10 +249,16 @@ def channel_payload(backend: BackendBase, channel: Channel) -> channel_types.Gui
         payload["bitrate"] = channel.bitrate
         payload["user_limit"] = channel.user_limit
         payload["rtc_region"] = channel.rtc_region
+        payload["video_quality_mode"] = channel.video_quality_mode
+    if channel.default_auto_archive_duration is not None:
+        payload["default_auto_archive_duration"] = channel.default_auto_archive_duration
+    if channel.default_thread_rate_limit_per_user:
+        payload["default_thread_rate_limit_per_user"] = channel.default_thread_rate_limit_per_user
     if channel.type == ChannelType.FORUM:
-        payload["default_auto_archive_duration"] = 4320
         payload["available_tags"] = list(channel.available_tags)
         payload["default_reaction_emoji"] = channel.default_reaction_emoji
+        payload["default_sort_order"] = channel.default_sort_order
+        payload["default_forum_layout"] = channel.default_forum_layout
     if channel.type == ChannelType.DM:
         payload["recipients"] = [user_payload(backend.users[uid]) for uid in channel.recipient_ids]
         payload.pop("name")
@@ -217,6 +268,7 @@ def channel_payload(backend: BackendBase, channel: Channel) -> channel_types.Gui
 
 
 def thread_payload(backend: BackendBase, thread: Channel) -> thread_types.Thread:
+    """A thread, with the bot's own thread-member object when it has joined."""
     meta = thread.thread_metadata
     assert meta is not None
     return cast(
@@ -231,8 +283,8 @@ def thread_payload(backend: BackendBase, thread: Channel) -> thread_types.Thread
             "last_message_id": str(thread.last_message_id) if thread.last_message_id else None,
             "rate_limit_per_user": thread.rate_limit_per_user,
             "message_count": thread.message_count,
-            "member_count": len(thread.thread_members),
-            "total_message_sent": thread.message_count,
+            "member_count": min(len(thread.thread_members), 50),
+            "total_message_sent": thread.total_message_sent,
             "applied_tags": [str(t) for t in thread.applied_tags],
             "flags": thread.flags,
             "thread_metadata": {
@@ -243,17 +295,30 @@ def thread_payload(backend: BackendBase, thread: Channel) -> thread_types.Thread
                 "create_timestamp": meta.create_timestamp,
                 **({"invitable": meta.invitable} if thread.type == ChannelType.PRIVATE_THREAD else {}),
             },
+            **(
+                {"member": thread_member_payload(thread, backend.bot_user.id)}
+                if backend.bot_user.id in thread.thread_members
+                else {}
+            ),
         },
     )
 
 
-def thread_member_payload(thread: Channel, user_id: int) -> dict[str, Any]:
-    return {
+def thread_member_payload(
+    thread: Channel, user_id: int, *, backend: BackendBase | None = None
+) -> dict[str, Any]:
+    """A thread member; pass ``backend`` to include the server member, if they still are one."""
+    payload: dict[str, Any] = {
         "id": str(thread.id),
         "user_id": str(user_id),
         "join_timestamp": thread.thread_members[user_id],
         "flags": 0,
     }
+    if backend is not None and thread.guild_id is not None:
+        guild = backend.get_guild(thread.guild_id)
+        if user_id in guild.members:
+            payload["member"] = member_payload(backend, guild, guild.members[user_id])
+    return payload
 
 
 def thread_list_payload(
@@ -285,12 +350,16 @@ def emoji_payload(emoji: str) -> dict[str, Any]:
     return {"id": None, "name": emoji}
 
 
-def message_payload(
-    backend: BackendBase,
-    message: Message,
-    *,
-    for_user: int | None = None,
-) -> message_types.Message:
+#: Discord documents ``referenced_message`` for these types only.
+_REFERENCING_TYPES = (
+    MessageType.REPLY,
+    MessageType.THREAD_STARTER_MESSAGE,
+    MessageType.CONTEXT_MENU_COMMAND,
+)
+
+
+def message_payload(backend: BackendBase, message: Message) -> message_types.Message:
+    """A message as the bot sees it: every payload, in a response or an event, goes to the bot."""
     channel = backend.channels[message.channel_id]
     author: dict[str, Any] = dict(user_payload(backend.users[message.author_id]))
     if message.author_name is not None:
@@ -320,12 +389,12 @@ def message_payload(
         ],
         "type": message.type,
         "flags": message.flags,
-        "nonce": None,
+        "nonce": message.nonce,
         "reactions": [
             {
                 "emoji": emoji_payload(r.emoji),
                 "count": len(r.user_ids),
-                "me": for_user in r.user_ids if for_user is not None else False,
+                "me": backend.bot_user.id in r.user_ids,
                 "count_details": {"normal": len(r.user_ids), "burst": 0},
                 "me_burst": False,
                 "burst_colors": [],
@@ -351,25 +420,39 @@ def message_payload(
         reference = {
             "channel_id": str(metadata.referenced_channel_id or message.channel_id),
             "message_id": str(metadata.referenced_message_id),
+            **({"guild_id": str(channel.guild_id)} if channel.guild_id is not None else {}),
         }
+    elif metadata is not None and message.type == MessageType.THREAD_CREATED:
+        # Discord points this notice at the thread itself, not at a message.
+        reference = {"guild_id": str(channel.guild_id), "channel_id": str(metadata.channel_id)}
     if reference is not None:
         if message.snapshots:
             payload["message_snapshots"] = deepcopy(message.snapshots)
         payload["message_reference"] = {
             key: value for key, value in reference.items() if key != "fail_if_not_exists"
         }
-        if reference.get("type", 0) == 0:
+        if channel.guild_id is not None and reference.get("type", 0) == 0:
+            payload["message_reference"].setdefault("guild_id", str(channel.guild_id))
+        if message.type in _REFERENCING_TYPES and "message_id" in reference:
             referenced = backend.messages.get(int(reference.get("channel_id", message.channel_id)), {}).get(
                 int(reference["message_id"])
             )
-            if referenced is not None:
+            # Null says the original is gone; leaving the field out says Discord did not look.
+            if referenced is None:
+                payload["referenced_message"] = None
+            elif not referenced.is_ephemeral:
                 payload["referenced_message"] = message_payload(backend, referenced)
+    thread = backend.channels.get(message.id) if message.flags & HAS_THREAD_FLAG else None
+    if thread is not None:
+        payload["thread"] = thread_payload(backend, thread)
     if message.interaction_metadata is not None:
         payload["interaction_metadata"] = dict(message.interaction_metadata)
     if message.webhook_id is not None:
         payload["webhook_id"] = str(message.webhook_id)
+    if message.application_id is not None:
+        payload["application_id"] = str(message.application_id)
     if message.poll is not None:
-        payload["poll"] = poll_payload(message.poll, for_user=for_user)
+        payload["poll"] = poll_payload(message.poll, for_user=backend.bot_user.id)
     return cast("message_types.Message", payload)
 
 
@@ -408,12 +491,12 @@ def _poll_media(text: str | None, emoji: str | None) -> dict[str, Any]:
     return media
 
 
-def poll_payload(poll: Poll, *, for_user: int | None = None) -> dict[str, Any]:
+def poll_payload(poll: Poll, *, for_user: int) -> dict[str, Any]:
     counts = [
         {
             "id": answer.answer_id,
             "count": len(poll.votes.get(answer.answer_id, set())),
-            "me_voted": for_user is not None and for_user in poll.votes.get(answer.answer_id, set()),
+            "me_voted": for_user in poll.votes.get(answer.answer_id, set()),
         }
         for answer in poll.answers
     ]
@@ -430,7 +513,12 @@ def poll_payload(poll: Poll, *, for_user: int | None = None) -> dict[str, Any]:
     }
 
 
-def guild_payload(backend: BackendBase, guild: Guild) -> guild_types.Guild:
+def _approximate_counts(guild: Guild) -> dict[str, int]:
+    """Discord's ``with_counts`` fields. Nobody has a presence here, so nobody counts as online."""
+    return {"approximate_member_count": len(guild.members), "approximate_presence_count": 0}
+
+
+def guild_payload(backend: BackendBase, guild: Guild, *, with_counts: bool = False) -> guild_types.Guild:
     """Full guild resource, independent of the GUILD_CREATE dispatch reason."""
     return cast(
         "guild_types.Guild",
@@ -460,7 +548,7 @@ def guild_payload(backend: BackendBase, guild: Guild) -> guild_types.Guild:
             "public_updates_channel_id": (
                 str(guild.public_updates_channel_id) if guild.public_updates_channel_id is not None else None
             ),
-            "vanity_url_code": None,
+            "vanity_url_code": guild.vanity_url_code,
             "application_id": None,
             "max_members": 500000,
             "max_presences": None,
@@ -485,6 +573,7 @@ def guild_payload(backend: BackendBase, guild: Guild) -> guild_types.Guild:
             ],
             "soundboard_sounds": [],
             "premium_progress_bar_enabled": False,
+            **(_approximate_counts(guild) if with_counts else {}),
         },
     )
 
@@ -497,19 +586,28 @@ def guild_create_payload(backend: BackendBase, guild: Guild, *, joining: bool = 
     return payload
 
 
-def webhook_payload(backend: BackendBase, webhook: Webhook, *, include_token: bool = True) -> dict[str, Any]:
+def webhook_payload(
+    backend: BackendBase, webhook: Webhook, *, include_token: bool = True, include_user: bool = True
+) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "id": str(webhook.id),
-        "type": 1,
+        "type": 1 if webhook.source_channel_id is None else 2,
         "channel_id": str(webhook.channel_id),
         "guild_id": str(webhook.guild_id) if webhook.guild_id else None,
         "name": webhook.name,
         "avatar": None,
-        "application_id": None,
-        "user": user_payload(backend.users[webhook.creator_id]),
+        "application_id": str(webhook.application_id) if webhook.application_id is not None else None,
     }
-    if include_token:
+    if include_user:
+        payload["user"] = user_payload(backend.users[webhook.creator_id])
+    if include_token and webhook.token is not None:
         payload["token"] = webhook.token
+    source = backend.channels.get(webhook.source_channel_id or 0)
+    guild = backend.guilds.get(source.guild_id or 0) if source is not None else None
+    # Discord leaves both out once the webhook's creator can no longer reach the followed server.
+    if source is not None and guild is not None:
+        payload["source_guild"] = {"id": str(guild.id), "name": guild.name, "icon": None}
+        payload["source_channel"] = {"id": str(source.id), "name": source.name}
     return payload
 
 
@@ -517,7 +615,7 @@ def audit_log_entry_payload(entry: AuditLogEntry) -> dict[str, Any]:
     return {
         "id": str(entry.id),
         "action_type": entry.action_type,
-        "user_id": str(entry.user_id),
+        "user_id": str(entry.user_id) if entry.user_id is not None else None,
         "target_id": str(entry.target_id) if entry.target_id is not None else None,
         "reason": entry.reason,
         "changes": list(entry.changes),
@@ -525,22 +623,151 @@ def audit_log_entry_payload(entry: AuditLogEntry) -> dict[str, Any]:
     }
 
 
-def audit_log_payload(backend: BackendBase, entries: list[AuditLogEntry]) -> dict[str, Any]:
-    """A GET /audit-logs response: entries (newest first) plus referenced users."""
-    user_ids: set[int] = set()
-    for entry in entries:
-        user_ids.add(entry.user_id)
-        if entry.target_id is not None and entry.target_id in backend.users:
-            user_ids.add(entry.target_id)
+#: Each resource's payload fields that audit-log changes report, under Discord's own names.
+_AUDIT_FIELDS: dict[type, tuple[str, ...]] = {
+    Guild: (
+        "name",
+        "description",
+        "preferred_locale",
+        "afk_channel_id",
+        "afk_timeout",
+        "system_channel_id",
+        "rules_channel_id",
+        "public_updates_channel_id",
+        "verification_level",
+        "default_message_notifications",
+        "explicit_content_filter",
+    ),
+    Channel: (
+        "name",
+        "type",
+        "topic",
+        "parent_id",
+        "permission_overwrites",
+        "rate_limit_per_user",
+        "bitrate",
+        "user_limit",
+        "rtc_region",
+        "video_quality_mode",
+        "default_auto_archive_duration",
+        "default_thread_rate_limit_per_user",
+        "default_reaction_emoji",
+        "default_sort_order",
+        "default_forum_layout",
+        "available_tags",
+        "applied_tags",
+        "flags",
+        "archived",
+        "locked",
+        "auto_archive_duration",
+        "invitable",
+    ),
+    Overwrite: ("id", "type", "allow", "deny"),
+    Member: ("nick", "mute", "deaf", "communication_disabled_until"),
+    Role: ("name", "permissions", "color", "colors", "hoist", "mentionable"),
+    Invite: ("code", "channel_id", "inviter_id", "max_uses", "uses", "max_age", "temporary"),
+    Webhook: ("name", "type", "channel_id", "application_id"),
+    GuildEmoji: ("name", "roles"),
+    Sticker: ("name", "description", "tags", "type", "format_type", "available"),
+    StageInstance: ("topic", "privacy_level"),
+    ScheduledEvent: (
+        "name",
+        "description",
+        "channel_id",
+        "privacy_level",
+        "scheduled_start_time",
+        "scheduled_end_time",
+        "status",
+        "entity_type",
+        "entity_metadata",
+    ),
+    AutoModRule: (
+        "name",
+        "event_type",
+        "trigger_type",
+        "trigger_metadata",
+        "actions",
+        "enabled",
+        "exempt_roles",
+        "exempt_channels",
+    ),
+}
+
+
+def audit_fields(backend: BackendBase, resource: Any) -> dict[str, Any]:
+    """A snapshot of what the audit log can say about ``resource``."""
+    payload: dict[str, Any]
+    match resource:
+        case Guild():
+            payload = dict(guild_payload(backend, resource))
+        case Channel():
+            payload = dict(channel_payload(backend, resource))
+            payload.update(payload.get("thread_metadata", {}))
+            if not resource.is_thread:
+                # discord.py matches the overwrite kind against "0" and "1" here.
+                payload["permission_overwrites"] = [
+                    {**overwrite, "type": str(int(overwrite["type"]))}
+                    for overwrite in payload.get("permission_overwrites", [])
+                ]
+        case Overwrite():
+            payload = overwrite_payload(resource)
+        case Member():
+            payload = {**vars(resource), "communication_disabled_until": resource.timed_out_until}
+        case Role():
+            payload = dict(role_payload(resource))
+        case Invite():
+            payload = {**invite_payload(backend, resource), "inviter_id": str(resource.inviter_id)}
+        case Webhook():
+            payload = webhook_payload(backend, resource)
+        case GuildEmoji():
+            payload = guild_emoji_payload(backend, resource)
+        case Sticker():
+            payload = sticker_payload(backend, resource)
+        case StageInstance():
+            payload = stage_instance_payload(resource)
+        case ScheduledEvent():
+            payload = scheduled_event_payload(backend, resource)
+        case AutoModRule():
+            payload = auto_mod_rule_payload(backend, resource)
+        case _:
+            raise TypeError(f"{type(resource).__name__} has no audit-log fields")
+    return deepcopy({key: payload[key] for key in _AUDIT_FIELDS[type(resource)] if key in payload})
+
+
+def audit_log_payload(backend: BackendBase, guild: Guild, entries: list[AuditLogEntry]) -> dict[str, Any]:
+    """A GET /audit-logs response in the requested order, plus the objects it refers to."""
+    ids = {id_ for entry in entries for id_ in (entry.user_id, entry.target_id) if id_ is not None}
+    # An overwrite entry names its role or member in the options.
+    ids |= {int(entry.options["id"]) for entry in entries if "id" in entry.options}
+    for change in (change for entry in entries for change in entry.changes):
+        for value in (change.get("old_value"), change.get("new_value")):
+            if value is not None and change["key"] == "inviter_id":
+                ids.add(int(value))
+            elif value is not None and change["key"] == "permission_overwrites":
+                ids |= {int(overwrite["id"]) for overwrite in value}
     return {
-        "audit_log_entries": [audit_log_entry_payload(e) for e in reversed(entries)],
-        "users": [user_payload(backend.users[uid]) for uid in user_ids if uid in backend.users],
+        "audit_log_entries": [audit_log_entry_payload(e) for e in entries],
+        "users": [user_payload(user) for uid, user in backend.users.items() if uid in ids],
         "integrations": [],
-        "webhooks": [],
-        "threads": [],
+        "webhooks": [
+            webhook_payload(backend, webhook, include_token=False)
+            for webhook in backend.webhooks.values()
+            if webhook.id in ids
+        ],
+        "threads": [
+            thread_payload(backend, backend.channels[thread_id])
+            for thread_id in guild.thread_ids
+            if thread_id in ids
+        ],
         "application_commands": [],
-        "auto_moderation_rules": [],
-        "guild_scheduled_events": [],
+        "auto_moderation_rules": [
+            auto_mod_rule_payload(backend, rule) for rule in guild.auto_mod_rules.values() if rule.id in ids
+        ],
+        "guild_scheduled_events": [
+            scheduled_event_payload(backend, event)
+            for event in guild.scheduled_events.values()
+            if event.id in ids
+        ],
     }
 
 
@@ -590,7 +817,16 @@ def voice_state_payload(
     return payload
 
 
-def invite_payload(backend: BackendBase, invite: Invite, *, with_inviter: bool = True) -> dict[str, Any]:
+def invite_payload(
+    backend: BackendBase,
+    invite: Invite,
+    *,
+    with_inviter: bool = True,
+    with_metadata: bool = True,
+    with_guild: bool = True,
+    with_counts: bool = False,
+) -> dict[str, Any]:
+    guild = backend.get_guild(invite.guild_id)
     channel = backend.channels.get(invite.channel_id)
     payload: dict[str, Any] = {
         "code": invite.code,
@@ -601,13 +837,29 @@ def invite_payload(backend: BackendBase, invite: Invite, *, with_inviter: bool =
             "name": channel.name if channel else None,
             "type": channel.type if channel else 0,
         },
-        "created_at": invite.created_at,
-        "uses": invite.uses,
-        "max_uses": invite.max_uses,
-        "max_age": invite.max_age,
-        "temporary": invite.temporary,
         "expires_at": invite.expires_at,
     }
+    if with_guild:
+        payload["guild"] = {
+            "id": str(guild.id),
+            "name": guild.name,
+            "splash": None,
+            "banner": None,
+            "description": guild.description,
+            "icon": None,
+            "features": [],
+            "verification_level": guild.verification_level,
+            "vanity_url_code": guild.vanity_url_code,
+            "premium_subscription_count": 0,
+        }
+    if with_counts:
+        payload |= _approximate_counts(guild)
+    if with_metadata:
+        payload["created_at"] = invite.created_at
+        payload["uses"] = invite.uses
+        payload["max_uses"] = invite.max_uses
+        payload["max_age"] = invite.max_age
+        payload["temporary"] = invite.temporary
     if with_inviter and invite.inviter_id in backend.users:
         payload["inviter"] = user_payload(backend.users[invite.inviter_id])
     return payload

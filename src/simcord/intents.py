@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import discord
 
+from .backend.models import EPHEMERAL_FLAG
 from .components import component_mentions
 
 if TYPE_CHECKING:
@@ -113,13 +114,38 @@ EVENT_INTENTS: dict[str, tuple[str, str | None]] = {
 }
 
 
-def required_intent(event: str, payload: Mapping[str, Any]) -> str | None:
+#: Gateway event -> (scope, permission_alternatives).
+#: Scope is ``"guild"`` or ``"channel"``; holding any single permission in the
+#: tuple authorizes delivery (owner and administrator pass automatically via
+#: ``Backend.compute_permissions``).
+#: Mirrors https://discord.com/developers/docs/events/gateway-events.
+EVENT_PERMISSIONS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "GUILD_AUDIT_LOG_ENTRY_CREATE": ("guild", ("view_audit_log",)),
+    "GUILD_BAN_ADD": ("guild", ("ban_members", "view_audit_log")),
+    "GUILD_BAN_REMOVE": ("guild", ("ban_members", "view_audit_log")),
+    "INVITE_CREATE": ("channel", ("manage_channels",)),
+    "INVITE_DELETE": ("channel", ("manage_channels",)),
+    "AUTO_MODERATION_RULE_CREATE": ("guild", ("manage_guild",)),
+    "AUTO_MODERATION_RULE_UPDATE": ("guild", ("manage_guild",)),
+    "AUTO_MODERATION_RULE_DELETE": ("guild", ("manage_guild",)),
+    "AUTO_MODERATION_ACTION_EXECUTION": ("guild", ("manage_guild",)),
+}
+
+
+def required_intent(event: str, payload: Mapping[str, Any], *, bot_id: int | None = None) -> str | None:
     """The :class:`discord.Intents` flag name gating delivery of ``event``.
 
     Returns ``None`` for events that are always delivered. Context (guild vs
     DM) is decided by the presence of ``guild_id`` in the payload, as on the
-    real gateway.
+    real gateway. Current-user ``GUILD_MEMBER_UPDATE`` bypasses ``members``,
+    and ephemeral message events are tied to ``dm_messages``.
     """
+    if event == "GUILD_MEMBER_UPDATE" and bot_id is not None:
+        user = payload.get("user")
+        if isinstance(user, Mapping) and str(user.get("id")) == str(bot_id):
+            return None
+    if event in ("MESSAGE_CREATE", "MESSAGE_UPDATE") and int(payload.get("flags") or 0) & EPHEMERAL_FLAG:
+        return "dm_messages"
     spec = EVENT_INTENTS.get(event)
     if spec is None:
         return None
@@ -127,6 +153,71 @@ def required_intent(event: str, payload: Mapping[str, Any]) -> str | None:
     if dm_intent is not None and payload.get("guild_id") is None:
         return dm_intent
     return guild_intent
+
+
+def missing_event_permission(
+    backend: BackendBase, event: str, payload: Mapping[str, Any], bot_id: int
+) -> str | None:
+    """Return a drop reason if ``bot_id`` lacks permission for ``event``, else ``None``."""
+    spec = EVENT_PERMISSIONS.get(event)
+    if spec is None:
+        return None
+    guild_id_raw = payload.get("guild_id")
+    if guild_id_raw is None:
+        return None
+    guild_id = int(guild_id_raw)
+    if guild_id not in backend.guilds:
+        return f"requires {' or '.join(spec[1])}"
+    scope, alternatives = spec
+    channel_id: int | None = None
+    if scope == "channel" and payload.get("channel_id") is not None:
+        candidate = int(payload["channel_id"])
+        if candidate in backend.channels:
+            channel_id = candidate
+    effective = backend.compute_permissions(guild_id, bot_id, channel_id)
+    mask = 0
+    for name in alternatives:
+        mask |= getattr(discord.Permissions, name).flag
+    if effective & mask:
+        return None
+    return "requires " + " or ".join(alternatives)
+
+
+def filter_thread_members_update(payload: MutableMapping[str, Any], bot_id: int) -> bool:
+    """Without ``members`` intent, only report the current bot's own join/leave.
+
+    Returns whether any membership change remains for delivery.
+    """
+    bot_snowflake = str(bot_id)
+    if "added_members" in payload:
+        kept = [
+            member
+            for member in payload["added_members"] or ()
+            if isinstance(member, Mapping) and str(member.get("user_id")) == bot_snowflake
+        ]
+        if kept:
+            payload["added_members"] = kept
+        else:
+            payload.pop("added_members")
+    if "removed_member_ids" in payload:
+        kept_ids = [uid for uid in payload["removed_member_ids"] or () if str(uid) == bot_snowflake]
+        if kept_ids:
+            payload["removed_member_ids"] = kept_ids
+        else:
+            payload.pop("removed_member_ids")
+    return bool(payload.get("added_members") or payload.get("removed_member_ids"))
+
+
+def censor_auto_mod_action(payload: MutableMapping[str, Any]) -> bool:
+    """Strip user-text fields from ``AUTO_MODERATION_ACTION_EXECUTION`` without ``message_content``."""
+    censored = False
+    if payload.get("content"):
+        payload["content"] = ""
+        censored = True
+    if payload.get("matched_content") is not None:
+        payload["matched_content"] = None
+        censored = True
+    return censored
 
 
 def missing_privileged_intents(declared: discord.Intents, approved: discord.Intents) -> list[str]:

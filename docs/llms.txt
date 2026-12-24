@@ -1,63 +1,51 @@
 # SimCord
 
-> SimCord is an offline integration-testing framework for discord.py bots. It runs a real discord.py Client, Bot, AutoShardedClient, or AutoShardedBot against an in-memory Discord implementation. Tests need no bot token, network connection, or Discord test server.
-
-Use SimCord when an AI coding agent creates or changes a discord.py bot. It gives the agent deterministic behavioral feedback through pytest instead of relying on guessed mocks.
+> SimCord tests discord.py bots offline. It runs a real discord.py Client, Bot, AutoShardedClient or AutoShardedBot against an in-memory Discord. Tests need no token, network connection or test server.
 
 ## Start here
 
-- [AI coding agents](https://simcord.readthedocs.io/guides/ai-coding-agents/): Agent workflow, project instructions, and acceptance checks.
-- [Quickstart](https://simcord.readthedocs.io/quickstart/): Install SimCord and run the first test.
-- [Core concepts](https://simcord.readthedocs.io/concepts/): Builders arrange state, actors perform user actions, and queries inspect real discord.py objects.
-- [API reference](https://simcord.readthedocs.io/api/): Public Python interfaces.
-- [Parity matrix](https://simcord.readthedocs.io/parity-matrix/): Exact implemented and unsupported Discord behavior.
+- [Quickstart](https://simcord.readthedocs.io/en/latest/quickstart/): test a prefix command, a slash command and a button.
+- [How SimCord works](https://simcord.readthedocs.io/en/latest/concepts/): builders arrange the world, actors act as users, queries check the result.
+- [AI coding agents](https://simcord.readthedocs.io/en/latest/guides/ai-coding-agents/): instructions to give an agent, and a working loop.
+- [API reference](https://simcord.readthedocs.io/en/latest/api/)
+- [Discord coverage](https://simcord.readthedocs.io/en/latest/parity-matrix/): what is simulated, the rules requests follow, and what isn't supported.
 
-## Common tasks
+## Guides
 
-- [Test a discord.py bot with pytest](https://simcord.readthedocs.io/guides/testing-discord-py-bots/)
-- [Test without a token or test server](https://simcord.readthedocs.io/guides/test-without-token/)
-- [Test slash commands and interactions](https://simcord.readthedocs.io/guides/testing-slash-commands/): actors enforce command visibility; use `available_commands()` to inspect visible leaf invocations, and `UserHandle.slash()` / `.autocomplete()` for bot DMs.
-- [Choose simulation instead of mocks](https://simcord.readthedocs.io/guides/mocks-vs-simulation/)
-- [Component preview and screenshots](https://simcord.readthedocs.io/guides/preview/): Protocol 3, the Conversation-layout slash-command picker (`window.simcordPreview.commandPicker`), the page-authorized `GET /api/commands` catalog, bounded authorized navigation, typed receipts, and capture geometry.
-- [SKUs and entitlements](https://simcord.readthedocs.io/guides/monetization/): Explicit catalog/history/live fixtures, calibrated REST fields/errors, cross-tier sandbox conflicts, guild-first access, directional pagination and raw history traversal; consume/replay/restart. Observations, fixture policies and unverified boundaries are separate; billing and subscription reporting/events are unsupported.
-- [Recipes](https://simcord.readthedocs.io/cookbook/)
+- [Slash and context-menu commands](https://simcord.readthedocs.io/en/latest/guides/testing-slash-commands/)
+- [Responding to interactions](https://simcord.readthedocs.io/en/latest/guides/interactions/)
+- [Buttons, selects and modals](https://simcord.readthedocs.io/en/latest/guides/components/)
+- [Messages, embeds and files](https://simcord.readthedocs.io/en/latest/guides/messages/)
+- [Permissions and roles](https://simcord.readthedocs.io/en/latest/guides/permissions/)
+- [Threads, reactions and DMs](https://simcord.readthedocs.io/en/latest/guides/threads-reactions-dms/)
+- [Moderation and guild features](https://simcord.readthedocs.io/en/latest/guides/moderation-and-guild/)
+- [Premium features](https://simcord.readthedocs.io/en/latest/guides/monetization/)
+- [Time, cooldowns and tasks](https://simcord.readthedocs.io/en/latest/guides/time-control/)
+- [Gateway events and intents](https://simcord.readthedocs.io/en/latest/guides/intents/)
+- [Fixtures and configuration](https://simcord.readthedocs.io/en/latest/guides/fixtures/)
+- [Why a test failed](https://simcord.readthedocs.io/en/latest/guides/diagnostics/)
+- [Run tests in CI without a token](https://simcord.readthedocs.io/en/latest/guides/test-without-token/)
+- [Recipes](https://simcord.readthedocs.io/en/latest/cookbook/)
+- [Preview](https://simcord.readthedocs.io/en/latest/guides/preview/): see the bot's messages in a local browser page, take screenshots, read structured snapshots.
+- [Preview protocol](https://simcord.readthedocs.io/en/latest/reference/preview-protocol/): snapshot keys, actions, endpoints and limits.
+- [Upgrading](https://simcord.readthedocs.io/en/latest/upgrading/): what to change when a test fails after an upgrade.
 
-## Installation
+## Setup
 
 ```bash
 python -m pip install "simcord[pytest]"
 ```
 
-The tested bot must be constructible without calling `bot.run()`. Provide a pytest fixture named `simcord_bot` that returns a fresh bot. Use the built-in `simcord_env` fixture in tests.
+Set `asyncio_mode = "auto"` for pytest. Build the bot in a function instead of at import time. Define a pytest fixture named `simcord_bot` that returns a new bot, then use the `simcord_env` fixture in tests.
 
-## Ground rules for agents
+## Rules for agents
 
-- Exercise observable bot behavior through SimCord actors rather than directly calling command callbacks.
-- Assert on real objects in the bot cache or SimCord handles.
-- Keep tests offline. Never request or invent a Discord token.
-- Check the parity matrix before assuming a Discord route or event is implemented.
-- Treat `RouteNotImplemented` as a visible parity gap, not as permission to fake success.
-- SimCord requires Python >=3.11, tests Python 3.11–3.14, and declares discord.py
-  >=2.7.1,<3. Locked CI tests discord.py 2.7.1; a separate weekly workflow runs
-  against upstream `master`, not every released 2.x version.
-- In 2.0, dispatched handlers join runnable bot work. Declare intentional external
-  waits with `await env.external_wait(awaitable, reason="...")`; unknown waits time
-  out with diagnostics and can be recovered by a later operation or `env.settle()`.
-  Public operations reject overlap before mutating state.
-- `Env.now()` is aware virtual UTC. Direct `simcord.run` and the pytest test-call hook select supported SDK clocks; manual lifecycle uses `with env.time_context():`. Inject `env.now` into application clocks rather than patching global datetime. One live Env per event loop.
-- Preview snapshots use protocol 3: `messageIndex` is a separate authorized page of at most 50
-  summaries; `messages` holds full authorized projections. Queries are NFC/case-folded plain text
-  (at most 128 Unicode code points); denied and deleted exact IDs have the same unavailable result.
-  Entity candidates are control-scoped, paged to at most 50, and keep separately authorized selected
-  values; raw entity `component.default_values` are not projected. Protocol 2 has no compatibility
-  shim. Read `window.simcordPreview` as immutable schema 1 / protocol 3 status; readiness, completion,
-  publication, transport, actual visibility and projected IDs are separate. Never share private
-  snapshots, recipes, captures, capability URLs or reference images; Copy/Download support reports
-  use an allowlist. Preview is not calibration/accessibility-certified; 3.0 releases with an explicit maintainer evidence-gate waiver.
-
-## Migrating from 1.x
-
-- Replace implicit or coroutine-name parking with `env.external_wait(..., reason="...")`.
-- To avoid production coupling, inject the test environment's wait adapter only in
-  tests and use the normal awaitable in production, or keep indefinite waits outside
-  dispatched handlers in your application's supervisor.
+- Drive the bot through actors (`member.send`, `member.slash`, `member.click`), not by calling command callbacks.
+- Assert on real discord.py objects and SimCord handles.
+- Keep tests offline. Never ask for or invent a Discord token.
+- `RouteNotImplemented` and `UnsupportedField` mean SimCord doesn't simulate something. Don't fake a success around them; check the coverage page.
+- Errors the bot raises fail the test, even when the bot's own error handler dealt with them. Check expected ones with `simcord.assert_error(env, ...)`.
+- Every action waits until the bot has finished. Don't sleep; move the clock with `await env.advance_time(seconds)`. Use `env.now()` for the simulated time.
+- A bot that waits for something outside Discord must say so with `await env.external_wait(awaitable, reason="...")`; other waits time out.
+- `preview.snapshot()` returns the page's data as JSON (protocol 3): the focused message is `snapshot["messages"][snapshot["targetId"]]`.
+- SimCord supports Python 3.11 or later and discord.py 2.7.1 or later 2.x releases.

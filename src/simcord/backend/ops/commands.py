@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any
 
 from ...enums import AppCommandType
-from .. import errors
+from .. import errors, serializers
 from ..command_access import command_access
 from ..models import Interaction
 from .base import BackendBase
+
+if TYPE_CHECKING:
+    from discord.types.command import ApplicationCommandPermissions
 
 COMMAND_FIELDS = (
     "name",
@@ -25,16 +29,39 @@ COMMAND_FIELDS = (
 )
 
 
+def _bad_length(minimum: int, maximum: int) -> dict[str, Any]:
+    if minimum:
+        code, message = "BASE_TYPE_BAD_LENGTH", f"Must be between {minimum} and {maximum} in length."
+    else:
+        code, message = "BASE_TYPE_MAX_LENGTH", f"Must be {maximum} or fewer in length."
+    return {"_errors": [{"code": code, "message": message}]}
+
+
+def _check_lengths(item: dict[str, Any], **limits: tuple[int, int]) -> None:
+    """Check named strings of a command, option or choice, and their translations."""
+    for name, (minimum, maximum) in limits.items():
+        for value in (item.get(name), *(item.get(f"{name}_localizations") or {}).values()):
+            if isinstance(value, str) and not minimum <= len(value) <= maximum:
+                raise errors.invalid_form_body(errors={name: _bad_length(minimum, maximum)})
+
+
+def _text_size(item: dict[str, Any]) -> int:
+    """The characters Discord counts towards a command's size: the longest translation of each."""
+    size = len(item["value"]) if isinstance(item.get("value"), str) else 0
+    for name in ("name", "description"):
+        texts = (item.get(name) or "", *(item.get(f"{name}_localizations") or {}).values())
+        size += max(len(text) for text in texts)
+    return size + sum(_text_size(child) for key in ("options", "choices") for child in item.get(key) or ())
+
+
 def _prepare_options(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if len(options) > 25:
-        raise errors.invalid_form_body(
-            errors={
-                "_errors": [{"code": "BASE_TYPE_MAX_LENGTH", "message": "Must be 25 or fewer in length."}]
-            }
-        )
+        raise errors.invalid_form_body(errors=_bad_length(0, 25))
     prepared = []
     optional_seen = False
     for index, option in enumerate(options):
+        if not isinstance(option, dict):
+            raise errors.invalid_form_body("Command options must be objects")
         required = option.get("required", False)
         if required and optional_seen:
             raise errors.invalid_form_body(
@@ -51,6 +78,17 @@ def _prepare_options(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
             )
         optional_seen |= not required
         normalized = dict(option)
+        choices = option.get("choices") or []
+        if not isinstance(choices, list) or not all(isinstance(choice, dict) for choice in choices):
+            raise errors.invalid_form_body("Command option choices must be an array of objects")
+        try:
+            _check_lengths(option, name=(1, 32), description=(1, 100))
+            if len(choices) > 25:
+                raise errors.invalid_form_body(errors={"choices": _bad_length(0, 25)})
+            for choice in choices:
+                _check_lengths(choice, name=(1, 100), value=(0, 100))
+        except errors.BackendError as exc:
+            raise errors.invalid_form_body(errors={str(index): exc.errors}) from None
         normalized["name_localizations"] = normalized.get("name_localizations") or None
         normalized["description_localizations"] = normalized.get("description_localizations") or None
         for key in ("required", "autocomplete"):
@@ -60,6 +98,8 @@ def _prepare_options(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if key in normalized and not normalized[key]:
                 normalized.pop(key)
         if "options" in normalized:
+            if not isinstance(normalized["options"], list):
+                raise errors.invalid_form_body("Command options must be an array")
             try:
                 normalized["options"] = _prepare_options(normalized["options"])
             except errors.BackendError as exc:
@@ -80,12 +120,15 @@ class CommandsMixin(BackendBase):
         cmd = dict(payload)
         cmd.setdefault("type", AppCommandType.CHAT_INPUT)
         cmd.setdefault("description", "")
+        _check_lengths(cmd, name=(1, 32), description=(0, 100))
         options = cmd.pop("options", None)
         if options:
             try:
                 cmd["options"] = _prepare_options(options)
             except errors.BackendError as exc:
                 raise errors.invalid_form_body(errors={"options": exc.errors}) from None
+        if cmd["type"] == AppCommandType.CHAT_INPUT and _text_size(cmd) > 8000:
+            raise errors.invalid_form_body("A command can hold at most 8000 characters")
         permissions = cmd.get("default_member_permissions")
         cmd["default_member_permissions"] = str(permissions) if permissions is not None else None
         cmd.setdefault("dm_permission", True)
@@ -126,7 +169,9 @@ class CommandsMixin(BackendBase):
         for cmd in prepared:
             key = (cmd["name"], cmd["type"])
             registered[key] = self._store_command(guild_id, cmd, existing.get(key))
+        removed_ids = {int(c["id"]) for c in existing.values()} - {int(c["id"]) for c in registered.values()}
         self.commands[guild_id] = registered
+        self._drop_command_permissions(guild_id, removed_ids)
         return list(registered.values())
 
     def get_command(self, guild_id: int | None, command_id: int) -> dict[str, Any]:
@@ -149,15 +194,30 @@ class CommandsMixin(BackendBase):
         cmd = self._store_command(guild_id, cmd, previous)
         if previous is not None:
             commands.pop((previous["name"], previous["type"]))
+        displaced = commands.get(key)
+        if displaced is not None and int(displaced["id"]) != int(cmd["id"]):
+            self._drop_command_permissions(guild_id, (int(displaced["id"]),))
         commands[key] = cmd
         return cmd
+
+    def _drop_command_permissions(self, guild_id: int | None, command_ids: Iterable[int]) -> None:
+        removed = set(command_ids)
+        if not removed:
+            return
+        if guild_id is not None:
+            for command_id in removed:
+                self.command_permissions.pop((guild_id, command_id), None)
+            return
+        for key in [k for k in self.command_permissions if k[1] in removed]:
+            del self.command_permissions[key]
 
     def delete_command(self, guild_id: int | None, command_id: int) -> None:
         command = self.get_command(guild_id, command_id)
         del self.commands[guild_id][(command["name"], command["type"])]
+        self._drop_command_permissions(guild_id, (command_id,))
 
     def set_command_permissions(
-        self, guild_id: int, command_id: int, permissions: list[dict[str, Any]]
+        self, guild_id: int, command_id: int, permissions: list[ApplicationCommandPermissions]
     ) -> None:
         """Seed a command's per-guild permission overrides (omnipotent setup).
 
@@ -165,10 +225,33 @@ class CommandsMixin(BackendBase):
         bot-driven route — tests arrange them, then the bot reads them back via
         ``AppCommand.fetch_permissions``.
         """
-        self.command_permissions[(guild_id, command_id)] = list(permissions)
+        self.get_guild(guild_id)
+        if permissions:
+            self.command_permissions[(guild_id, command_id)] = list(permissions)
+        else:
+            self.command_permissions.pop((guild_id, command_id), None)
+        self.emit(
+            "APPLICATION_COMMAND_PERMISSIONS_UPDATE",
+            serializers.command_permissions_payload(
+                str(self.application_id), guild_id, command_id, permissions
+            ),
+        )
 
-    def get_command_permissions(self, guild_id: int, command_id: int) -> list[dict[str, Any]] | None:
+    def get_command_permissions(
+        self, guild_id: int, command_id: int
+    ) -> list[ApplicationCommandPermissions] | None:
         return self.command_permissions.get((guild_id, command_id))
+
+    def list_command_permissions(
+        self, guild_id: int
+    ) -> list[tuple[int, list[ApplicationCommandPermissions]]]:
+        """List customized command and application targets in numeric ID order."""
+        self.get_guild(guild_id)
+        return sorted(
+            (command_id, entries)
+            for (gid, command_id), entries in self.command_permissions.items()
+            if gid == guild_id
+        )
 
     def find_command(
         self, name: str, guild_id: int | None, type: int = AppCommandType.CHAT_INPUT

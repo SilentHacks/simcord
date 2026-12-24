@@ -59,6 +59,16 @@ async def test_audit_log_filtering(env):
     assert all(e.id > pivot.id for e in newer)
 
 
+async def test_audit_after_returns_nearest_entries_first(env):
+    guild = env.bot.get_guild(env.guild.id)
+    created = [await guild.create_role(name=f"Role {i}") for i in range(3)]
+    path = f"/guilds/{guild.id}/audit-logs"
+    oldest = router.dispatch(env.backend, "GET", path, params={"after": 0, "limit": 2})
+    newest = router.dispatch(env.backend, "GET", path, params={"limit": 2})
+    assert [int(r["target_id"]) for r in oldest["audit_log_entries"]] == [r.id for r in created[:2]]
+    assert [int(r["target_id"]) for r in newest["audit_log_entries"]] == [r.id for r in reversed(created[1:])]
+
+
 async def test_scheduled_event_get_and_subscribers(env):
     guild = env.bot.get_guild(env.guild.id)
     start = discord.utils.utcnow() + datetime.timedelta(hours=1)
@@ -81,6 +91,100 @@ async def test_scheduled_event_get_and_subscribers(env):
     env.backend.set_scheduled_event_subscription(env.guild.id, event.id, member.id, True)
     users = [u async for u in event.users()]
     assert member.id in {u.id for u in users}
+    path = f"/guilds/{guild.id}/scheduled-events/{event.id}"
+    assert router.dispatch(env.backend, "GET", path, params={"with_user_count": True})["user_count"] == 1
+    assert "user_count" not in router.dispatch(env.backend, "GET", path, params={"with_user_count": False})
+
+
+async def test_list_cursors_exclude_the_marker(env, channel, alice):
+    guild = env.bot.get_guild(env.guild.id)
+    ch = env.bot.get_channel(channel.id)
+    reaction_message = await ch.send("React")
+    await alice.react(reaction_message, "👍")
+    poll = discord.Poll(question="Which?", duration=datetime.timedelta(hours=1))
+    poll.add_answer(text="First").add_answer(text="Second")
+    poll_message = await ch.send(poll=poll)
+    await alice.vote(poll_message, answer=1)
+    event = env.guild.create_scheduled_event(
+        "Meet",
+        start_time=(env.now() + datetime.timedelta(hours=2)).isoformat(),
+        channel=env.guild.create_voice_channel("Voice"),
+    )
+    await alice.subscribe_event(event)
+    await guild.ban(discord.Object(alice.id), delete_message_seconds=0)
+
+    b = env.backend
+    for path, wrapper in (
+        (f"/channels/{ch.id}/messages/{reaction_message.id}/reactions/👍", None),
+        (f"/channels/{ch.id}/polls/{poll_message.id}/answers/1", "users"),
+        (f"/guilds/{guild.id}/scheduled-events/{event.id}/users", None),
+        (f"/guilds/{guild.id}/bans", None),
+    ):
+        page = router.dispatch(b, "GET", path, params={"limit": 1})
+        next_page = router.dispatch(b, "GET", path, params={"after": alice.id, "limit": 1})
+        assert (
+            (len(page[wrapper]), next_page[wrapper]) == (1, [])
+            if wrapper
+            else (len(page), next_page) == (1, [])
+        )
+
+
+async def test_before_cursor_returns_nearest_entries_in_ascending_order(env):
+    guild = env.bot.get_guild(env.guild.id)
+    members = [env.guild.add_member(env.create_user(f"user{i}")) for i in range(4)]
+    ids = sorted(m.id for m in members)
+    event = env.guild.create_scheduled_event(
+        "Panel",
+        start_time=(env.now() + datetime.timedelta(hours=2)).isoformat(),
+        channel=env.guild.create_voice_channel("Panel Voice"),
+    )
+    for m in members:
+        await m.subscribe_event(event)
+        await guild.ban(discord.Object(m.id), delete_message_seconds=0)
+
+    bans = router.dispatch(
+        env.backend, "GET", f"/guilds/{guild.id}/bans", params={"before": ids[3], "limit": 2}
+    )
+    assert [int(row["user"]["id"]) for row in bans] == ids[1:3]
+
+    subs = router.dispatch(
+        env.backend,
+        "GET",
+        f"/guilds/{guild.id}/scheduled-events/{event.id}/users",
+        params={"before": ids[3], "limit": 2},
+    )
+    assert [int(row["user"]["id"]) for row in subs] == ids[1:3]
+
+    extra_guilds = [env.create_guild(f"Guild {i}") for i in range(3)]
+    guild_ids = sorted([env.guild.id, *(g.id for g in extra_guilds)])
+    guilds = router.dispatch(
+        env.backend, "GET", "/users/@me/guilds", params={"before": guild_ids[3], "limit": 2}
+    )
+    assert [int(row["id"]) for row in guilds] == guild_ids[1:3]
+
+
+async def test_role_gradient_colors_refused_while_primary_applies(env):
+    created = router.dispatch(
+        env.backend,
+        "POST",
+        f"/guilds/{env.guild.id}/roles",
+        json={"name": "Primary", "colors": {"primary_color": 0x123456, "secondary_color": None}},
+    )
+    assert created["color"] == 0x123456
+
+    for method, path in (
+        ("POST", f"/guilds/{env.guild.id}/roles"),
+        ("PATCH", f"/guilds/{env.guild.id}/roles/{created['id']}"),
+    ):
+        with pytest.raises(simcord.UnsupportedField) as caught:
+            router.dispatch(
+                env.backend,
+                method,
+                path,
+                json={"name": "Gradient", "colors": {"primary_color": 0x111111, "secondary_color": 0x222222}},
+            )
+        assert caught.value.fields == ["secondary_color"]
+        assert "Gradient" in " ".join(caught.value.__notes__)
 
 
 def test_scheduled_event_validation_branches(env):

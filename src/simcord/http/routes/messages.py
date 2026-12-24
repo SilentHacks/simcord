@@ -2,17 +2,29 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from ...backend import errors, serializers
+from ...backend.models import Message
 from ...enums import AuditLogAction, ChannelType
 from .._access import require_text_access
-from .._helpers import commit_bot_message, edit_bot_message, message_response, prepare_bot_message
-from ..router import RequestContext, route
+from .._helpers import (
+    commit_bot_message,
+    edit_bot_message,
+    message_response,
+    prepare_bot_message,
+)
+from .._inputs import array_of, snowflake
+from .._limits import require_room
+from .._paging import moment, page
+from ..router import RequestContext, UnsupportedField, route
+
+_BULK_DELETE_AGE = timedelta(days=14)
 
 
 def _read_response(ctx: RequestContext, message: Any) -> Any:
-    payload = message_response(ctx, message, for_user=ctx.backend.bot_user.id)
+    payload = message_response(ctx, message)
     if (
         ctx.backend.users[message.author_id].bot
         and message.interaction_metadata is None
@@ -41,7 +53,6 @@ def send_message(ctx: RequestContext) -> Any:
     channel_id = ctx.int_arg("channel_id")
     _send_permissions(ctx, channel_id)
     prepared = prepare_bot_message(ctx, channel_id, ordinary_send=True)
-    ctx.backend.unarchive_thread_for_send(channel_id, ctx.backend.bot_user.id)
     return message_response(ctx, commit_bot_message(ctx, channel_id, prepared))
 
 
@@ -63,10 +74,10 @@ def get_history(ctx: RequestContext) -> Any:
         channel.guild_id, backend.bot_user.id, channel_id, "read_message_history"
     ):
         return []
-    limit = int(ctx.params.get("limit", 50))
+    limit = ctx.query.get("limit", 50)
     # Channel scrollback never includes ephemeral interaction responses.
-    if "around" in ctx.params:
-        around = int(ctx.params["around"])
+    if "around" in ctx.query:
+        around = ctx.query["around"]
         lower = backend.select_messages(channel_id, before=around + 1, newest_first=True, limit=1)
         upper = backend.select_messages(channel_id, after=around - 1, limit=1)
         candidates = lower + upper
@@ -78,14 +89,16 @@ def get_history(ctx: RequestContext) -> Any:
         newer = backend.select_messages(channel_id, after=pivot.id, limit=half)
         window = [*reversed(older), pivot, *newer]
         return [_read_response(ctx, message) for message in reversed(window[:limit])]
+    after = ctx.query.get("after")
+    # A page after a cursor starts right behind it, but every response is newest first.
     messages = backend.select_messages(
         channel_id,
-        newest_first=True,
+        newest_first=after is None,
         limit=limit,
-        before=int(ctx.params["before"]) if "before" in ctx.params else None,
-        after=int(ctx.params["after"]) if "after" in ctx.params else None,
+        before=ctx.query.get("before"),
+        after=after,
     )
-    return [_read_response(ctx, message) for message in messages]
+    return [_read_response(ctx, message) for message in sorted(messages, key=lambda m: m.id, reverse=True)]
 
 
 @route("PATCH", "/channels/{channel_id}/messages/{message_id}")
@@ -93,14 +106,21 @@ def edit_message(ctx: RequestContext) -> Any:
     backend = ctx.backend
     channel_id = ctx.int_arg("channel_id")
     require_text_access(ctx, channel_id)
-    backend.require_thread_mutable(channel_id, backend.bot_user.id)
+    backend.require_thread_mutable(channel_id, backend.bot_user.id, editing=True)
     message = ctx.require_message(channel_id, ctx.int_arg("message_id"))
-    # Real Discord only lets you edit your own messages (50005); the bot editing
-    # someone else's message is exactly the kind of bug this framework surfaces.
-    if message.author_id != backend.bot_user.id:
+    if message.author_id == backend.bot_user.id:
+        return message_response(ctx, edit_bot_message(ctx, message))
+    # On someone else's message a moderator may only show or hide the embeds. The
+    # bot editing anything more is exactly the kind of bug this framework surfaces.
+    # discord.py adds ``tts``, which no edit uses.
+    if (
+        ctx.body().keys() - {"tts"} != {"flags"}
+        or ctx.files
+        or backend.get_channel(channel_id).guild_id is None
+    ):
         raise errors.cannot_edit_other_user()
-    message = edit_bot_message(ctx, message)
-    return message_response(ctx, message)
+    ctx.require_channel_permissions(channel_id, "manage_messages")
+    return message_response(ctx, edit_bot_message(ctx, message))
 
 
 @route("POST", "/channels/{channel_id}/messages/bulk-delete")
@@ -109,20 +129,26 @@ def bulk_delete_messages(ctx: RequestContext) -> Any:
     require_text_access(ctx, ctx.int_arg("channel_id"))
     backend.require_thread_mutable(ctx.int_arg("channel_id"), backend.bot_user.id)
     channel = ctx.require_channel_permissions(ctx.int_arg("channel_id"), "manage_messages")
-    ids = [int(m) for m in ctx.fields("messages").get("messages") or []]
+    if channel.guild_id is None:
+        raise errors.BackendError(400, 50003, "Cannot execute action on a DM channel")
+    ids = ctx.fields({"messages": array_of(snowflake)}, required=("messages",))["messages"]
     # Discord's bulk-delete endpoint only accepts 2-100 messages; discord.py
     # uses single delete below that, so a route hit outside this range is a
     # malformed call.
     if not 2 <= len(ids) <= 100:
         raise errors.invalid_form_body("messages: Must be between 2 and 100 in length")
+    if len(set(ids)) != len(ids):
+        raise errors.invalid_form_body("messages: Must not contain duplicates")
+    # An ID holds its creation time, so this also covers messages that do not exist.
+    if backend.snowflake_age(min(ids)) > _BULK_DELETE_AGE:
+        raise errors.BackendError(400, 50034, "A message provided was too old to bulk delete")
     deleted = backend.bulk_delete_messages(channel.id, ids)
-    if channel.guild_id is not None and deleted:
-        backend.record_audit_log(
+    if deleted:
+        ctx.audit(
             channel.guild_id,
             AuditLogAction.MESSAGE_BULK_DELETE,
             target_id=channel.id,
             options={"count": str(len(deleted))},
-            reason=ctx.reason,
         )
 
 
@@ -139,6 +165,14 @@ def crosspost_message(ctx: RequestContext) -> Any:
     message = ctx.require_message(channel_id, ctx.int_arg("message_id"))
     if message.author_id != backend.bot_user.id:
         ctx.require_channel_permissions(channel_id, "manage_messages")
+    ctx.fields()
+    if message.poll is not None and backend.channel_followers(channel_id):
+        raise UnsupportedField(
+            ctx.method,
+            ctx.path,
+            ["poll"],
+            note="Discord does not document what a following channel gets when a poll is published.",
+        )
     return message_response(ctx, backend.crosspost_message(channel_id, message.id))
 
 
@@ -149,9 +183,7 @@ def delete_message(ctx: RequestContext) -> Any:
     require_text_access(ctx, channel_id)
     backend.require_thread_mutable(channel_id, backend.bot_user.id)
     message = ctx.require_message(channel_id, ctx.int_arg("message_id"))
-    channel = backend.get_channel(channel_id)
-    if message.author_id != backend.bot_user.id and channel.guild_id is not None:
-        ctx.require_channel_permissions(channel_id, "manage_messages")
+    backend.require_deletable(message, backend.bot_user.id)
     backend.delete_message(channel_id, message.id)
 
 
@@ -161,15 +193,29 @@ def delete_message(ctx: RequestContext) -> Any:
 @route("PUT", "/channels/{channel_id}/messages/pins/{message_id}")
 def pin_message(ctx: RequestContext) -> Any:
     channel = _pin_access(ctx)
-    ctx.require_message(channel.id, ctx.int_arg("message_id"))
-    ctx.backend.set_pinned(channel.id, ctx.int_arg("message_id"), True)
+    message = ctx.require_message(channel.id, ctx.int_arg("message_id"))
+    ctx.fields()
+    _set_pinned(ctx, message, True)
 
 
 @route("DELETE", "/channels/{channel_id}/messages/pins/{message_id}")
 def unpin_message(ctx: RequestContext) -> Any:
     channel = _pin_access(ctx)
-    ctx.require_message(channel.id, ctx.int_arg("message_id"))
-    ctx.backend.set_pinned(channel.id, ctx.int_arg("message_id"), False)
+    _set_pinned(ctx, ctx.require_message(channel.id, ctx.int_arg("message_id")), False)
+
+
+def _set_pinned(ctx: RequestContext, message: Message, pinned: bool) -> None:
+    if message.pinned == pinned:
+        return
+    if pinned:
+        require_room("pins", ctx.backend.message_count(message.channel_id, pinned=True))
+    ctx.backend.set_pinned(message.channel_id, message.id, pinned)
+    ctx.audit(
+        ctx.backend.get_channel(message.channel_id).guild_id,
+        AuditLogAction.MESSAGE_PIN if pinned else AuditLogAction.MESSAGE_UNPIN,
+        target_id=message.author_id,
+        options={"channel_id": str(message.channel_id), "message_id": str(message.id)},
+    )
 
 
 def _pin_access(ctx: RequestContext) -> Any:
@@ -191,6 +237,7 @@ def expire_poll(ctx: RequestContext) -> Any:
     message = ctx.require_message(channel_id, ctx.int_arg("message_id"))
     if message.author_id != backend.bot_user.id:
         raise errors.cannot_edit_other_user()
+    ctx.fields()
     message = backend.expire_poll(channel_id, message.id)
     return message_response(ctx, message)
 
@@ -204,9 +251,8 @@ def get_poll_answer_voters(ctx: RequestContext) -> Any:
     )
     answer_id = ctx.int_arg("answer_id")
     voters = message.poll.votes.get(answer_id, set()) if message.poll else set()
-    limit = int(ctx.params.get("limit", 25))
-    users = [serializers.user_payload(backend.users[uid]) for uid in voters if uid in backend.users]
-    return {"users": users[:limit]}
+    users, _ = page(voters, ctx.query.get("limit", 25), key=int, after=ctx.query.get("after"))
+    return {"users": [serializers.user_payload(backend.users[uid]) for uid in users]}
 
 
 @route("GET", "/channels/{channel_id}/messages/pins")
@@ -218,10 +264,12 @@ def get_pins(ctx: RequestContext) -> Any:
         channel.guild_id, backend.bot_user.id, channel_id, "read_message_history"
     ):
         return {"items": [], "has_more": False}
-    items = [
-        {"message": _read_response(ctx, m), "pinned_at": backend.now_iso()}
-        for m in sorted(
-            backend.iter_messages(channel_id, pinned=True), key=lambda m: backend._message_order[m.id]
-        )
-    ]
-    return {"items": items, "has_more": False}
+    pins, has_more = page(
+        backend.iter_messages(channel_id, pinned=True),
+        ctx.query.get("limit", 50),
+        key=lambda m: moment(m.pinned_at),
+        before=moment(ctx.query.get("before")),
+        newest_first=True,
+    )
+    items = [{"message": _read_response(ctx, m), "pinned_at": m.pinned_at} for m in pins]
+    return {"items": items, "has_more": has_more}

@@ -1,202 +1,138 @@
 ---
-title: "Components & modals"
-description: "Test discord.py buttons, select menus and modals with SimCord. Real View dispatch, disabled/missing component rejection, ephemeral access rules, and modal submission."
+title: "Buttons, selects and modals"
+description: "Test discord.py buttons, select menus, modals, view timeouts, persistent views and Components V2 layouts with SimCord."
 ---
 
-# Components & modals
+# Buttons, selects and modals
 
-Buttons, select menus and modals go through discord.py's **real `View` dispatch** and modal
-handling. SimCord only lets a user do what they physically could in the client: you can't
-click a button that's missing, disabled, or on a message you can't see. Trying to raises a
-`SetupError` against your test setup — surfacing the kind of bug that would otherwise only
-show up in production.
+This guide shows how a test clicks buttons, picks options in select menus and fills in
+modals. Your bot's `View` and `Modal` callbacks run through discord.py's own dispatch, and
+each method returns an [`InteractionResult`](interactions.md#what-the-bot-sent).
+
+## Click a button
+
+`click(message, label=...)` or `click(message, custom_id=...)` presses a button. Here the
+bot asks for confirmation and disables both buttons once one is pressed:
+
+??? example "The view"
+
+    ```python
+    --8<-- "examples/docs/test_components.py:confirm-bot"
+    ```
+
+```python
+--8<-- "examples/docs/test_components.py:confirm"
+```
+
+A user can only press what they could press in the Discord app. These raise `SetupError`:
+
+- no button has that label or `custom_id`;
+- the button is disabled;
+- the message is ephemeral and belongs to someone else;
+- the button is a link or premium button, which opens something instead of calling the bot.
+
+## Pick from a select menu
+
+`select(message, values, custom_id=...)` picks values. For a string select, pass option
+values. For a user, role, channel or mentionable select, pass handles, and the bot gets
+real `discord.Member`, `discord.Role` or channel objects:
+
+```python
+--8<-- "examples/docs/test_components.py:select"
+```
+
+Picking an option that doesn't exist, the wrong kind of handle, or more values than
+`max_values` raises `SetupError`.
+
+## Modals
+
+When the bot opens a modal, `result.modal` holds it. `submit_modal(shown, values)` fills
+it in and submits it, with values keyed by each input's `custom_id`:
+
+```python
+--8<-- "examples/docs/test_components.py:modal"
+```
+
+| Input | Value to pass |
+| --- | --- |
+| Text input, radio group | `str` |
+| String select, checkbox group | a list of `str` |
+| User, role, channel or mentionable select | a list of handles |
+| Checkbox | `bool` |
+| File upload | a `(filename, bytes)` tuple, or a list of them |
+
+Required inputs, valid options and selection limits are checked before the bot sees the
+submission. When a button opened the modal, the submit handler still has
+`interaction.message`, and `interaction.response.edit_message()` updates that message.
+
+## View timeouts
+
+A `View(timeout=...)` calls `on_timeout` once the time passes. Move SimCord's clock
+forward instead of waiting:
+
+```python
+--8<-- "examples/docs/test_components.py:timeout"
+```
+
+See [Time, cooldowns and tasks](time-control.md) for more on the clock.
+
+## Persistent views and restarts
+
+A persistent view has `timeout=None`, fixed `custom_id`s, and is registered with
+`bot.add_view` in `setup_hook`. It should keep working after the bot restarts.
+`env.restart_bot(new_bot)` disconnects the bot and connects a newly built one to the same
+simulated Discord, with all its guilds and messages:
+
+??? example "The view"
+
+    ```python
+    --8<-- "examples/docs/test_components.py:persistent-bot"
+    ```
+
+```python
+--8<-- "examples/docs/test_components.py:restart"
+```
+
+Pass a newly built bot. Reusing the old one would run `setup_hook` a second time on the
+same object. The clock carries on from where it was.
 
 ## Components V2 layouts
 
-`discord.ui.LayoutView` is supported on send, edit, interaction responses, and incoming
-webhooks. V2 layouts are validated as Discord would validate them: at most 40 components,
-legal nesting, unique `custom_id` values (1–100 characters), and stable positive component
-IDs. A LayoutView message must set the `components_v2` flag; V2 messages cannot also carry
-content, embeds, polls, or stickers. Component text displays contribute to message mentions.
+`discord.ui.LayoutView` works anywhere a view does: sending, editing, interaction replies
+and webhooks. Text in a `TextDisplay` isn't message content, so check it with
+`component_text=`:
 
-Media gallery and file components preserve arbitrary remote URLs without fetching them.
-`attachment://filename` references are resolved against uploaded files in the same request;
-the offline CDN supplies deterministic URL, size, and content-type metadata, but does not
-inspect remote media dimensions or contents.
+```python
+--8<-- "examples/docs/test_components.py:layout"
+```
 
-Nested buttons and selects dispatch through their real discord.py callbacks. The same
-`click`, `select`, and `submit_modal` methods are available on `UserHandle` for component
-flows in DMs. Since 3.2.1, use `member.user` for these DM actions rather than the
-guild-scoped `MemberActor`:
+`assert_sent`, `assert_responded` and `assert_message` also accept `component_custom_id=`.
+Discord's layout rules are enforced, and breaking one fails with 400 code 50035:
+
+- at most 40 components, nested in the allowed ways;
+- unique `custom_id`s of 1 to 100 characters;
+- no `content`, embeds, polls or stickers on a V2 message, which must set the
+  `components_v2` flag (discord.py does this for you);
+- once set, the flag can't be removed by an edit.
+
+Media gallery and file components keep remote URLs as given; SimCord doesn't download
+them. `attachment://name` refers to a file uploaded in the same request.
+
+A webhook the bot created accepts any component. Any other webhook ignores components
+unless the request sets `with_components=true`, and even then accepts only non-interactive
+ones, such as link buttons.
+
+## Components in DMs
+
+In a DM with the bot, act through the `UserHandle`. For a guild member, that is
+`member.user`:
 
 ```python
 opened = await alice.user.click(dm_message, custom_id="feedback:open")
 submitted = await alice.user.submit_modal(opened, {"comment": "Great bot"})
-# For a DM select menu:
-selected = await alice.user.select(dm_menu, ["green"], custom_id="color")
 ```
 
-DM callbacks receive SDK interactions with `interaction.guild is None`. Keep using
-`alice.click(...)`, `alice.select(...)`, and `alice.submit_modal(...)` for interactions in
-`alice`'s guild. A `UserHandle` cannot act on guild messages; use a `MemberActor` belonging
-to the target guild instead. These are SimCord handle scopes, not limitations on what the
-same human can do in Discord.
+The bot's callback gets `interaction.guild is None`. A `UserHandle` can't act on guild
+messages, and a member can't act in the DM.
 
-Use `component_text=` and `component_custom_id=` with `assert_message`, `assert_sent`,
-or `assert_responded` to inspect layouts without treating TextDisplay text as legacy
-message content.
-
-## Clicking buttons
-
-`actor.click(message, *, label=… | custom_id=…)` clicks a button by its visible label or its
-`custom_id`:
-
-```python
-result  = await alice.slash(channel, "delete-data")
-confirm = await alice.click(result.response.message, label="Confirm")
-assert confirm.response.content == "Deleted."
-```
-
-The click runs through your `View.button` callback for real, returning an
-[`InteractionResult`](../api.md#simcord.InteractionResult) just like a slash command — so you can
-assert on `confirm.response`, `confirm.ephemeral`, `confirm.deferred`, and so on.
-
-!!! info "You can only click what's clickable"
-    - A button that doesn't exist (wrong label/`custom_id`) → `SetupError`.
-    - A **disabled** button → `SetupError` ("a real user could not interact with it").
-    - A button on an **ephemeral** message not addressed to this user → `SetupError`.
-
-    These are deliberate: each corresponds to something impossible in the real client, so
-    catching it keeps your test honest.
-
-Editing a message preserves immutable flags. For example, an ephemeral Components V2 panel stays
-ephemeral after a button-click edit; `SUPPRESS_EMBEDS` may change, and `IS_COMPONENTS_V2` may be
-set but not removed.
-
-## Selecting in menus
-
-`actor.select(message, values, *, custom_id=…)` chooses one or more values in a string
-select menu:
-
-```python
-picked = await alice.select(message, ["green"], custom_id="color")
-assert picked.response.content == "You picked green"
-```
-
-Selecting a value that isn't an option fails with a `SetupError` listing the valid options.
-
-For **entity selects** (user / role / channel / mentionable), pass the handles a real user
-could pick instead of strings — `actor.select` builds the resolved data so the bot's callback
-receives real `discord.Member` / `Role` / channel objects:
-
-```python
-result = await alice.slash(channel, "assign")
-await alice.select(result.response.message, [alice, bob], custom_id="who")   # UserSelect
-await alice.select(result.response.message, [helper_role], custom_id="role") # RoleSelect
-await alice.select(result.response.message, [general], custom_id="chan")     # ChannelSelect
-```
-
-Passing the wrong handle kind for a select, or more values than its `max_values`, fails with
-a `SetupError`.
-
-## Submitting modals
-
-When the bot responds to an interaction with a modal, the result captures it as
-`result.modal`. Fill it in and submit with `actor.submit_modal(shown, values)`, keyed by
-each input's `custom_id`:
-
-```python
-shown = await alice.slash(channel, "feedback")
-assert shown.modal is not None
-
-submitted = await alice.submit_modal(shown, {"name": "Alice", "comment": "Great bot"})
-assert submitted.response.content == "Thanks Alice"
-```
-
-`submit_modal` dispatches a real `MODAL_SUBMIT` interaction, so your `Modal.on_submit`
-callback runs and you assert on the returned result the same way as everywhere else.
-
-Modern modal controls use the same mapping. Pass a string for TextInput and RadioGroup,
-a sequence of strings for StringSelect and CheckboxGroup, existing SimCord handles for
-entity selects, a boolean for Checkbox, and `(filename, bytes)` tuples for FileUpload.
-Required fields, option membership, and selection limits are checked before dispatch.
-When a message component opens the modal, `interaction.message` remains available and
-`interaction.response.edit_message()` updates the originating message.
-
-## A full confirm-flow example
-
-```python
-import discord
-
-async def test_confirm_flow(simcord_env):
-    guild = simcord_env.create_guild()
-    channel = guild.create_text_channel("general")
-    alice = guild.add_member(simcord_env.create_user("alice"))
-
-    # The command posts a message with Confirm / Cancel buttons.
-    started = await alice.slash(channel, "purge")
-    prompt = started.response.message
-    assert "Are you sure?" in prompt.content
-
-    # Cancel does nothing destructive…
-    cancelled = await alice.click(prompt, label="Cancel")
-    assert cancelled.response.content == "Cancelled."
-
-    # …and a disabled Confirm after cancel can't be clicked.
-    with pytest.raises(simcord.SetupError):
-        await alice.click(prompt, label="Confirm")
-```
-
-## Component timeouts
-
-A `View(timeout=…)` fires `on_timeout` after the timeout elapses. Don't wait in real time —
-fast-forward the virtual clock:
-
-```python
-await alice.slash(channel, "offer")    # posts a View(timeout=60)
-await simcord_env.advance_time(60)     # instant
-assert channel.last_message.components == []   # bot disabled the buttons on timeout
-```
-
-See [Time control](time-control.md) for the details.
-
-## Persistent views across a restart
-
-Persistent views (`timeout=None` with a fixed `custom_id`, registered with `bot.add_view` in
-`setup_hook`) must keep working after the bot restarts. `env.restart_bot(new_bot)` simulates
-that: it detaches the current bot, attaches a freshly built one, and replays the world so the
-new client repopulates its cache — without rebuilding the guilds, channels or messages.
-
-```python
-result = await alice.slash(channel, "panel")   # posts a persistent View
-panel = result.response.message
-
-await env.restart_bot(create_bot())             # a brand-new instance
-
-clicked = await alice.click(panel, custom_id="panel:refresh")
-assert clicked.response.content == "Refreshed"  # the new bot re-attached its view
-```
-
-Pass a freshly built client — re-running the same instance would re-execute `setup_hook`
-(reloading extensions). The virtual clock is preserved, so the world's time does not rewind.
-
-## Next
-
-- [Slash commands](interactions.md) — invoking commands and the interaction lifecycle.
-- [Time control](time-control.md) — firing view timeouts and cooldowns instantly.
-- [Recipes](../cookbook.md) — a reusable paginator test, among others.
-
-## Inspect the result in a browser
-
-For an authenticated local page that renders the same real callback flow, see
-[Component preview and screenshots](preview.md). The preview is optional, keeps Python and browser
-presentations independent, and labels stale, incomplete, and uncalibrated output explicitly.
-
-## Settlement and external input
-
-View/Modal completion waits are recognized by settlement. If a component flow waits on a
-different external source, declare that one dependency explicitly with
-`await env.external_wait(awaitable, reason="...")`; arbitrary unresolved futures remain active.
-The declaration must run inside the bot task. To keep bot code independent of SimCord,
-patch the bot's wait function from the test, or await `view.wait()` instead; see
-[A command waits for its own prompt](../cookbook.md#a-command-waits-for-its-own-prompt).
+To see your components rendered in a browser, see [Preview](preview.md).

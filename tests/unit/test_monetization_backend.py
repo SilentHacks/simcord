@@ -150,19 +150,20 @@ def test_times_normalize_utc_and_durable_cannot_end_or_consume():
     assert not grant.consumed and grant.ends_at is None
 
 
-def test_wire_metadata_and_stable_guild_first_interaction_projection():
+def test_interaction_projection_wire_metadata():
     backend = Backend()
     subscription = backend.create_sku("Recurring")
     personal = backend.seed_entitlement(subscription.id, user_id=123, type=1, id=100)
     guild_a = backend.seed_entitlement(subscription.id, guild_id=456, user_id=999, type=4, id=90)
     guild_b = backend.seed_entitlement(subscription.id, guild_id=456, id=80)
     personal_b = backend.seed_entitlement(subscription.id, user_id=123, id=70)
-    # G/U interaction captures group guild access before personal access, not by ID.
-    projected = backend.interaction_entitlements(123, 456)
-    assert [int(row["id"]) for row in projected] == [90, 80, 100, 70]
-    assert projected[0]["source_type"] == 10
-    assert projected[2]["source_type"] == 9
-    for entitlement, row in zip((guild_a, guild_b, personal, personal_b), projected, strict=True):
+    # Discord does not specify an order across owners.
+    projected = {int(row["id"]): row for row in backend.interaction_entitlements(123, 456)}
+    assert projected.keys() == {70, 80, 90, 100}
+    assert projected[guild_a.id]["source_type"] == 10
+    assert projected[personal.id]["source_type"] == 9
+    for entitlement in (guild_a, guild_b, personal, personal_b):
+        row = projected[entitlement.id]
         rest = serializers.entitlement_payload(entitlement)
         assert rest["fulfilled_at"] == backend.clock.now().isoformat()
         assert rest["fulfillment_status"] == 3

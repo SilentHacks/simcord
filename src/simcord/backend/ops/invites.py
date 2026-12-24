@@ -2,17 +2,53 @@
 
 from __future__ import annotations
 
+import datetime
+from typing import TYPE_CHECKING, cast
+
 from .. import errors, serializers
+from .._deadlines import parse_deadline
 from ..models import Invite
 from .base import BackendBase
 
+if TYPE_CHECKING:
+    from ..state import Backend
+
 
 class InviteMixin(BackendBase):
+    def _schedule_invite(self, invite: Invite) -> None:
+        self._invite_deadlines.set(
+            invite.code,
+            parse_deadline(invite.expires_at) if invite.expires_at is not None else None,
+            (self._invite_order[invite.code],),
+        )
+
+    def _drop_invite(self, code: str, *, emit: bool = False) -> Invite | None:
+        invite = self.invites.pop(code, None)
+        self._invite_deadlines.set(code, None, ())
+        self._invite_order.pop(code, None)
+        if invite is None:
+            return None
+        guild = self.guilds.get(invite.guild_id)
+        if guild is not None and guild.vanity_url_code == code:
+            guild.vanity_url_code = None
+        if emit:
+            self.emit(
+                "INVITE_DELETE",
+                {
+                    "code": code,
+                    "channel_id": str(invite.channel_id),
+                    "guild_id": str(invite.guild_id),
+                },
+            )
+        return invite
+
     def set_vanity_url(self, guild_id: int, code: str) -> None:
         """Install a fixture-owned vanity invite without an API invite event."""
         guild = self.get_guild(guild_id)
         if not guild.channel_ids:
             raise errors.SetupError("set_vanity_url needs a channel; create one first")
+        if guild.vanity_url_code is not None and guild.vanity_url_code != code:
+            self._drop_invite(guild.vanity_url_code, emit=False)
         invite = Invite(
             code=code,
             guild_id=guild_id,
@@ -20,8 +56,10 @@ class InviteMixin(BackendBase):
             inviter_id=self.bot_user.id,
             created_at=self.now_iso(),
         )
-        guild.vanity_url_code = code
         self.invites[code] = invite
+        self._invite_order[code] = self._registration_order()
+        self._schedule_invite(invite)
+        cast("Backend", self).edit_guild(guild_id, {"vanity_url_code": code})
 
     def create_invite(
         self,
@@ -45,10 +83,28 @@ class InviteMixin(BackendBase):
             expires_at=self.iso_after(max_age) if max_age else None,
         )
         self.invites[invite.code] = invite
-        self.emit("INVITE_CREATE", serializers.invite_payload(self, invite, with_inviter=True))
+        self._invite_order[invite.code] = self._registration_order()
+        self._schedule_invite(invite)
+        self.emit("INVITE_CREATE", serializers.invite_payload(self, invite, with_guild=False))
         return invite
 
+    def next_invite_deadline(self) -> datetime.datetime | None:
+        return self._invite_deadlines.next()
+
+    def expire_due_invites(self) -> None:
+        """Drop any invites whose expiry has passed on the virtual clock."""
+        now = datetime.datetime.fromisoformat(self.now_iso())
+        with self._invite_deadlines.due(now) as due:
+            for code in due:
+                invite = self.invites.get(code)
+                if invite is None or invite.expires_at is None:
+                    self._invite_deadlines.set(code, None, ())
+                    continue
+                if datetime.datetime.fromisoformat(invite.expires_at) <= now:
+                    self._drop_invite(code, emit=False)
+
     def get_invite(self, code: str) -> Invite:
+        self.expire_due_invites()
         invite = self.invites.get(code)
         if invite is None:
             raise errors.unknown_invite()
@@ -56,13 +112,5 @@ class InviteMixin(BackendBase):
 
     def delete_invite(self, code: str) -> Invite:
         invite = self.get_invite(code)
-        del self.invites[code]
-        self.emit(
-            "INVITE_DELETE",
-            {
-                "code": code,
-                "channel_id": str(invite.channel_id),
-                "guild_id": str(invite.guild_id),
-            },
-        )
+        self._drop_invite(code, emit=True)
         return invite

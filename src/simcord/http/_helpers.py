@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Collection, Mapping
+from functools import partial
 from typing import Any
 
 from .. import intents
@@ -11,6 +13,7 @@ from ..backend import errors, serializers
 from ..backend.cdn import sticker_url
 from ..backend.models import (
     AllowedMentions,
+    Channel,
     Interaction,
     Message,
     MessageSticker,
@@ -22,16 +25,251 @@ from ..components import (
     check_attachment_references,
     resolve_attachment_references,
 )
-from ..enums import AppCommandType, MessageType
+from ..enums import AppCommandType, ChannelType, MessageType
 from ._access import require_text_access
-from .router import RequestContext
+from ._inputs import (
+    array_of,
+    boolean,
+    integer,
+    nonce_value,
+    nullable,
+    number,
+    object_value,
+    snowflake,
+    strict_bool,
+)
+from ._inputs import text as text_value
+from ._limits import require_room
+from .router import RequestContext, UnsupportedField
 
 _CUSTOM_EMOJI = re.compile(r"<a?:([A-Za-z0-9_]+):(\d+)>")
 
 
-def poll_from_wire(backend: Any, wire: dict[str, Any]) -> Poll:
+_EMOJI_KEYS = frozenset({"id", "name", "animated"})
+_EMOJI_SCHEMA = {"id": nullable(snowflake), "name": nullable(text_value), "animated": boolean}
+_POLL_SCHEMA = {
+    "question": object_value,
+    "answers": array_of(object_value),
+    "duration": number,
+    "allow_multiselect": boolean,
+    "layout_type": integer,
+}
+_POLL_MEDIA_SCHEMA = {"text": nullable(text_value), "emoji": nullable(object_value)}
+_POLL_ANSWER_SCHEMA = {"poll_media": object_value, "answer_id": integer}
+
+_EMBED_KEYS = frozenset(
+    {
+        "title",
+        "type",
+        "description",
+        "url",
+        "timestamp",
+        "color",
+        "footer",
+        "image",
+        "thumbnail",
+        "video",
+        "provider",
+        "author",
+        "fields",
+        "flags",
+    }
+)
+_EMBED_FOOTER_KEYS = frozenset({"text", "icon_url", "proxy_icon_url"})
+_EMBED_AUTHOR_KEYS = frozenset({"name", "url", "icon_url", "proxy_icon_url"})
+_EMBED_PROVIDER_KEYS = frozenset({"name", "url"})
+_EMBED_FIELD_KEYS = frozenset({"name", "value", "inline"})
+_EMBED_MEDIA_KEYS = frozenset(
+    {"url", "proxy_url", "height", "width", "flags", "content_type", "placeholder", "placeholder_version"}
+)
+
+_MEDIA_KEYS = frozenset(
+    {
+        "url",
+        "proxy_url",
+        "height",
+        "width",
+        "content_type",
+        "placeholder",
+        "placeholder_version",
+        "loading_state",
+        "attachment_id",
+        "flags",
+    }
+)
+_OPTION_KEYS = frozenset({"label", "value", "description", "emoji", "default"})
+_DEFAULT_VALUE_KEYS = frozenset({"id", "type"})
+_GALLERY_ITEM_KEYS = frozenset({"media", "description", "spoiler"})
+_MODAL_KEYS = frozenset({"custom_id", "title", "components"})
+_ATTACHMENT_KEYS = frozenset(
+    {
+        "id",
+        "filename",
+        "description",
+        "content_type",
+        "size",
+        "url",
+        "proxy_url",
+        "height",
+        "width",
+        "ephemeral",
+        "duration_secs",
+        "waveform",
+        "flags",
+        "spoiler",
+        "title",
+    }
+)
+_SELECT_KEYS = frozenset(
+    {
+        "type",
+        "id",
+        "custom_id",
+        "placeholder",
+        "default_values",
+        "min_values",
+        "max_values",
+        "disabled",
+        "required",
+    }
+)
+_COMPONENT_KEYS: dict[int, frozenset[str]] = {
+    1: frozenset({"type", "id", "components"}),
+    2: frozenset({"type", "id", "style", "label", "emoji", "custom_id", "sku_id", "url", "disabled"}),
+    3: frozenset(
+        {
+            "type",
+            "id",
+            "custom_id",
+            "options",
+            "placeholder",
+            "min_values",
+            "max_values",
+            "disabled",
+            "required",
+        }
+    ),
+    4: frozenset(
+        {
+            "type",
+            "id",
+            "custom_id",
+            "style",
+            "label",
+            "min_length",
+            "max_length",
+            "required",
+            "value",
+            "default",
+            "placeholder",
+        }
+    ),
+    5: _SELECT_KEYS,
+    6: _SELECT_KEYS,
+    7: _SELECT_KEYS,
+    8: _SELECT_KEYS | {"channel_types"},
+    9: frozenset({"type", "id", "components", "accessory"}),
+    10: frozenset({"type", "id", "content"}),
+    11: frozenset({"type", "id", "media", "description", "spoiler"}),
+    12: frozenset({"type", "id", "items"}),
+    13: frozenset({"type", "id", "file", "spoiler", "name", "size"}),
+    14: frozenset({"type", "id", "divider", "spacing"}),
+    17: frozenset({"type", "id", "components", "accent_color", "spoiler"}),
+    18: frozenset({"type", "id", "label", "description", "component"}),
+    19: frozenset({"type", "id", "custom_id", "min_values", "max_values", "required"}),
+    21: frozenset({"type", "id", "custom_id", "options", "required"}),
+    22: frozenset({"type", "id", "custom_id", "options", "min_values", "max_values", "required"}),
+    23: frozenset({"type", "id", "custom_id", "default"}),
+}
+
+
+def _check_keys(ctx: RequestContext, obj: Mapping[str, Any], allowed: Collection[str]) -> None:
+    unsupported = sorted(key for key in obj if key not in allowed)
+    if unsupported:
+        raise UnsupportedField(ctx.method, ctx.path, unsupported)
+
+
+def _vet_embeds(ctx: RequestContext, embeds: list[dict[str, Any]]) -> None:
+    for index, embed in enumerate(embeds):
+        _check_keys(ctx, embed, _EMBED_KEYS)
+        for key, allowed in (
+            ("footer", _EMBED_FOOTER_KEYS),
+            ("author", _EMBED_AUTHOR_KEYS),
+            ("provider", _EMBED_PROVIDER_KEYS),
+            ("image", _EMBED_MEDIA_KEYS),
+            ("thumbnail", _EMBED_MEDIA_KEYS),
+            ("video", _EMBED_MEDIA_KEYS),
+        ):
+            sub = embed.get(key)
+            if sub is not None:
+                _check_keys(ctx, object_value(sub, f"embeds.{index}.{key}"), allowed)
+        fields = embed.get("fields")
+        if fields is not None:
+            for field in array_of(object_value)(fields, f"embeds.{index}.fields"):
+                _check_keys(ctx, field, _EMBED_FIELD_KEYS)
+
+
+def _vet_component(ctx: RequestContext, component: Any) -> None:
+    if not isinstance(component, Mapping):
+        return
+    kind = component.get("type")
+    if isinstance(kind, int) and not isinstance(kind, bool) and kind in _COMPONENT_KEYS:
+        _check_keys(ctx, component, _COMPONENT_KEYS[kind])
+    emoji = component.get("emoji")
+    if isinstance(emoji, Mapping):
+        _check_keys(ctx, emoji, _EMOJI_KEYS)
+    for key in ("media", "file"):
+        media = component.get(key)
+        if isinstance(media, Mapping):
+            _check_keys(ctx, media, _MEDIA_KEYS)
+    options = component.get("options")
+    if isinstance(options, list):
+        for option in options:
+            if isinstance(option, Mapping):
+                _check_keys(ctx, option, _OPTION_KEYS)
+                if isinstance(option.get("emoji"), Mapping):
+                    _check_keys(ctx, option["emoji"], _EMOJI_KEYS)
+    default_values = component.get("default_values")
+    if isinstance(default_values, list):
+        for item in default_values:
+            if isinstance(item, Mapping):
+                _check_keys(ctx, item, _DEFAULT_VALUE_KEYS)
+    items = component.get("items")
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, Mapping):
+                _check_keys(ctx, item, _GALLERY_ITEM_KEYS)
+                if isinstance(item.get("media"), Mapping):
+                    _check_keys(ctx, item["media"], _MEDIA_KEYS)
+    children = component.get("components")
+    if isinstance(children, list):
+        for child in children:
+            _vet_component(ctx, child)
+    for key in ("accessory", "component"):
+        child = component.get(key)
+        if isinstance(child, Mapping):
+            _vet_component(ctx, child)
+
+
+def vet_components(ctx: RequestContext, components: list[dict[str, Any]]) -> None:
+    for component in components:
+        _vet_component(ctx, component)
+
+
+def vet_modal(ctx: RequestContext, modal: Mapping[str, Any]) -> None:
+    _check_keys(ctx, modal, _MODAL_KEYS)
+    children = modal.get("components")
+    if isinstance(children, list):
+        vet_components(ctx, children)
+
+
+def poll_from_wire(ctx: RequestContext, wire: dict[str, Any]) -> Poll:
     """Build a :class:`Poll` from the create payload discord.py sends."""
-    question = (wire.get("question") or {}).get("text") or ""
+    poll = ctx.fields(_POLL_SCHEMA, body=wire)
+    question_media = ctx.fields(_POLL_MEDIA_SCHEMA, body=poll.get("question", {}))
+    if question_media.get("emoji") is not None:
+        ctx.fields(_EMOJI_SCHEMA, body=question_media["emoji"])
+    question = text_value(question_media.get("text", ""), "poll.question.text")
     if not 1 <= len(question) <= 300:
         raise errors.invalid_form_body(
             errors={
@@ -49,7 +287,7 @@ def poll_from_wire(backend: Any, wire: dict[str, Any]) -> Poll:
                 }
             }
         )
-    duration_hours = float(wire.get("duration", 24))
+    duration_hours = poll.get("duration", 24)
     if not 1 <= duration_hours <= 768:
         maximum = duration_hours > 768
         raise errors.invalid_form_body(
@@ -71,8 +309,9 @@ def poll_from_wire(backend: Any, wire: dict[str, Any]) -> Poll:
             }
         )
     answers = []
-    for index, answer in enumerate(wire.get("answers") or [], start=1):
-        media = answer.get("poll_media") or {}
+    for index, raw_answer in enumerate(poll.get("answers", []), start=1):
+        answer = ctx.fields(_POLL_ANSWER_SCHEMA, body=raw_answer)
+        media = ctx.fields(_POLL_MEDIA_SCHEMA, body=answer.get("poll_media", {}))
         text = media.get("text")
         if isinstance(text, str) and len(text) > 55:
             raise errors.invalid_form_body(
@@ -93,45 +332,75 @@ def poll_from_wire(backend: Any, wire: dict[str, Any]) -> Poll:
                     }
                 }
             )
-        emoji = media.get("emoji")
+        emoji_raw = media.get("emoji")
         emoji_str = None
-        if isinstance(emoji, dict):
+        if emoji_raw is not None:
+            emoji = ctx.fields(_EMOJI_SCHEMA, body=emoji_raw)
             emoji_str = f"{emoji.get('name')}:{emoji['id']}" if emoji.get("id") else emoji.get("name")
-        answers.append(PollAnswer(answer_id=index, text=media.get("text"), emoji=emoji_str))
+        answers.append(PollAnswer(answer_id=index, text=text, emoji=emoji_str))
     return Poll(
         question=question,
         answers=answers,
-        expiry=backend.iso_after(duration_hours * 3600),
-        allow_multiselect=bool(wire.get("allow_multiselect")),
-        layout_type=int(wire.get("layout_type", 1)),
+        expiry=ctx.backend.iso_after(duration_hours * 3600),
+        allow_multiselect=bool(poll.get("allow_multiselect")),
+        layout_type=poll.get("layout_type", 1),
     )
+
+
+def _object_list(value: Any, name: str) -> list[dict[str, Any]]:
+    if not isinstance(value, (list, tuple)):
+        raise errors.invalid_form_body(f"{name} must be an array")
+    for index, item in enumerate(value):
+        object_value(item, f"{name}.{index}")
+    return value if isinstance(value, list) else list(value)
+
+
+def _attachments_list(value: Any, name: str) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        raise errors.invalid_form_body("attachments must be an array")
+    for item in value:
+        if not isinstance(item, dict):
+            raise errors.invalid_form_body("attachments entries must be objects")
+    return value
 
 
 # Message bodies have one strict source of truth: all modelled fields are
 # validated and persisted; upload attachment metadata is rebuilt from files.
-_MESSAGE_HANDLED = (
-    "content",
-    "embed",
-    "embeds",
-    "components",
-    "flags",
-    "message_reference",
-    "poll",
-    "sticker_ids",
-    "tts",
-    "allowed_mentions",
-)
-_MESSAGE_IGNORED = ("nonce", "enforce_nonce", "attachments")
+_STICKER_ID = partial(integer, minimum=1, maximum=(1 << 64) - 1)
+_MESSAGE_SCHEMA = {
+    "content": nullable(text_value),
+    "embed": nullable(object_value),
+    "embeds": nullable(_object_list),
+    "components": nullable(_object_list),
+    "flags": nullable(integer),
+    "message_reference": nullable(object_value),
+    "poll": nullable(object_value),
+    "sticker_ids": array_of(_STICKER_ID),
+    "tts": strict_bool,
+    "allowed_mentions": nullable(object_value),
+    "nonce": nullable(nonce_value),
+    "enforce_nonce": boolean,
+}
+_MESSAGE_IGNORED = {
+    "attachments": nullable(_attachments_list),
+}
+_EDIT_MESSAGE_SCHEMA = {
+    "content": nullable(text_value),
+    "embeds": nullable(_object_list),
+    "components": nullable(_object_list),
+    "attachments": nullable(_attachments_list),
+    "flags": nullable(integer),
+    "allowed_mentions": nullable(object_value),
+    "poll": nullable(object_value),
+}
+_IDENTITY_SCHEMA = {"username": nullable(text_value), "avatar_url": nullable(text_value)}
 
 # ``Webhook.send`` adds fields that a plain channel send never carries, so the
 # webhook-execute route classifies them explicitly rather than letting them fall
-# through to the bare "unmodelled key" path:
-#   * ``avatar_url`` — an incoming webhook's per-message avatar override is
-#     modelled when supplied through the incoming-webhook execute route.
-_WEBHOOK_IGNORED: tuple[str, ...] = ()
+# through to the bare "unmodelled key" path. ``thread_name`` and ``applied_tags``
+# reach here only when the message does not start a forum post.
 _WEBHOOK_REJECTED = {
-    "thread_name": "simcord does not model creating a forum thread via webhook offline.",
-    "applied_tags": "simcord does not model creating a forum thread via webhook offline.",
+    "applied_tags": "Tags apply only to a webhook message that starts a forum post.",
 }
 
 
@@ -247,6 +516,23 @@ def _message_stickers(
     return items
 
 
+def _repeated_message(
+    ctx: RequestContext, body: Mapping[str, Any], channel: Channel, author_id: int, *, same_channel: bool
+) -> Message | None:
+    """The message an earlier send already created, if this one repeats its enforced nonce."""
+    nonce, enforced = body.get("nonce"), body.get("enforce_nonce", False)
+    if nonce is None or not enforced:
+        return None
+    sent = ctx.backend.message_with_nonce(author_id, nonce)
+    if sent is None or (same_channel and sent.channel_id != channel.id):
+        return None
+    if channel.type == ChannelType.FORUM:
+        # Only an earlier post can answer a request for a post.
+        post = ctx.backend.get_channel(sent.channel_id)
+        return sent if post.parent_id == channel.id and post.id == sent.id else None
+    return sent
+
+
 def bot_message(
     ctx: RequestContext,
     channel_id: int,
@@ -285,28 +571,37 @@ def prepare_bot_message(
     pending: bool = False,
     ordinary_send: bool = False,
 ) -> tuple[Message, list[bytes]]:
-    """Validate all fields and read all uploads without changing backend state."""
+    """Validate all fields and read all uploads without changing backend state.
+
+    A send that repeats an enforced nonce gets the message already sent, which
+    ``commit_bot_message`` hands back untouched.
+    """
     backend = ctx.backend
     channel = backend.get_channel(channel_id)
     degradation_kinds: list[str] = []
-    handled = _MESSAGE_HANDLED
-    ignore = _MESSAGE_IGNORED
+    schema = dict(_MESSAGE_SCHEMA)
+    ignore = dict(_MESSAGE_IGNORED)
     reject: dict[str, str] = {}
     apply_identity = webhook_execute and webhook_id is not None
     if webhook_execute:
         reject = {**_WEBHOOK_REJECTED, "sticker_ids": "Webhook.send does not support stickers offline."}
-        handled = tuple(field for field in _MESSAGE_HANDLED if field not in reject)
+        for refused in reject:
+            schema.pop(refused, None)
         if apply_identity:
-            handled = (*handled, "username", "avatar_url")
-        ignore = (*_MESSAGE_IGNORED, *_WEBHOOK_IGNORED) + (
-            () if apply_identity else ("username", "avatar_url")
-        )
+            schema.update(_IDENTITY_SCHEMA)
+        else:
+            ignore.update(_IDENTITY_SCHEMA)
+            reject["thread_name"] = "Interaction followups cannot start a forum post."
     body = ctx.fields(
-        *handled,
+        schema,
         ignore=ignore,
         reject=reject,
-        body=ctx.body() if body is None else body,
+        body=body,
     )
+    sender_id = author_id if author_id is not None else backend.bot_user.id
+    sent = _repeated_message(ctx, body, channel, sender_id, same_channel=interaction is not None)
+    if sent is not None:
+        return sent, []
     if ordinary_send and isinstance(body.get("content"), str) and len(body["content"]) > 2000:
         raise errors.invalid_form_body(
             errors={
@@ -344,10 +639,7 @@ def prepare_bot_message(
                 degradation_kinds.append("external_emoji_permission_stripped")
     author_name = body.get("username") if apply_identity else None
     author_avatar = body.get("avatar_url") if apply_identity else None
-    try:
-        flags = int(body.get("flags") or 0)
-    except (TypeError, ValueError) as exc:
-        raise errors.invalid_form_body("flags must be an integer") from exc
+    flags = integer(body["flags"], "flags") if body.get("flags") is not None else 0
     tts = body.get("tts", False)
     if not isinstance(tts, bool):
         raise errors.invalid_form_body("tts must be a boolean")
@@ -375,17 +667,19 @@ def prepare_bot_message(
             "id": str(interaction.id),
             "type": interaction.type,
             "user": serializers.user_payload(backend.users[interaction.user_id]),
-            "authorizing_integration_owners": {},
+            "authorizing_integration_owners": serializers.integration_owners_payload(interaction.guild_id),
         }
         if interaction.command_name is not None:
             interaction_metadata["name"] = interaction.command_name
         if interaction.command_type is not None:
             interaction_metadata["command_type"] = interaction.command_type
         if interaction.target_id is not None:
-            interaction_metadata["target_id"] = interaction.target_id
-            interaction_metadata["target_type"] = interaction.target_type
-        if interaction.target_channel_id is not None:
-            interaction_metadata["target_channel_id"] = str(interaction.target_channel_id)
+            if interaction.command_type == AppCommandType.USER:
+                interaction_metadata["target_user"] = serializers.user_payload(
+                    backend.get_user(interaction.target_id)
+                )
+            else:
+                interaction_metadata["target_message_id"] = str(interaction.target_id)
         if interaction.command_type == AppCommandType.CHAT_INPUT:
             message_type = MessageType.CHAT_INPUT_COMMAND
         elif interaction.command_type in {AppCommandType.USER, AppCommandType.MESSAGE}:
@@ -396,9 +690,7 @@ def prepare_bot_message(
     if reference is not None and reference["type"] == 1:
         if ordinary_send:
             require_text_access(ctx, int(reference["channel_id"]))
-        source = backend._forward_source(
-            channel_id, author_id if author_id is not None else backend.bot_user.id, reference
-        )
+        source = backend._forward_source(channel_id, sender_id, reference)
         if not ctx.message_content_access and not intents._content_exempt(
             serializers.message_payload(backend, source), backend.bot_user.id, backend
         ):
@@ -408,7 +700,9 @@ def prepare_bot_message(
     embeds = body.get("embeds") if "embeds" in body else ([body["embed"]] if body.get("embed") else [])
     if embeds is None:
         embeds = []
-    poll = poll_from_wire(backend, body["poll"]) if body.get("poll") else None
+    _vet_embeds(ctx, embeds)
+    poll = poll_from_wire(ctx, body["poll"]) if body.get("poll") is not None else None
+    require_room("attachments", 0, len(ctx.files))
     uploads = _preview_uploads(ctx)
     if ordinary_send:
         for present, permission in (
@@ -418,9 +712,12 @@ def prepare_bot_message(
         ):
             if present:
                 ctx.require_channel_permissions(channel_id, permission)
-    components = body.get("components") if body.get("components") is not None else []
+    components = body.get("components")
+    if components is None:
+        components = []
+    vet_components(ctx, components)
     fields = {
-        "author_id": author_id if author_id is not None else backend.bot_user.id,
+        "author_id": sender_id,
         "content": body.get("content"),
         "embeds": embeds,
         "components": components,
@@ -442,6 +739,17 @@ def prepare_bot_message(
         if ordinary_send and exc.code == 50035 and "Cannot send an empty message" in exc.message:
             raise errors.BackendError(400, 50006, "Cannot send an empty message") from exc
         raise
+    message.nonce = body.get("nonce")
+    if interaction is not None:
+        message.application_id = backend.application_id
+        if message_type == MessageType.CONTEXT_MENU_COMMAND and not webhook_execute:
+            # The original response to a message command points at that message.
+            if interaction.command_type == AppCommandType.MESSAGE and interaction.target_id is not None:
+                message.reference = {
+                    "type": 0,
+                    "channel_id": str(channel_id),
+                    "message_id": str(interaction.target_id),
+                }
     try:
         check_attachment_references(message.components, uploads)
     except (ComponentValidationError, TypeError, ValueError) as exc:
@@ -473,6 +781,8 @@ def commit_bot_message(
     broadcast: bool | None = None,
 ) -> Message:
     message, upload_data = prepared
+    if ctx.backend.is_sent(message):
+        return message
     if message.channel_id != channel_id or len(ctx.files) != len(upload_data):
         raise errors.invalid_form_body("Prepared message does not match destination or uploads")
     staged = [
@@ -508,30 +818,32 @@ def _preview_uploads(ctx: RequestContext) -> list[dict[str, Any]]:
     ]
 
 
-def edit_bot_message(ctx: RequestContext, message: Message, *, body: dict[str, Any] | None = None) -> Message:
+def edit_bot_message(
+    ctx: RequestContext,
+    message: Message,
+    *,
+    body: dict[str, Any] | None = None,
+    followup: bool = False,
+) -> Message:
     """Prepare all ingress and uploads, then commit an existing message edit."""
+    if message.poll is not None:
+        raise errors.cannot_edit_poll()
     fields = ctx.fields(
-        "content",
-        "embeds",
-        "components",
-        "attachments",
-        "flags",
-        "allowed_mentions",
-        "poll",
-        ignore=("tts",),
-        body=ctx.body() if body is None else body,
+        _EDIT_MESSAGE_SCHEMA,
+        ignore={"tts": boolean, **(_IDENTITY_SCHEMA if followup else {})},
+        body=body,
     )
+    if "embeds" in fields and fields["embeds"] is not None:
+        _vet_embeds(ctx, fields["embeds"])
+    if "components" in fields and fields["components"] is not None:
+        vet_components(ctx, fields["components"])
     if "allowed_mentions" in fields or "content" in fields:
         fields["allowed_mentions"] = _allowed_mentions(fields.get("allowed_mentions"))
     if "poll" in fields:
         if not message.flags & (1 << 7) or message.interaction_metadata is None:
             raise errors.invalid_form_body("polls can only be added when completing a deferred response")
-        if not isinstance(fields["poll"], dict):
-            raise errors.invalid_form_body("poll must be an object")
-        try:
-            fields["poll"] = poll_from_wire(ctx.backend, fields["poll"])
-        except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
-            raise errors.invalid_form_body("invalid poll") from exc
+        if fields["poll"] is not None:
+            fields["poll"] = poll_from_wire(ctx, fields["poll"])
     current_attachments = message.attachments
     preview_uploads = _preview_uploads(ctx)
     upload_indices: list[int] = []
@@ -548,6 +860,7 @@ def edit_bot_message(ctx: RequestContext, message: Message, *, body: dict[str, A
         for item in declared:
             if not isinstance(item, dict):
                 raise errors.invalid_form_body("attachments entries must be objects")
+            _check_keys(ctx, item, _ATTACHMENT_KEYS)
             key = str(item.get("id"))
             if key in seen:
                 raise errors.invalid_form_body(f"attachments: duplicate id {key}")
@@ -573,6 +886,7 @@ def edit_bot_message(ctx: RequestContext, message: Message, *, body: dict[str, A
         selected_indices = [None] * len(current_attachments) + list(range(len(preview_uploads)))
         upload_indices = list(range(len(preview_uploads)))
 
+    require_room("attachments", 0, len(fields.get("attachments") or ()))
     prepared = ctx.backend.prepare_message_edit(
         message.channel_id,
         message.id,
@@ -613,10 +927,8 @@ def edit_bot_message(ctx: RequestContext, message: Message, *, body: dict[str, A
     return ctx.backend.commit_message_edit(prepared)
 
 
-def message_response(
-    ctx: RequestContext, message: Message, *, for_user: int | None = None, exempt_root: bool = False
-) -> dict[str, Any]:
-    payload = detach(dict(serializers.message_payload(ctx.backend, message, for_user=for_user)))
+def message_response(ctx: RequestContext, message: Message, *, exempt_root: bool = False) -> dict[str, Any]:
+    payload = detach(dict(serializers.message_payload(ctx.backend, message)))
     if not ctx.message_content_access:
         intents.censor_message(payload, ctx.backend.bot_user.id, backend=ctx.backend, exempt_root=exempt_root)
     return payload

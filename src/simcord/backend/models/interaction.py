@@ -44,8 +44,6 @@ class Interaction:
     command_name: str | None = None
     command_type: int | None = None
     target_id: int | None = None
-    target_type: int | None = None
-    target_channel_id: int | None = None
     initial_response_deadline: str | None = None
 
     # ----------------------------------------------------- response lifecycle

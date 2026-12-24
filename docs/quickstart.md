@@ -5,144 +5,106 @@ description: "Get SimCord running in your discord.py project in five minutes: in
 
 # Quickstart
 
-This page takes you from `pip install` to a passing test in about five minutes. You'll need
-a discord.py bot whose construction you can call from a function — see
-[Installation](installation.md) for requirements.
+In this tutorial you test a small bot with a prefix command, a slash command and a
+button, then see what a failing test tells you. It takes about ten minutes. You need
+SimCord [installed](installation.md) with the `pytest` extra and `asyncio_mode = "auto"`
+set.
 
-## 1. Install
+## The bot
 
-```bash
-pip install simcord[pytest]
-```
-
-## 2. Make your bot constructible
-
-SimCord needs to *build* your bot without running it. If your bot is created inside a
-function, you're already done. If it lives at module scope, extract a factory:
+SimCord builds your bot itself, so the bot has to be created by a function rather than
+at import time. Save this as `mybot.py`:
 
 ```python
-# mybot/__init__.py
-import discord
-from discord.ext import commands
-
-def create_bot() -> commands.Bot:
-    intents = discord.Intents.default()
-    intents.message_content = True
-    bot = commands.Bot(command_prefix="!", intents=intents)
-
-    @bot.command()
-    async def ping(ctx: commands.Context) -> None:
-        await ctx.send("Pong!")
-
-    return bot
+--8<-- "examples/docs/quickstart/mybot.py"
 ```
 
-!!! tip "Your `setup_hook` runs for real"
-    SimCord performs the real discord.py login flow, so anything in your `setup_hook` —
-    loading extensions, `await bot.tree.sync()` — happens exactly as in production. That's
-    a feature: a command you forget to sync is **not invocable** in tests, just like on
-    Discord.
+`setup_hook` runs in tests exactly as it does in production. Here it syncs the command
+tree. If you forget to sync, the test can't run the slash command, just as a real user
+couldn't.
 
-## 3. Wire in the fixture
+## Tell SimCord how to build it
 
-The bundled pytest plugin provides a `simcord_env` fixture. Tell it how to build your bot
-by defining a `simcord_bot` fixture in `conftest.py`:
+Create `conftest.py` next to it:
 
 ```python
-# conftest.py
-import pytest
-from mybot import create_bot
-
-@pytest.fixture
-def simcord_bot():
-    return create_bot()
+--8<-- "examples/docs/quickstart/conftest.py"
 ```
 
-That's it — `simcord_env` now hands every test a fully logged-in bot attached to a fresh
-virtual Discord. (Prefer explicit control or a different runner? Use
-[`async with simcord.run(bot) as env:`](guides/fixtures.md#without-pytest) directly.)
+The `simcord_env` fixture uses `simcord_bot` to start your bot, logged in, against a new
+empty Discord for every test. It shuts everything down when the test ends.
 
-## 4. Write a test
+## Test the prefix command
+
+Create `test_mybot.py`:
 
 ```python
-# test_bot.py
-async def test_ping(simcord_env):
-    channel = simcord_env.create_guild().create_text_channel("general")
-    alice = simcord_env.guild.add_member(simcord_env.create_user("alice"))
-
-    await alice.send(channel, "!ping")
-
-    assert channel.last_message.content == "Pong!"
+--8<-- "examples/docs/quickstart/test_mybot.py:ping"
 ```
 
-Run it:
+Run `pytest`. The test passes.
 
-```bash
-pytest
-```
+Every test has the same three steps:
 
-!!! note "Async tests just work"
-    The `pytest` extra installs `pytest-asyncio`, and SimCord ships with
-    `asyncio_mode = "auto"` in mind, so `async def test_...` functions run without an
-    `@pytest.mark.asyncio` decorator. If you manage pytest-asyncio yourself, set
-    `asyncio_mode = "auto"` in your `pyproject.toml`.
+1. **Arrange** with builders: `create_guild`, `create_text_channel`, `add_member`. They
+   make things exist immediately and never check permissions.
+2. **Act** with an actor: `alice.send`. An actor is a user. It can do only what that user
+   could do in the Discord app, and it returns after the bot has finished reacting.
+3. **Assert** on what happened: `channel.last_message` is a real `discord.Message`.
 
-## A second, richer example
+[How SimCord works](concepts.md) explains these three kinds of object in more detail.
 
-A permission-checked slash command, tested from both an allowed and a denied user:
+## Test the slash command
 
 ```python
-import discord
-
-async def test_ban_requires_permission(simcord_env):
-    guild = simcord_env.create_guild()
-    channel = guild.create_text_channel("mod")
-    mods = guild.create_role("Mods", permissions=discord.Permissions(ban_members=True))
-    mod = guild.add_member(simcord_env.create_user("mod"), roles=[mods])
-    rando = guild.add_member(simcord_env.create_user("rando"))
-    target = guild.add_member(simcord_env.create_user("spammer"))
-
-    denied = await rando.slash(channel, "ban", user=target)
-    assert denied.response.content == "You can't do that."
-    assert guild.get_ban(target) is None
-
-    allowed = await mod.slash(channel, "ban", user=target, reason="spam")
-    assert allowed.ephemeral
-    assert allowed.response.content == f"Banned {target.mention}: spam"
-    assert guild.get_ban(target) is not None
+--8<-- "examples/docs/quickstart/test_mybot.py:slash"
 ```
 
-## The three kinds of objects
+`slash` takes the command name and its options as keyword arguments. It returns an
+[`InteractionResult`](api.md#simcord.InteractionResult). `result.response` is the bot's
+reply, with its `content`, `embeds`, `components` and `ephemeral` flag.
 
-Every SimCord test is built from three object families. This is the whole mental model —
-see [Core concepts](concepts.md) for the deep dive.
-
-- **Builders** (synchronous, omnipotent) — `env.create_guild()`,
-  `guild.create_text_channel()`, `guild.create_role()`, `guild.add_member()`. Arrange the
-  world with no permission checks; the *test* is omnipotent.
-- **Actors** (async, permission-checked) — `alice.send(...)`, `alice.slash(...)`,
-  `alice.click(...)`, `alice.select(...)`, `alice.react(...)`, `alice.submit_modal(...)`.
-  Do only what a real user physically could. Each one **waits for your bot to finish
-  reacting** before returning — so there's never an `asyncio.sleep` in your tests.
-- **Queries** — `channel.history()`, [`env.errors`](guides/diagnostics.md) (errors your bot
-  swallowed), and [`env.http_requests`](guides/diagnostics.md) (structured REST request
-  records). Assert with plain Python against real `discord.Message` objects.
-
-## Testing failure paths
-
-Make Discord's REST API misbehave on demand to exercise your error handling:
+## Test the button
 
 ```python
-async def test_handles_api_outage(simcord_env):
-    simcord_env.inject_error("POST", "/channels/*/messages", status=503)  # REST does not retry 503
-    ...   # assert your bot degrades gracefully
+--8<-- "examples/docs/quickstart/test_mybot.py:button"
 ```
 
-More in [Errors & diagnostics](guides/diagnostics.md).
+`result.response.message` is the message the bot sent, and `click` finds the button on
+it by label. Here Bob clicks a button on Alice's message, as any member of the channel
+could.
 
-## Where to go next
+## When a test fails
 
-- [Core concepts](concepts.md) — builders, actors and queries in depth.
-- [Messages & prefix commands](guides/messages.md) — the first guide.
-- [Recipes](cookbook.md) — ready-made patterns for common test scenarios.
-- [Component preview & screenshots](guides/preview.md) — see your bot's components in a real browser.
+Change the expected text in `test_ping` to `"Pong"` and run `pytest` again. Alongside
+the usual assertion error, the report has a `simcord transcript` section listing every
+request the bot made and every event it received:
+
+```text
+GATEWAY  MESSAGE_CREATE               author=alice content='!ping' channel_id='...'
+HTTP     POST /channels/.../messages content='Pong!'
+GATEWAY  MESSAGE_CREATE               author=TestBot content='Pong!' channel_id='...'
+```
+
+Two other failures are worth knowing about from the start:
+
+- **The bot raised an exception.** discord.py normally logs errors from commands and
+  carries on. SimCord collects every error that reaches discord.py's error handling,
+  including ones your error handler dealt with. The test then fails at teardown with the
+  original traceback, even if every assertion passed, unless the test checks for the
+  error with [`assert_error`](guides/diagnostics.md#assertions).
+- **The test asked for something impossible.** Misspell the command as
+  `alice.slash(channel, "helo", name="Bob")` and the test fails with
+  `SetupError: No application command named 'helo' exists`. A `SetupError` means the test
+  setup is wrong, not the bot.
+
+[Why a test failed](guides/diagnostics.md) covers these and the other tools for
+finding a problem.
+
+## Next steps
+
+- [How SimCord works](concepts.md): builders, actors, queries and waiting for the bot.
+- [Slash and context-menu commands](guides/testing-slash-commands.md): options,
+  autocomplete and who can see a command.
+- [Buttons, selects and modals](guides/components.md).
+- [Premium features](guides/monetization.md): SKUs, entitlements and subscriptions.

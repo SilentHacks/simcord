@@ -1,86 +1,48 @@
 ---
 title: "Mocking discord.py vs simulating Discord"
-description: "Choose between AsyncMock unit tests, SimCord integration tests, and a real Discord test server. Understand which bugs each approach can and cannot catch."
+description: "When to use AsyncMock unit tests, SimCord tests, or a real Discord test server, and which bugs each one can catch."
 ---
 
-# Mocking discord.py vs simulating Discord
+# Mocks or simulation
 
-Mocks and simulation solve different testing problems. Use mocks to isolate your own services. Use SimCord when behavior depends on discord.py or Discord state.
+Use mocks for your own services. Use SimCord when the behaviour depends on discord.py or
+on Discord.
 
-## Direct answer
-
-A callback test with `AsyncMock` proves that your function called a method. A SimCord test proves that a user action traveled through discord.py and produced valid Discord behavior.
-
-```python
-# Mock test: verifies one call
-ctx.send = AsyncMock()
-await ping.callback(ctx)
-ctx.send.assert_awaited_once_with("Pong!")
-```
+A mock test calls the command function directly and checks what it called:
 
 ```python
-# SimCord test: verifies observable behavior
-await alice.send(channel, "!ping")
-assert channel.last_message.content == "Pong!"
+--8<-- "examples/docs/test_mocks.py:mock"
 ```
 
-The second test also covers prefix resolution, checks, converters, command dispatch, HTTP serialization, gateway parsing, listeners, and cache updates.
+The command has a `has_permissions(manage_messages=True)` check, and the mock test never
+runs it. It passes even though a member without the permission couldn't use the command.
+In SimCord, a member types the command and discord.py handles it as it would in
+production:
 
-## Comparison
+```python
+--8<-- "examples/docs/test_mocks.py:simulated"
+```
 
-| Capability | Direct mocks | SimCord | Real Discord server |
+This also runs prefix parsing, converters, checks, cooldowns, the request to Discord, the
+gateway event back and the cache update.
+
+| | Mocks | SimCord | A real test server |
 | --- | --- | --- | --- |
-| Runs offline | Yes | Yes | No |
-| Needs a token | No | No | Yes |
-| Uses real discord.py dispatch | Usually no | Yes | Yes |
-| Computes permissions and hierarchy | You program the mock | Yes | Yes |
-| Tests interactions and component state | You program the mock | Yes | Yes |
-| Deterministic and fast | Yes | Yes | No |
-| Proves deployed credentials work | No | No | Yes |
-| Subject to rate limits | No | No | Yes |
+| Runs offline, without a token | Yes | Yes | No |
+| Runs discord.py's real command handling | No | Yes | Yes |
+| Works out permissions and role hierarchy | Only what you program | Yes | Yes |
+| Interactions and component state | Only what you program | Yes | Yes |
+| Fast and repeatable | Yes | Yes | No |
+| Proves your token and deployment work | No | No | Yes |
 
-## Use direct mocks for isolated code
+## Which to use
 
-Mocks are appropriate when a command delegates to an application-owned seam:
+- Plain unit tests for business rules that don't touch Discord.
+- Mocks for services your bot calls, such as a database or a web API.
+- SimCord for anything Discord-facing: commands, checks, permissions, interactions, views,
+  events, cache state and error handlers. A mock of these copies discord.py's behaviour
+  into the test, so it passes when the mock agrees with your code, not when the bot works.
+- A small check against a real test server only when you need to prove deployment, or for
+  something SimCord [doesn't cover](../parity-matrix.md).
 
-```python
-weather.current.return_value = Forecast(temperature=18)
-await service.render_forecast("London")
-weather.current.assert_awaited_once_with("London")
-```
-
-You control the service interface, so an isolated test is clear and stable.
-
-## Use SimCord for Discord behavior
-
-Choose SimCord when the failure could live in:
-
-- Command registration or dispatch
-- Argument conversion
-- Checks and cooldowns
-- Permission resolution
-- Interaction acknowledgement
-- Gateway event handling
-- Discord.py cache state
-- Views, buttons, selects, or modals
-- Error handlers
-
-Hand-building mocks for these paths duplicates discord.py's behavior inside the test. The test may pass because the mock agrees with the implementation rather than because the bot works.
-
-## Keep a small deployment check when needed
-
-A real Discord application is still useful for narrowly checking credentials, command deployment, or behavior outside the [parity matrix](../parity-matrix.md). Do not make a live Discord guild the default integration-test environment.
-
-## Recommended test shape
-
-1. Pure unit tests for business rules.
-2. Direct mocks for application-owned integrations.
-3. SimCord tests for Discord-facing behavior.
-4. A minimal live smoke check only when deployment itself must be proven.
-
-## Continue
-
-- [How to test a discord.py bot with pytest](testing-discord-py-bots.md)
-- [Test without a token](test-without-token.md)
-- [Core concepts](../concepts.md)
-- [Parity matrix](../parity-matrix.md)
+Next: [test a discord.py bot with pytest](testing-discord-py-bots.md).

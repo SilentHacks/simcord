@@ -15,7 +15,7 @@ import discord
 
 from . import interactions as _interactions
 from ._dpy_internals import message_belongs_to_states, resource_belongs_to_states
-from .backend import serializers
+from .backend import errors, serializers
 from .backend.access import can_access_channel, can_access_message, reaction_permissions
 from .backend.command_access import command_access
 from .backend.errors import BackendError, SetupError
@@ -63,6 +63,15 @@ class MemberActor:
         return self.user.mention
 
     @property
+    def locale(self) -> str:
+        """The member's Discord client locale (sent as ``interaction.locale``)."""
+        return self.user.locale
+
+    def set_locale(self, locale: str | discord.Locale) -> None:
+        """Change this member's Discord client locale for subsequent interactions."""
+        self.user.set_locale(locale)
+
+    @property
     def member(self) -> discord.Member | None:
         cached = self._env.bot.get_guild(self.guild.id)
         return cached.get_member(self.id) if cached else None
@@ -75,9 +84,11 @@ class MemberActor:
         self._env.backend.require_permissions(self.guild.id, self.id, channel.id, *permissions)
 
     def _message(self, message: MessageLike) -> Any:
+        """The message to act on, which an archived thread does not allow."""
         stored = _visible_message(self, message)
         if self._env.backend.get_channel(stored.channel_id).guild_id != self.guild.id:
             raise SetupError("That message is outside this member's guild")
+        self._env.backend.require_thread_mutable(stored.channel_id, self.id)
         return stored
 
     # ------------------------------------------------------------------ text
@@ -94,6 +105,7 @@ class MemberActor:
         perm = "send_messages_in_threads" if channel.is_thread else "send_messages"
         self._check(channel, perm)
         backend.require_thread_mutable(channel.id, self.id, sending=True)
+        backend.require_off_slowmode(channel.id, self.id)
         reference = None
         if reply_to is not None:
             _visible_message(self, reply_to)
@@ -112,6 +124,7 @@ class MemberActor:
         )
         backend.cdn.install_attachments(uploads)
         message = backend.commit_message(message)
+        backend.start_slowmode(message)
         self._env._mark_mutation()
         await self._env._settle_internal(dispatch="MEMBER.send")
         return to_discord_message(self._env, message)
@@ -124,6 +137,8 @@ class MemberActor:
         backend = self._env.backend
         _require_available(self._env, backend.get_channel(source_channel).guild_id)
         _require_available(self._env, backend.get_channel(channel.id).guild_id)
+        backend.require_thread_mutable(channel.id, self.id, sending=True)
+        backend.require_off_slowmode(channel.id, self.id)
         forwarded = backend.create_message(
             channel.id,
             self.id,
@@ -133,6 +148,7 @@ class MemberActor:
                 "message_id": str(message.id),
             },
         )
+        backend.start_slowmode(forwarded)
         self._env._mark_mutation()
         await self._env._settle_internal(dispatch="MEMBER.forward")
         return to_discord_message(self._env, forwarded)
@@ -141,16 +157,16 @@ class MemberActor:
         stored = self._message(message)
         if stored.author_id != self.id:
             raise SetupError("Users can only edit their own messages")
+        if stored.poll is not None:
+            raise errors.cannot_edit_poll()
+        self._env.backend.require_thread_mutable(stored.channel_id, self.id, editing=True)
         self._env.backend.edit_message(stored.channel_id, stored.id, {"content": content})
         self._env._mark_mutation()
         await self._env._settle_internal(dispatch="MEMBER.edit")
 
     async def delete(self, message: MessageLike) -> None:
         stored = self._message(message)
-        if stored.author_id != self.id:
-            self._env.backend.require_permissions(
-                self.guild.id, self.id, stored.channel_id, "manage_messages"
-            )
+        self._env.backend.require_deletable(stored, self.id)
         self._env.backend.delete_message(stored.channel_id, stored.id)
         self._env._mark_mutation()
         await self._env._settle_internal(dispatch="MEMBER.delete")
@@ -166,16 +182,7 @@ class MemberActor:
 
     async def typing(self, channel: ChannelHandle) -> None:
         self._check(channel, "send_messages_in_threads" if channel.is_thread else "send_messages")
-        backend = self._env.backend
-        guild = backend.get_guild(self.guild.id)
-        payload = {
-            "channel_id": str(channel.id),
-            "user_id": str(self.id),
-            "timestamp": 0,
-            "guild_id": str(self.guild.id),
-            "member": serializers.member_payload(backend, guild, guild.members[self.id]),
-        }
-        backend.emit("TYPING_START", payload)
+        self._env.backend.announce_typing(channel.id, self.id)
         await self._env._settle_internal(dispatch="MEMBER.typing")
 
     async def react(self, message: MessageLike, emoji: str) -> None:
@@ -341,8 +348,24 @@ class MemberActor:
     async def join_voice(
         self, channel: ChannelHandle, *, self_mute: bool = False, self_deaf: bool = False
     ) -> None:
-        """Connect to a voice/stage channel (state only — no audio)."""
+        """Connect to a voice/stage channel (state only — no audio).
+
+        A full channel refuses members without ``move_members``.
+        """
         self._check(channel, "connect")
+        backend = self._env.backend
+        others = [
+            state
+            for state in backend.get_guild(self.guild.id).voice_states.values()
+            if state.channel_id == channel.id and state.user_id != self.id
+        ]
+        limit = backend.get_channel(channel.id).user_limit
+        if (
+            limit
+            and len(others) >= limit
+            and not backend.has_permission_flags(self.guild.id, self.id, channel.id, "move_members")
+        ):
+            raise SetupError(f"That voice channel is full ({limit} members)")
         self._env.backend.set_voice_state(
             self.guild.id, self.id, channel.id, self_mute=self_mute, self_deaf=self_deaf
         )
@@ -472,6 +495,7 @@ def _check_command_access(actor: Any, channel_id: int, name: str, root: dict[str
         fixes = {
             "scope": "Use a command registered for this guild or a global command.",
             "context": "Allow this context with `@app_commands.allowed_contexts(...)` or `@app_commands.guild_only()` / `dm_permission`.",
+            "archived-thread": "Send a message to the thread, or unarchive it, first.",
             "use-application-commands": "Grant this member the `use_application_commands` permission.",
             "channel-denied": "Remove the channel deny or seed an allow with `guild.set_command_permissions(...)`.",
             "override-denied": "Remove the member/role deny or seed an allow with `guild.set_command_permissions(...)`.",
@@ -796,7 +820,18 @@ async def _component_select(
 
 async def _component_interaction(actor: Any, stored: Any, data: dict[str, Any]) -> InteractionResult:
     backend = actor._env.backend
+    if stored.flags & backend.IS_CROSSPOST_FLAG:
+        raise NotImplementedError(
+            "SimCord does not model using a component on a published copy: "
+            "Discord does not document what the bot receives."
+        )
     channel = ChannelHandle(actor._env, getattr(actor, "guild", None), backend.get_channel(stored.channel_id))
+    meta = channel._channel.thread_metadata
+    if meta is not None and meta.archived:
+        raise NotImplementedError(
+            "SimCord does not model using a component in an archived thread: "
+            "Discord does not document what happens. Unarchive the thread first."
+        )
     return await _dispatch_actor_interaction(
         actor,
         InteractionType.MESSAGE_COMPONENT,
@@ -818,6 +853,9 @@ async def _dispatch_actor_interaction(
 ) -> InteractionResult:
     _check_actor_channel(actor, channel)
     backend = actor._env.backend
+    # A modal opened before its thread was archived can still be submitted.
+    if type != InteractionType.MODAL_SUBMIT:
+        backend.require_thread_mutable(channel.id, actor.id)
     guild = getattr(actor, "guild", None)
     guild_id = guild.id if guild is not None else None
     record, payload = _interactions.base_payload(

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import wraps
 from typing import TYPE_CHECKING, Any
 
@@ -35,8 +36,20 @@ from .enums import ChannelType, MessageType, OverwriteType
 from .results import ResponseMessage, to_discord_message
 
 if TYPE_CHECKING:
+    from discord.types.command import ApplicationCommandPermissions, ApplicationCommandPermissionType
+
     from .actors import MemberActor
     from .env import Env
+
+
+_SUPPORTED_LOCALES: frozenset[str] = frozenset(loc.value for loc in discord.Locale)
+
+
+def _normalize_locale(locale: str | discord.Locale) -> str:
+    value = locale.value if isinstance(locale, discord.Locale) else locale
+    if not isinstance(value, str) or value not in _SUPPORTED_LOCALES:
+        raise SetupError(f"unsupported locale {locale!r}")
+    return value
 
 
 class UserHandle:
@@ -78,6 +91,15 @@ class UserHandle:
     def avatar(self) -> str | None:
         """The avatar image hash; ``None`` falls back to a default avatar."""
         return self._user.avatar
+
+    @property
+    def locale(self) -> str:
+        """The user's Discord client locale (sent as ``interaction.locale``)."""
+        return self._user.locale
+
+    def set_locale(self, locale: str | discord.Locale) -> None:
+        """Change this user's Discord client locale for subsequent interactions."""
+        self._user.locale = _normalize_locale(locale)
 
     @property
     def mention(self) -> str:
@@ -246,6 +268,7 @@ class WebhookHandle:
         chosen = [embed] if embed is not None else embeds
         embed_dicts: list[dict[str, Any]] = [dict(e.to_dict()) for e in chosen]
         backend = self._env.backend
+        backend.get_webhook(self._webhook.id)
         uploads = backend.stage_attachments(self.channel_id, attachments)
         message = backend.prepare_message(
             self.channel_id,
@@ -288,6 +311,21 @@ class RoleHandle:
         return f"<RoleHandle id={self.id} name={self.name!r}>"
 
 
+@dataclass(frozen=True, slots=True)
+class AllChannelsHandle:
+    """The All Channels target for a guild's application command permissions."""
+
+    guild: GuildHandle
+
+    @property
+    def _env(self) -> Env:
+        return self.guild._env
+
+    @property
+    def id(self) -> int:
+        return self.guild.id - 1
+
+
 class GuildHandle:
     def __init__(self, env: Env, guild: Guild) -> None:
         self._env = env
@@ -300,6 +338,18 @@ class GuildHandle:
     @property
     def name(self) -> str:
         return self._guild.name
+
+    @property
+    def preferred_locale(self) -> str:
+        """The guild's preferred locale (sent as ``interaction.guild_locale``)."""
+        return self._guild.preferred_locale
+
+    def set_preferred_locale(self, locale: str | discord.Locale) -> None:
+        """Update the guild's preferred locale and emit ``GUILD_UPDATE``."""
+        normalized = _normalize_locale(locale)
+        self._env.backend.edit_guild(self.id, {"preferred_locale": normalized})
+        if self._env._started:
+            self._env._mark_mutation()
 
     @property
     def unavailable(self) -> bool:
@@ -359,6 +409,11 @@ class GuildHandle:
     @property
     def default_role(self) -> RoleHandle:
         return RoleHandle(self._env, self, self._guild.everyone_role)
+
+    @property
+    def all_channels(self) -> AllChannelsHandle:
+        """Target every channel in this guild with ``set_command_permissions``."""
+        return AllChannelsHandle(self)
 
     @property
     def owner(self) -> UserHandle:
@@ -502,11 +557,12 @@ class GuildHandle:
         as the webhook would — they arrive with ``message.webhook_id`` set and
         ``message.author.bot`` True, which is how a webhook (a GitHub/CI
         integration, another service posting an embed, etc.) appears to the bot
-        under test. This is the test-driven counterpart to the bot creating and
-        executing a webhook itself over the API.
+        under test. It belongs to the guild owner, not to an application, so
+        buttons and selects the bot could answer are refused; a webhook the bot
+        creates with ``TextChannel.create_webhook`` belongs to its application.
         """
         _require_handle(self._env, channel, guild_id=self.id)
-        webhook = self._env.backend.create_webhook(channel.id, name, self._env.backend.bot_user.id)
+        webhook = self._env.backend.create_webhook(channel.id, name, self._guild.owner_id)
         return WebhookHandle(self._env, webhook)
 
     def create_emoji(self, name: str, *, animated: bool = False) -> GuildEmoji:
@@ -575,36 +631,58 @@ class GuildHandle:
         return to_discord_message(self._env, stored)
 
     def set_command_permissions(
-        self, command: Any, permissions: dict[RoleHandle | ChannelHandle | UserHandle | MemberActor, bool]
+        self,
+        command: Any,
+        permissions: dict[
+            RoleHandle
+            | UserHandle
+            | MemberActor
+            | ChannelHandle
+            | AllChannelsHandle
+            | discord.app_commands.AllChannels,
+            bool,
+        ],
     ) -> None:
-        """Set an app command's per-guild permission overrides (omnipotent setup).
+        """Replace up to 100 permission overrides for a command or the application.
 
-        ``command`` is a command id or any object with an ``id`` (e.g. a fetched
-        ``discord.app_commands.AppCommand``); ``permissions`` maps role/user/
-        channel handles to allow (``True``) / deny (``False``). The bot then
-        reads these back via ``AppCommand.fetch_permissions``.
+        Pass a fetched command, its ID, or the application ID. Map roles, users,
+        members, channels or ``guild.all_channels`` to allow (``True``) or deny
+        (``False``). An empty mapping clears saved overrides (emitting an empty
+        update, omitting the target from bulk reads, and returning 404/10066 on
+        single-command reads). Use ``await env.settle()`` to wait for the bot's
+        permission update listeners.
         """
+        if len(permissions) > 100:
+            raise SetupError("Command permissions support at most 100 overrides")
         if isinstance(command, discord.app_commands.AppCommand):
             if not resource_belongs_to_states(command, self._env._message_states):
                 raise SetupError("That command must belong to this environment")
             if command.guild_id is not None and command.guild_id != self.id:
                 raise SetupError("That command must belong to this guild")
-        for target in permissions:
-            _require_handle(self._env, target, guild_id=self.id)
+        entries: list[ApplicationCommandPermissions] = []
+        for target, allowed in permissions.items():
+            kind: ApplicationCommandPermissionType
+            if isinstance(target, discord.app_commands.AllChannels):
+                if not isinstance(target.guild, discord.Guild) or not resource_belongs_to_states(
+                    target.guild, self._env._message_states
+                ):
+                    raise SetupError("That All Channels target must belong to this environment")
+                if target.guild.id != self.id:
+                    raise SetupError("That All Channels target must belong to this guild")
+                kind = 3
+            else:
+                _require_handle(self._env, target, guild_id=self.id)
+                if isinstance(target, RoleHandle):
+                    kind = 1
+                elif isinstance(target, (ChannelHandle, AllChannelsHandle)):
+                    kind = 3
+                else:
+                    kind = 2
+            entries.append({"id": str(target.id), "type": kind, "permission": bool(allowed)})
         command_id = command if isinstance(command, int) else command.id
-        entries = [
-            {
-                "id": str(target.id),
-                "type": 1
-                if isinstance(target, RoleHandle)
-                else 3
-                if isinstance(target, ChannelHandle)
-                else 2,
-                "permission": bool(allowed),
-            }
-            for target, allowed in permissions.items()
-        ]
         self._env.backend.set_command_permissions(self.id, command_id, entries)
+        if self._env._started:
+            self._env._mark_mutation()
 
     def audit_log(self) -> list[AuditLogEntry]:
         """The guild's recorded audit-log entries, oldest first."""
@@ -615,6 +693,7 @@ class GuildHandle:
         return dict(self._guild.voice_states)
 
     def invites(self) -> list[Invite]:
+        self._env.backend.expire_due_invites()
         return [inv for inv in self._env.backend.invites.values() if inv.guild_id == self.id]
 
     def set_vanity_url(self, code: str) -> None:

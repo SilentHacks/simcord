@@ -57,15 +57,48 @@ def test_invalid_v2_edit_does_not_mutate_message(env, channel):
 
 
 def test_incoming_webhook_component_rules(env, channel):
-    webhook = env.backend.create_webhook(channel.id, "hook", env.backend.bot_user.id)
+    webhook = env.backend.create_webhook(channel.id, "hook", env.guild.owner.id)
     path = f"/webhooks/{webhook.id}/{webhook.token}"
+    link = [
+        {"type": 1, "components": [{"type": 2, "style": 5, "label": "Docs", "url": "https://example.com"}]}
+    ]
+    v2_link = [
+        {
+            "type": 9,
+            "components": [{"type": 10, "content": "status"}],
+            "accessory": {"type": 2, "style": 5, "label": "Docs", "url": "https://example.com"},
+        }
+    ]
     interactive = [{"type": 1, "components": [{"type": 2, "style": 1, "label": "Go", "custom_id": "go"}]}]
 
-    ignored = router.dispatch(env.backend, "POST", path, json={"content": "plain", "components": interactive})
+    # Non-application webhooks strip components when with_components is omitted.
+    ignored = router.dispatch(
+        env.backend, "POST", path, json={"content": "plain", "components": link}, params={"wait": True}
+    )
     assert ignored["content"] == "plain"
     assert ignored["components"] == []
 
-    with pytest.raises(simcord.BackendError, match="non-application webhooks"):
+    # Non-application webhooks allow non-interactive Link buttons (V1 and V2) with with_components=true.
+    posted_link = router.dispatch(
+        env.backend,
+        "POST",
+        path,
+        json={"content": "links", "components": link},
+        params={"wait": True, "with_components": "true"},
+    )
+    assert posted_link["components"][0]["components"][0]["style"] == 5
+
+    posted_v2_link = router.dispatch(
+        env.backend,
+        "POST",
+        path,
+        json={"flags": 32768, "components": v2_link},
+        params={"wait": True, "with_components": "true"},
+    )
+    assert posted_v2_link["components"][0]["accessory"]["style"] == 5
+
+    # Non-application webhooks reject interactive components even with with_components=true.
+    with pytest.raises(simcord.BackendError, match="not owned by an application"):
         router.dispatch(
             env.backend,
             "POST",
@@ -79,20 +112,15 @@ def test_incoming_webhook_component_rules(env, channel):
         "POST",
         path,
         json={"flags": 32768, "components": [{"type": 10, "content": "status"}]},
-        params={"with_components": "true"},
+        params={"with_components": "true", "wait": True},
     )
     assert static["components"][0]["content"] == "status"
     edit_path = f"{path}/messages/{static['id']}"
-    ignored_edit = router.dispatch(
-        env.backend,
-        "PATCH",
-        edit_path,
-        json={"components": interactive},
-    )
+    ignored_edit = router.dispatch(env.backend, "PATCH", edit_path, json={"components": interactive})
     assert "components" not in ignored_edit
     assert env.backend.get_message(channel.id, int(static["id"])).components[0]["content"] == "status"
 
-    with pytest.raises(simcord.BackendError, match="non-application webhooks"):
+    with pytest.raises(simcord.BackendError, match="not owned by an application"):
         router.dispatch(
             env.backend,
             "PATCH",
@@ -109,6 +137,92 @@ def test_incoming_webhook_component_rules(env, channel):
         params={"with_components": "true"},
     )
     assert edited["components"][0]["content"] == "updated"
+
+
+async def test_application_owned_webhook_components_and_click(env, channel, alice):
+    cached = env.bot.get_channel(channel.id)
+    app_hook = await cached.create_webhook(name="AppHook")
+    raw_hook = router.dispatch(env.backend, "GET", f"/webhooks/{app_hook.id}")
+    assert raw_hook["application_id"] == str(env.bot.application_id)
+    path = f"/webhooks/{app_hook.id}/{app_hook.token}"
+    interactive = [
+        {"type": 1, "components": [{"type": 2, "style": 1, "label": "Click", "custom_id": "wh_btn"}]}
+    ]
+    v2_interactive = [
+        {
+            "type": 9,
+            "components": [{"type": 10, "content": "v2"}],
+            "accessory": {"type": 2, "style": 1, "label": "Click V2", "custom_id": "wh_v2_btn"},
+        }
+    ]
+
+    # Application-owned webhooks keep V1/V2 interactive components with or without with_components=true.
+    posted = router.dispatch(
+        env.backend, "POST", path, json={"content": "hello", "components": interactive}, params={"wait": True}
+    )
+    assert posted["components"][0]["components"][0]["custom_id"] == "wh_btn"
+    patched = router.dispatch(
+        env.backend,
+        "PATCH",
+        f"{path}/messages/{posted['id']}",
+        json={"content": "edited", "components": interactive},
+        params={"with_components": "true"},
+    )
+    assert patched["content"] == "edited"
+    assert patched["components"][0]["components"][0]["custom_id"] == "wh_btn"
+    # Editing keeps them without the flag too (policy: only sends were recorded that way).
+    repatched = router.dispatch(
+        env.backend, "PATCH", f"{path}/messages/{posted['id']}", json={"components": interactive}
+    )
+    assert repatched["components"][0]["components"][0]["custom_id"] == "wh_btn"
+    assert {row["application_id"] for row in (posted, patched, repatched)} == {str(env.bot.application_id)}
+    posted_v2 = router.dispatch(
+        env.backend,
+        "POST",
+        path,
+        json={"flags": 32768, "components": v2_interactive},
+        params={"wait": True, "with_components": "true"},
+    )
+    assert posted_v2["components"][0]["accessory"]["custom_id"] == "wh_v2_btn"
+
+    clicked: list[tuple[str, int | None]] = []
+
+    @env.bot.event
+    async def on_interaction(interaction: discord.Interaction) -> None:
+        if interaction.type is discord.InteractionType.component and interaction.data:
+            clicked.append((interaction.data["custom_id"], interaction.message.webhook_id))
+            await interaction.response.send_message("acked", ephemeral=True)
+
+    msg = await cached.fetch_message(int(posted["id"]))
+    res = await alice.click(msg, custom_id="wh_btn")
+    assert res.acknowledged
+    assert clicked == [("wh_btn", app_hook.id)]
+    assert msg.application_id == env.bot.application_id
+    await app_hook.delete()
+    assert (await cached.fetch_message(msg.id)).application_id == env.bot.application_id
+
+
+async def test_test_created_and_follower_webhooks_have_no_application(env, channel):
+    seen: list[discord.Message] = []
+
+    @env.bot.listen()
+    async def on_message(message: discord.Message) -> None:
+        seen.append(message)
+
+    handle = env.guild.create_webhook(channel, "CI")
+    news = env.guild.create_news_channel("news")
+    await env.bot.get_channel(news.id).follow(destination=env.bot.get_channel(channel.id))
+    raw = await env.bot.http.channel_webhooks(channel.id)
+    assert [row["application_id"] for row in raw] == [None, None]
+    fetched = await env.bot.fetch_webhook(handle.id)
+    assert fetched.user is not None and fetched.user.id == env.guild.owner.id
+
+    await handle.send("built")
+    notice, built = seen
+    assert notice.type is discord.MessageType.channel_follow_add
+    raw_message = await env.bot.http.get_message(channel.id, built.id)
+    assert "application_id" not in raw_message
+    assert built.application_id is None and built.webhook_id == handle.id
 
 
 async def test_layout_media_attachment_resolves_and_reads(env, channel):

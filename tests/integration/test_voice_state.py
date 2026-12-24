@@ -148,3 +148,106 @@ async def test_edit_others_voice_state_requires_mute_members(env, alice):
     with pytest.raises(discord.Forbidden) as exc:
         await guild.get_member(alice.id).edit(suppress=False)
     assert exc.value.code == 50013
+
+
+async def test_fetch_other_voice_state_requires_connect_and_stage_suppress_requires_stage_channel(env, alice):
+    """S50 & S51: fetching another member's voice state requires CONNECT; suppress edits require a stage channel."""
+    from discord.http import Route
+
+    voice = env.guild.create_voice_channel("Voice")
+    await env.settle()
+    await alice.join_voice(voice)
+
+    # S51: cannot apply stage suppression to a user in an ordinary voice channel.
+    with pytest.raises(discord.HTTPException) as exc:
+        await env.bot.http.request(
+            Route(
+                "PATCH", "/guilds/{guild_id}/voice-states/{user_id}", guild_id=env.guild.id, user_id=alice.id
+            ),
+            json={"channel_id": str(voice.id), "suppress": True},
+        )
+    assert exc.value.code == 50024
+
+    # S50: fetching another member's voice state requires connect on their voice channel.
+    fetched = await env.bot.http.get_voice_state(env.guild.id, alice.id)
+    assert fetched["channel_id"] == str(voice.id)
+
+    mask = ~discord.Permissions(connect=True).value
+    for role in env.backend.get_guild(env.guild.id).roles.values():
+        role.permissions &= mask
+    with pytest.raises(discord.Forbidden) as exc:
+        await env.bot.http.get_voice_state(env.guild.id, alice.id)
+    assert exc.value.code == 50013
+
+    # Self voice state (@me) stays readable without connect.
+    env.backend.set_voice_state(env.guild.id, env.bot.user.id, voice.id)
+    own = await env.bot.http.request(
+        Route("GET", "/guilds/{guild_id}/voice-states/@me", guild_id=env.guild.id)
+    )
+    assert own["channel_id"] == str(voice.id)
+
+
+async def test_voice_disconnect_on_kick_ban_prune_leave_and_channel_delete(env, alice):
+    """S22: kicked, banned, pruned, departed members and deleted-VC occupants disconnect cleanly."""
+    vc = env.guild.create_voice_channel("Voice")
+    bob = env.guild.add_member(env.create_user("bob"))
+    carol = env.guild.add_member(env.create_user("carol"))
+    dave = env.guild.add_member(env.create_user("dave"))
+    erin = env.guild.add_member(env.create_user("erin"))
+    idle = env.guild.add_member(env.create_user("idle"))
+    # Give bob/carol/erin a role so prune targets only dave and idle.
+    keep_role = env.guild.create_role("Keep")
+    for member in (alice, bob, carol, erin):
+        env.backend.add_member_role(env.guild.id, member.id, keep_role.id)
+    await env.settle()
+
+    for member in (alice, bob, carol, dave, erin):
+        await member.join_voice(vc)
+
+    events: list[tuple[str, int, int | None]] = []
+
+    @env.bot.listen()
+    async def on_voice_state_update(member, before, after):
+        events.append(("voice", member.id, after.channel.id if after.channel else None))
+
+    @env.bot.listen()
+    async def on_member_remove(member):
+        events.append(
+            ("remove", member.id, member.voice.channel.id if member.voice and member.voice.channel else None)
+        )
+
+    guild = env.bot.get_guild(env.guild.id)
+
+    # 1. Kick: VOICE_STATE_UPDATE (None) precedes GUILD_MEMBER_REMOVE.
+    await guild.kick(discord.Object(alice.id))
+    await env.settle()
+    assert events[-2:] == [("voice", alice.id, None), ("remove", alice.id, None)]
+
+    # 2. Ban: VOICE_STATE_UPDATE (None) precedes GUILD_MEMBER_REMOVE.
+    await guild.ban(discord.Object(bob.id))
+    await env.settle()
+    assert events[-2:] == [("voice", bob.id, None), ("remove", bob.id, None)]
+
+    # 3. Member leave: VOICE_STATE_UPDATE (None) precedes GUILD_MEMBER_REMOVE.
+    env.guild.remove_member(carol)
+    await env.settle()
+    assert events[-2:] == [("voice", carol.id, None), ("remove", carol.id, None)]
+
+    # 4. Prune: disconnects connected dave; disconnected idle emits no spurious voice update.
+    events.clear()
+    await guild.prune_members(days=7)
+    await env.settle()
+    assert ("voice", dave.id, None) in events
+    assert ("remove", dave.id, None) in events
+    assert all(ev != ("voice", idle.id, None) for ev in events)
+
+    # 5. Delete voice channel: disconnects remaining occupant erin before CHANNEL_DELETE.
+    events.clear()
+    await env.bot.get_channel(vc.id).delete()
+    await env.settle()
+    assert events == [("voice", erin.id, None)]
+    assert env.guild.voice_states() == {}
+    assert guild.get_member(erin.id).voice is None
+    with pytest.raises(discord.HTTPException) as exc:
+        await env.bot.http.get_voice_state(env.guild.id, erin.id)
+    assert exc.value.code == 40032

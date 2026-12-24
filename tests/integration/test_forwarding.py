@@ -438,6 +438,8 @@ async def test_private_thread_forwarding_requires_membership_in_both_directions(
     assert seen == []
 
     await thread.add_user(discord.Object(id=alice.id))
+    await env.settle()
+    seen.clear()  # The thread's "added a member" notice.
     outward = await alice.forward(private_source, channel)
     inward = await alice.forward(public_source, private)
     assert outward.message_snapshots[0].content == "private evidence"

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import discord
 
-from ...enums import MessageType
+from ...enums import MessageType, OverwriteType
 from .. import errors, serializers
 from ..models import Guild, Member, Role
 from .base import BackendBase
@@ -43,17 +43,20 @@ class GuildMixin(BackendBase):
         name: str,
         *,
         id: int | None = None,
+        created_at: datetime | None = None,
         owner_id: int | None = None,
         shard_id: int | None = None,
         shard_count: int = 1,
         **settings: Any,
     ) -> Guild:
+        if id is not None and created_at is not None:
+            raise errors.SetupError("pass id or created_at, not both")
         guild_id = (
             self.reserve_id(id)
             if id is not None
-            else self.snowflake_for_shard(shard_id, shard_count)
+            else self.snowflake_for_shard(shard_id, shard_count, at=created_at)
             if shard_id is not None
-            else self.snowflake()
+            else self.snowflake(at=created_at)
         )
         if owner_id is None:
             # A synthetic owner: the bot must never own guilds by default,
@@ -80,6 +83,7 @@ class GuildMixin(BackendBase):
             permissions=bot_permissions.value,
             position=1,
             managed=True,
+            bot_id=self.bot_user.id,
         )
         guild.roles[bot_role.id] = bot_role
         self.add_member(guild_id, self.bot_user.id, roles=[bot_role.id])
@@ -115,12 +119,27 @@ class GuildMixin(BackendBase):
         bot's cache evicts the guild, exactly as when it is kicked or leaves.
         """
         guild = self.get_guild(guild_id)
+        backend = cast("Backend", self)
         for event in guild.scheduled_events.values():
             self._event_deadlines.set((guild.id, event.id), None, ())
             self._event_order.pop(event.id, None)
-        for channel_id in list(guild.channel_ids) + list(guild.thread_ids):
+        dropped_channels = set(guild.channel_ids) | set(guild.thread_ids)
+        for channel_id in list(dropped_channels):
             self.channels.pop(channel_id, None)
             self._drop_channel_messages(channel_id)
+        for stage_channel_id, instance in list(self.stage_instances.items()):
+            if instance.guild_id == guild_id or stage_channel_id in dropped_channels:
+                del self.stage_instances[stage_channel_id]
+        for webhook in list(self.webhooks.values()):
+            if webhook.guild_id == guild_id or webhook.channel_id in dropped_channels:
+                backend._drop_webhook(webhook)
+        for code, invite in list(self.invites.items()):
+            if invite.guild_id == guild_id or invite.channel_id in dropped_channels:
+                backend._drop_invite(code, emit=False)
+        guild.voice_states.clear()
+        self.commands.pop(guild_id, None)
+        for key in [k for k in self.command_permissions if k[0] == guild_id]:
+            del self.command_permissions[key]
         del self.guilds[guild_id]
         self._guild_order.pop(guild_id, None)
         self.emit("GUILD_DELETE", {"id": str(guild_id)})
@@ -166,10 +185,14 @@ class GuildMixin(BackendBase):
         guild = self.get_guild(guild_id)
         if user_id not in guild.members:
             raise errors.unknown_member()
+        # Disconnect from voice before removing the member so VOICE_STATE_UPDATE
+        # fires while the member is still in discord.py's guild cache.
+        if user_id in guild.voice_states:
+            cast("Backend", self).set_voice_state(guild_id, user_id, None)
         del guild.members[user_id]
         self.project_permissions(guild_id)
         # Leaving the guild leaves every thread in it, so thread member_count and
-        # the thread-member listings stay correct after a kick/ban/prune.
+        # the thread-member listings stay correct after kick/ban/prune/leave.
         for thread_id in guild.thread_ids:
             thread = self.channels.get(thread_id)
             if thread is not None:
@@ -179,12 +202,15 @@ class GuildMixin(BackendBase):
             {"guild_id": str(guild_id), "user": serializers.user_payload(self.get_user(user_id))},
         )
 
-    def apply_ban(self, guild_id: int, user_id: int, reason: str | None) -> None:
+    def apply_ban(
+        self, guild_id: int, user_id: int, reason: str | None, *, delete_message_seconds: int = 0
+    ) -> None:
         """Record a ban, evict the member if present, and announce GUILD_BAN_ADD.
 
         The single source of truth for the ban mutation, shared by the single and
         bulk ban routes. Audit logging stays in the route layer (the API-call
-        path), like every other moderation action.
+        path), like every other moderation action. SimCord policy: the member's
+        recent messages go last, since Discord documents no order.
         """
         guild = self.get_guild(guild_id)
         guild.bans[user_id] = reason
@@ -194,6 +220,8 @@ class GuildMixin(BackendBase):
             "GUILD_BAN_ADD",
             {"guild_id": str(guild_id), "user": serializers.user_payload(self.get_user(user_id))},
         )
+        if delete_message_seconds:
+            cast("Backend", self).delete_recent_messages(guild_id, user_id, delete_message_seconds)
 
     def remove_ban(self, guild_id: int, user_id: int) -> None:
         """Remove an existing ban, then announce the unbanned user."""
@@ -282,7 +310,8 @@ class GuildMixin(BackendBase):
             next_state = backend.prepare_voice_state(
                 guild_id, user_id, destination, mute=prepared.mute, deaf=prepared.deaf
             )
-        member.nick = prepared.nick
+        # discord.py clears a nickname by sending an empty one.
+        member.nick = prepared.nick or None
         member.role_ids = prepared.role_ids
         member.timed_out_until = prepared.timed_out_until
         member.mute = prepared.mute
@@ -385,8 +414,41 @@ class GuildMixin(BackendBase):
         self.get_role(guild_id, role_id)
         if role_id == guild_id:  # the @everyone role shares the guild id and can't be deleted
             raise errors.invalid_form_body("Cannot delete the @everyone role")
+        # Commit every reference first so each event, in Discord's recorded order
+        # (members, channels, role), describes the finished deletion.
         del guild.roles[role_id]
-        for member in guild.members.values():
-            if role_id in member.role_ids:
-                member.role_ids.remove(role_id)
+        members = [member for member in guild.members.values() if role_id in member.role_ids]
+        for member in members:
+            member.role_ids.remove(role_id)
+        channels = []
+        for channel_id in guild.channel_ids:
+            channel = self.channels[channel_id]
+            kept = [
+                o for o in channel.overwrites if not (o.type == OverwriteType.ROLE and o.target_id == role_id)
+            ]
+            if len(kept) != len(channel.overwrites):
+                channel.overwrites = kept
+                channels.append(channel)
+        for emoji in guild.emojis.values():
+            if role_id in emoji.role_ids:
+                emoji.role_ids.remove(role_id)
+        for rule in guild.auto_mod_rules.values():
+            if role_id in rule.exempt_roles:
+                rule.exempt_roles.remove(role_id)
+        for key in [k for k in self.command_permissions if k[0] == guild_id]:
+            entries = self.command_permissions[key]
+            filtered = [
+                entry for entry in entries if not (int(entry["type"]) == 1 and int(entry["id"]) == role_id)
+            ]
+            if filtered:
+                self.command_permissions[key] = filtered
+            else:
+                del self.command_permissions[key]
+        self.project_permissions(guild_id)
+        self.awaiting_channel_update = {channel.id for channel in channels}
+        for member in members:
+            self.announce_member_update(guild_id, member.user_id)
+        self.awaiting_channel_update = set()
+        for channel in channels:
+            cast("Backend", self).announce_channel_update(channel.id)
         self.emit("GUILD_ROLE_DELETE", {"guild_id": str(guild_id), "role_id": str(role_id)})

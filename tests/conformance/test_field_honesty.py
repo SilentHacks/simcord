@@ -24,6 +24,8 @@ from dataclasses import fields
 
 import discord
 import pytest
+from _world import build_world, resolve, state
+from discord.http import Route
 
 from simcord.backend.models import Channel
 from simcord.enums import ChannelType
@@ -37,14 +39,14 @@ async def test_unsupported_field_is_not_swallowable_as_httpexception(env):
     assert not issubclass(router.UnsupportedField, discord.HTTPException)
 
     guild = env.bot.get_guild(env.guild.id)
-    vc = await guild.create_voice_channel("Voice")
+    channel = await guild.create_text_channel("news")
     await env.settle()
 
-    # discord.py's VoiceChannel.edit forwards video_quality_mode, which simcord
-    # does not model: the edit must raise loudly rather than appear to succeed.
+    # Changing a channel's type is not modelled: the edit must raise loudly
+    # rather than appear to succeed.
     with pytest.raises(router.UnsupportedField):
         try:
-            await vc.edit(video_quality_mode=discord.VideoQualityMode.full)
+            await channel.edit(type=discord.ChannelType.news)
         except discord.HTTPException:  # pragma: no cover - would mean the gap was swallowed
             pytest.fail("a parity gap was disguised as discord.HTTPException")
 
@@ -188,12 +190,11 @@ async def test_guild_edit_channel_pointers_apply(env):
 # --- create-projection honesty: the same guarantee at creation time ----------
 
 
-async def test_create_voice_channel_unmodelled_field_rejected(env):
-    """An unmodelled create field surfaces loudly, not as a swallowable error."""
-    guild = env.bot.get_guild(env.guild.id)
+async def test_create_channel_unmodelled_field_rejected(env):
+    """A create field that kind of channel lacks surfaces loudly, not as a swallowable error."""
     with pytest.raises(router.UnsupportedField):
         try:
-            await guild.create_voice_channel("V", video_quality_mode=discord.VideoQualityMode.full)
+            await env.bot.http.create_channel(env.guild.id, 0, name="text", default_sort_order=1)
         except discord.HTTPException:  # pragma: no cover - would mean the gap was swallowed
             pytest.fail("a create parity gap was disguised as discord.HTTPException")
 
@@ -358,3 +359,434 @@ async def test_forum_thread_create_field_honesty(env):
         json={"name": "post", "message": {"content": "hi"}, "applied_tags": []},
     )
     assert thread["message"]["content"] == "hi"
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"after": "bad"},
+        {"before": -1},
+        {"around": 1.5},
+        {"after": 1, "before": 2},
+        {"around": 1, "before": 2},
+        {"around": 1, "after": 2},
+        {"limit": 0},
+        {"limit": 101},
+    ],
+)
+async def test_invalid_history_query_raises_discord_400(env, channel, params):
+    before = state(env.backend)
+    with pytest.raises(discord.HTTPException) as caught:
+        await env.bot.http.request(Route("GET", f"/channels/{channel.id}/messages"), params=params)
+    assert (caught.value.status, caught.value.code) == (400, 50035)
+    assert state(env.backend) == before
+
+
+@pytest.mark.parametrize("limit", [1, 100])
+def test_history_accepts_both_limit_boundaries(limit):
+    world = build_world()
+    rows = router.dispatch(world.backend, "GET", f"/channels/{world.text}/messages", params={"limit": limit})
+    assert len(rows) == min(limit, len(world.backend.messages[world.text]))
+
+
+async def test_unknown_inline_query_is_not_discarded(env, channel):
+    with pytest.raises(router.UnsupportedField) as caught:
+        await env.bot.http.request(Route("GET", f"/channels/{channel.id}/messages?unknown_option=1"))
+    assert caught.value.fields == ["unknown_option"]
+
+
+@pytest.mark.parametrize(
+    "method,template,body",
+    [
+        ("POST", "/guilds/{guild_id}/scheduled-events", {}),
+        ("POST", "/stage-instances", {"topic": "Meeting"}),
+        ("POST", "/channels/{channel_id}/threads", {}),
+        ("POST", "/guilds/{guild_id}/auto-moderation/rules", {}),
+    ],
+)
+async def test_missing_fields_raise_discord_400(env, channel, method, template, body):
+    path = template.format(guild_id=env.guild.id, channel_id=channel.id)
+    before = state(env.backend)
+    with pytest.raises(discord.HTTPException) as caught:
+        await env.bot.http.request(Route(method, path), json=body)
+    assert (caught.value.status, caught.value.code) == (400, 50035)
+    assert state(env.backend) == before
+
+
+@pytest.mark.parametrize(
+    "method,template,make_body",
+    [
+        ("POST", "/users/@me/channels", lambda w: {"recipient_id": "bad"}),
+        ("POST", "/channels/{channel_id}/messages", lambda w: {"poll": {"question": ["bad"]}}),
+        ("POST", "/channels/{channel_id}/messages/bulk-delete", lambda w: {"messages": [w.msg, "bad"]}),
+        ("PATCH", "/guilds/{guild_id}/channels", lambda w: [{"id": w.text, "position": 42}, {"position": 3}]),
+        (
+            "PATCH",
+            "/guilds/{guild_id}/channels",
+            lambda w: [{"id": w.text, "position": 42}, {"id": w.voice, "parent_id": "bad"}],
+        ),
+        ("PATCH", "/guilds/{guild_id}/roles", lambda w: [{"id": w.role, "position": 1}, []]),
+        (
+            "PUT",
+            "/applications/{application_id}/guilds/{guild_id}/commands",
+            lambda w: [{"name": "new"}, {"type": 1}],
+        ),
+        ("PUT", "/channels/{channel_id}/permissions/{target_id}", lambda w: {"type": 0, "id": w.member_uid}),
+        ("POST", "/interactions/{interaction_id}/{token}/callback", lambda w: {"type": 4, "data": []}),
+        (
+            "POST",
+            "/guilds/{guild_id}/channels",
+            lambda w: {"name": "new", "permission_overwrites": [{"type": 0}]},
+        ),
+        (
+            "POST",
+            "/guilds/{guild_id}/scheduled-events",
+            lambda w: {
+                "name": "Meeting",
+                "privacy_level": 2,
+                "entity_type": 2,
+                "channel_id": w.voice,
+                "scheduled_start_time": "bad",
+            },
+        ),
+        (
+            "PATCH",
+            "/guilds/{guild_id}/scheduled-events/{event_id}",
+            lambda w: {"name": "Renamed", "scheduled_end_time": "bad"},
+        ),
+        (
+            "PATCH",
+            "/guilds/{guild_id}/voice-states/{user_id}",
+            lambda w: {"channel_id": w.voice, "suppress": True},
+        ),
+        ("PATCH", "/channels/{channel_id}", lambda w: {"name": ""}),
+        ("POST", "/guilds/{guild_id}/channels", lambda w: {"name": ""}),
+        ("POST", "/channels/{channel_id}/threads", lambda w: {"name": ""}),
+        ("POST", "/channels/{channel_id}/messages/{message_id}/threads", lambda w: {"name": ""}),
+        ("POST", "/channels/{channel_id}/threads", lambda w: {"name": "x", "type": 5}),
+        ("POST", "/channels/{channel_id}/threads", lambda w: {"name": "x", "type": 0}),
+        ("POST", "/channels/{channel_id}/threads", lambda w: {"name": "x", "type": -1}),
+        ("PATCH", "/guilds/{guild_id}", lambda w: {"name": 5}),
+        ("PATCH", "/guilds/{guild_id}", lambda w: {"verification_level": "bad"}),
+        ("PATCH", "/channels/{channel_id}", lambda w: {"bitrate": "bad"}),
+        ("PATCH", "/channels/{channel_id}", lambda w: {"user_limit": [1]}),
+        ("PATCH", "/webhooks/{webhook_id}", lambda w: {"name": 5}),
+        ("PATCH", "/webhooks/{webhook_id}/{token}", lambda w: {"name": 5}),
+        ("PATCH", "/guilds/{guild_id}/scheduled-events/{event_id}", lambda w: {"status": 77}),
+        ("PATCH", "/guilds/{guild_id}/scheduled-events/{event_id}", lambda w: {"entity_type": 99}),
+        ("PATCH", "/guilds/{guild_id}/scheduled-events/{event_id}", lambda w: {"description": 5}),
+        ("PATCH", "/guilds/{guild_id}/auto-moderation/rules/{rule_id}", lambda w: {"enabled": "no"}),
+    ],
+)
+def test_malformed_body_does_not_change_existing_state(method, template, make_body):
+    world = build_world()
+    path = resolve(template, world)
+    before = state(world.backend)
+    with pytest.raises(router.BackendError) as caught:
+        router.dispatch(world.backend, method, path, json=make_body(world))
+    assert (caught.value.status, caught.value.code) == (400, 50035)
+    assert state(world.backend) == before
+
+
+async def test_rejected_channel_and_thread_sdk_calls_leave_state_unchanged(env, channel):
+    cached = env.bot.get_channel(channel.id)
+    for call in (
+        lambda: cached.edit(name=""),
+        lambda: cached.create_thread(name=""),
+        lambda: cached.create_thread(name="x", type=discord.ChannelType.text),
+    ):
+        before = state(env.backend)
+        with pytest.raises(discord.HTTPException) as caught:
+            await call()
+        assert (caught.value.status, caught.value.code) == (400, 50035)
+        assert state(env.backend) == before
+
+
+@pytest.mark.parametrize("wait", [None, "false", "true"])
+async def test_response_switches_do_not_change_webhook_delivery(env, channel, wait):
+    webhook = await env.bot.get_channel(channel.id).create_webhook(name="Test")
+    response = await env.bot.http.request(
+        Route("POST", f"/webhooks/{webhook.id}/{webhook.token}"),
+        json={"content": "Delivered"},
+        params={} if wait is None else {"wait": wait},
+    )
+    assert (response is not None) == (wait == "true")
+    assert channel.history()[-1].content == "Delivered"
+
+
+@pytest.mark.parametrize("with_response", [None, "0", "1"])
+async def test_interaction_response_switch_preserves_acknowledgement(env, channel, alice, with_response):
+    record = env.backend.new_interaction(
+        type=2, channel_id=channel.id, user_id=alice.id, guild_id=env.guild.id
+    )
+    response = await env.bot.http.request(
+        Route("POST", f"/interactions/{record.id}/{record.token}/callback"),
+        json={"type": 4, "data": {"content": "Delivered"}},
+        params={} if with_response is None else {"with_response": with_response},
+    )
+    assert (response is not None) == (with_response == "1")
+    assert record.responded
+    assert env.backend.get_message(channel.id, record.message_id).content == "Delivered"
+
+
+def test_ban_body_validates_delete_message_seconds_and_rejects_unknown():
+    world = build_world()
+    path = f"/guilds/{world.gid}/bans/{world.member_uid}"
+    before = state(world.backend)
+    with pytest.raises(router.UnsupportedField) as caught:
+        router.dispatch(world.backend, "PUT", path, json={"zz_unknown": 1})
+    assert caught.value.fields == ["zz_unknown"]
+    assert state(world.backend) == before
+
+    for bad in (-1, 604801, "bad"):
+        with pytest.raises(router.BackendError) as err:
+            router.dispatch(world.backend, "PUT", path, json={"delete_message_seconds": bad})
+        assert (err.value.status, err.value.code) == (400, 50035)
+        assert state(world.backend) == before
+
+    router.dispatch(world.backend, "PUT", path, json={"delete_message_seconds": 60})
+    assert world.member_uid in world.backend.get_guild(world.gid).bans
+
+
+@pytest.mark.parametrize(("callback_type", "interaction_type"), [(1, 1), (5, 2), (6, 3)])
+def test_interaction_callback_types_1_5_6_vet_data_body(callback_type, interaction_type):
+    world = build_world()
+    world.backend.interactions[world.callback_id].type = interaction_type
+    path = f"/interactions/{world.callback_id}/{world.callback_token}/callback"
+    before = state(world.backend)
+    with pytest.raises(router.UnsupportedField) as caught:
+        router.dispatch(
+            world.backend,
+            "POST",
+            path,
+            json={"type": callback_type, "data": {"content": "dropped", "zz": 1}},
+        )
+    assert caught.value.fields == ["content", "zz"]
+    assert state(world.backend) == before
+
+
+def test_deferred_callback_type_5_rejects_unsupported_flags():
+    world = build_world()
+    path = f"/interactions/{world.callback_id}/{world.callback_token}/callback"
+    before = state(world.backend)
+    with pytest.raises(router.UnsupportedField) as caught:
+        router.dispatch(world.backend, "POST", path, json={"type": 5, "data": {"flags": 1 << 2}})
+    assert caught.value.fields == ["flags"]
+    assert state(world.backend) == before
+
+    router.dispatch(world.backend, "POST", path, json={"type": 5, "data": {"flags": 1 << 6}})
+    assert world.backend.interactions[world.callback_id].ephemeral is True
+
+
+def _autocomplete_body(world):
+    world.backend.interactions[world.callback_id].type = 4
+    return {"type": 8, "data": {"choices": [{"name": "a", "value": "a", "zz": 1}]}}
+
+
+@pytest.mark.parametrize(
+    "method,template,make_body",
+    [
+        (
+            "POST",
+            "/guilds/{guild_id}/channels",
+            lambda w: {"name": "c", "permission_overwrites": [{"id": w.role, "type": 0, "zz": 1}]},
+        ),
+        (
+            "PATCH",
+            "/channels/{channel_id}",
+            lambda w: {"available_tags": [{"name": "tag", "zz": 1}]},
+        ),
+        (
+            "POST",
+            "/channels/{channel_id}/messages",
+            lambda w: {
+                "poll": {
+                    "question": {"text": "Q?"},
+                    "answers": [{"poll_media": {"text": "A"}}],
+                    "zz": 1,
+                }
+            },
+        ),
+        (
+            "POST",
+            "/channels/{channel_id}/messages",
+            lambda w: {
+                "poll": {
+                    "question": {"text": "Q?"},
+                    "answers": [{"poll_media": {"text": "A", "zz": 1}}],
+                }
+            },
+        ),
+        (
+            "POST",
+            "/channels/{channel_id}/messages",
+            lambda w: {"embeds": [{"title": "E", "zz": 1}]},
+        ),
+        (
+            "POST",
+            "/channels/{channel_id}/messages",
+            lambda w: {"embeds": [{"title": "E", "footer": {"text": "f", "zz": 1}}]},
+        ),
+        (
+            "POST",
+            "/channels/{channel_id}/messages",
+            lambda w: {
+                "content": "hi",
+                "components": [
+                    {
+                        "type": 1,
+                        "components": [{"type": 2, "style": 1, "custom_id": "b", "label": "B", "zz": 1}],
+                    }
+                ],
+            },
+        ),
+        (
+            "POST",
+            "/interactions/{interaction_id}/{token}/callback",
+            lambda w: {
+                "type": 9,
+                "data": {
+                    "custom_id": "m",
+                    "title": "Modal",
+                    "zz": 1,
+                    "components": [
+                        {
+                            "type": 1,
+                            "components": [{"type": 4, "custom_id": "t", "style": 1, "label": "L"}],
+                        }
+                    ],
+                },
+            },
+        ),
+        (
+            "POST",
+            "/interactions/{interaction_id}/{token}/callback",
+            _autocomplete_body,
+        ),
+        (
+            "POST",
+            "/guilds/{guild_id}/auto-moderation/rules",
+            lambda w: {
+                "name": "r",
+                "event_type": 1,
+                "trigger_type": 1,
+                "trigger_metadata": {"keyword_filter": ["x"], "zz": 1},
+                "actions": [],
+            },
+        ),
+        (
+            "POST",
+            "/guilds/{guild_id}/auto-moderation/rules",
+            lambda w: {
+                "name": "r",
+                "event_type": 1,
+                "trigger_type": 1,
+                "actions": [{"type": 1, "metadata": {"custom_message": "no", "zz": 1}}],
+            },
+        ),
+        (
+            "PATCH",
+            "/guilds/{guild_id}/scheduled-events/{event_id}",
+            lambda w: {"entity_metadata": {"location": "Hall", "zz": 1}},
+        ),
+        (
+            "PATCH",
+            "/channels/{channel_id}/messages/{message_id}",
+            lambda w: {"attachments": [{"id": "0", "zz": 1}]},
+        ),
+    ],
+)
+def test_unknown_keys_in_nested_objects_raise_unsupported_field(method, template, make_body):
+    world = build_world()
+    path = resolve(template, world)
+    assert path is not None
+    body = make_body(world)
+    before = state(world.backend)
+    with pytest.raises(router.UnsupportedField) as caught:
+        router.dispatch(world.backend, method, path, json=body)
+    assert caught.value.fields == ["zz"]
+    assert state(world.backend) == before
+
+
+def test_echoed_response_keys_in_embed_and_component_are_accepted():
+    world = build_world()
+    path = f"/channels/{world.text}/messages"
+    # Echoing response-only keys (proxy_url, width, height, proxy_icon_url, provider, flags)
+    # when re-sending a received embed must succeed.
+    sent = router.dispatch(
+        world.backend,
+        "POST",
+        path,
+        json={
+            "embeds": [
+                {
+                    "title": "Echo",
+                    "type": "rich",
+                    "flags": 0,
+                    "author": {"name": "A", "proxy_icon_url": "https://cdn.example/a.png"},
+                    "footer": {"text": "F", "proxy_icon_url": "https://cdn.example/f.png"},
+                    "image": {
+                        "url": "https://cdn.example/i.png",
+                        "proxy_url": "https://p/i.png",
+                        "width": 10,
+                        "height": 10,
+                    },
+                    "provider": {"name": "P", "url": "https://example.com"},
+                }
+            ]
+        },
+    )
+    assert sent["embeds"][0]["title"] == "Echo"
+    # Echoing response-only keys on a V2 File component (name, size, proxy_url, loading_state).
+    sent_v2 = router.dispatch(
+        world.backend,
+        "POST",
+        path,
+        json={
+            "flags": 1 << 15,
+            "components": [
+                {
+                    "type": 13,
+                    "name": "doc.txt",
+                    "size": 12,
+                    "file": {
+                        "url": "https://cdn.example/doc.txt",
+                        "proxy_url": "https://p/doc.txt",
+                        "content_type": "text/plain",
+                        "loading_state": 2,
+                    },
+                }
+            ],
+        },
+    )
+    assert sent_v2["components"][0]["type"] == 13
+
+
+@pytest.mark.parametrize("callback_type", [10, 12])
+def test_unimplemented_documented_callback_types_raise_unsupported_field(callback_type):
+    world = build_world()
+    path = f"/interactions/{world.callback_id}/{world.callback_token}/callback"
+    before = state(world.backend)
+    with pytest.raises(router.UnsupportedField) as caught:
+        router.dispatch(world.backend, "POST", path, json={"type": callback_type})
+    assert caught.value.fields == ["type"]
+    assert state(world.backend) == before
+
+
+async def test_launch_activity_callback_raises_unsupported_field_not_httpexception(env, channel, alice):
+    caught_exc: list[BaseException] = []
+
+    @env.bot.tree.command(name="launch")
+    async def launch(interaction: discord.Interaction):
+        try:
+            await interaction.response.launch_activity()
+        except discord.HTTPException:  # pragma: no cover - would disguise a parity gap
+            pytest.fail("unimplemented callback type was disguised as discord.HTTPException")
+        except BaseException as exc:
+            caught_exc.append(exc)
+
+    await env.bot.tree.sync()
+    await alice.slash(channel, "launch")
+    assert len(caught_exc) == 1
+    assert isinstance(caught_exc[0], router.UnsupportedField)
+    assert caught_exc[0].fields == ["type"]

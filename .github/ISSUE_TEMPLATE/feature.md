@@ -1,12 +1,12 @@
 ---
 name: Feature request
-about: New testing API, assertion helper, or framework capability
+about: A new testing API, assertion helper or other capability
 labels: enhancement
 ---
 
-**The problem you're trying to solve**:
+**What are you trying to test?**
 
-**Proposed API** (sketch the test you'd like to be able to write):
+**The test you'd like to write** (a sketch is fine):
 
 ```python
 ```

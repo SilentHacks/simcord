@@ -1,397 +1,372 @@
 ---
-title: "Parity matrix"
-description: "What SimCord's virtual Discord implements today — messages, slash commands, components, permissions, threads and more — plus the exact list of supported REST routes. Anything unimplemented fails loudly."
+title: "Discord coverage: what SimCord simulates"
+description: "Which Discord features, REST routes and request options SimCord simulates for discord.py tests, which rules are SimCord policy, and what is not supported."
 ---
 
-# Parity matrix
+# Discord coverage
 
-What the virtual Discord implements today. Anything not listed fails **loudly** — an
-unimplemented route raises `RouteNotImplemented`, and an unrecognised request field
-raises `UnsupportedField` rather than being silently dropped — so a passing test never
-hides a parity gap. Please open a
-[parity gap issue](https://github.com/SilentHacks/simcord/issues/new?template=parity-gap.md)
-if your bot needs one.
+This page lists what SimCord's simulated Discord does. Anything else fails loudly instead
+of pretending to work:
 
-Both lists below are generated and verified in CI: implemented Discord routes come from the route
-table, the not-yet-implemented list is derived from `discord.http.HTTPClient`, and serializer
-payloads are conformance-tested against discord.py's own model parsers. Preview's `/api/*` bridge
-routes are local presentation endpoints and are intentionally not part of the Discord route list.
+- a request SimCord doesn't simulate raises `simcord.RouteNotImplemented`;
+- an unknown body field or query option raises `simcord.UnsupportedField`;
+- [request options accepted without effect](#request-options) are listed below.
 
-| Area | Status | Notes |
+If your bot needs something missing, please
+[open a parity gap issue](https://github.com/SilentHacks/simcord/issues/new?template=parity-gap.md).
+
+The route lists are generated from SimCord's route table and checked against discord.py's
+`HTTPClient` in CI. Payloads are checked against discord.py's own parsers.
+
+**SimCord policy** marks behaviour Discord doesn't document, where SimCord had to choose.
+Everything else follows Discord's documentation or [recordings of Discord](#checked-against-discord).
+
+✅ simulated · ⚠️ simulated with limits noted · ❌ not simulated
+
+## Messages
+
+| Feature | | Notes |
 | --- | --- | --- |
-| Login / READY / setup_hook | ✅ | Real discord.py login flow, application info |
-| Gateway intents | ✅ | Server-side gating, independent portal-authorized REST content projection, regular-reply exemptions, contextual interaction roots, member chunking, 4014 — see the [Intents guide](guides/intents.md) |
-| Messages (send/edit/delete/fetch/history) | ✅ | Content & embed limits enforced (`50035`); immutable edit flags are retained; `publish` (announcement crosspost) |
-| Bulk delete (`purge` / `delete_messages`) | ✅ | 2–100 messages, single `MESSAGE_DELETE_BULK`, audit-logged |
-| Embeds, attachments, replies, mentions | ✅ | In-memory CDN; slash `ATTACHMENT` options accept `(filename, bytes)` uploads; `attachment.read()` works |
-| Message forwarding | ⚠️ | Native `actor.forward(message, channel)` and SDK `message.forward(channel)`; immutable rich snapshots, permissions, content-access projection and Preview. Already-forwarded sources fail explicitly rather than flattening unverified nested semantics. |
-| Pins | ✅ | Current paginated endpoints; `pin_messages`, not `manage_messages`, authorizes pin/unpin |
+| Send, edit, delete, fetch, history | ✅ | Content and embed limits (`50035`); flags that can't change stay as they were |
+| Bulk delete (`purge`, `delete_messages`) | ✅ | 2–100 messages, one `MESSAGE_DELETE_BULK`, written to the audit log |
+| Embeds, attachments, replies, mentions | ✅ | Files are kept in memory; `attachment.read()` works |
+| Forwarding | ⚠️ | `actor.forward(message, channel)` and `message.forward(channel)`, with snapshots, permissions and Preview. Forwarding a forwarded message fails rather than guessing. |
+| Pins | ✅ | Paged endpoints; needs `pin_messages`. Sends `MESSAGE_UPDATE`, `CHANNEL_PINS_UPDATE`, then the notice (that order is SimCord policy). |
 | Typing | ✅ | Both directions |
-| Reactions | ✅ | Add/remove/list, clear-all & clear-emoji, gateway events |
-| DM channels | ✅ | User→bot and bot→user; `UserHandle.slash()` / `.autocomplete()` exercise bot-DM commands |
-| Threads | ✅ | Public, private and announcement threads; create (standalone & from message), messaging within; join/leave, add/remove member, `fetch_members`, `archived_threads`, `Guild.active_threads`, `edit(archived=/locked=)` |
-| Forum posts | ✅ | `ForumChannel.create_thread` (starter message + `applied_tags`); tag config via edit |
-| Prefix commands (`ext.commands`) | ✅ | Converters, checks, cooldowns, error handlers |
-| Permissions engine | ✅ | Overwrites, hierarchy, timeouts, owner/admin |
-| Bot channel visibility | ✅ | Hidden gateway channels are obfuscated, REST guild-channel listings are filtered, and role/overwrite changes refresh visibility. Authoritative setup state and interaction wire payloads stay unredacted; unspecified neutral fields remain docs-based simulator policy. |
-| Slash commands | ✅ | Option constraints and choices, resolved data, subcommand groups; `available_commands()` lists visible leaf invocations; actors enforce command visibility with reason codes. NSFW enabling is deliberately rejected atomically; false/omitted metadata remains sync-compatible. Pre-existing NSFW commands are excluded from enumeration and Preview with a generic incomplete diagnostic, without disclosing identity; direct invocation raises `NotImplementedError`. No age-gating model. |
-| App command permissions | ✅ | `AppCommand.fetch_permissions`; seed via `guild.set_command_permissions` |
-| Context menus (user & message) | ✅ | |
-| Autocomplete | ✅ | Focused options must be declared and have autocomplete enabled |
-| Interaction lifecycle | ✅ | Three-second initial deadline (`10062`), fetchable thinking originals, stable-ID completion, first-followup visibility inheritance, distinct component-update defers, `@original` ops, `40060` double-ack, `10008` deleted messages and `10015` expired continuation tokens |
-| Ephemeral semantics | ✅ | Visibility-aware history and component access |
-| Buttons / selects / modals | ✅ | Real `View` dispatch; disabled/missing rejected |
-| User/role/channel/mentionable selects | ✅ | Pass the handles a user could pick; resolved data built |
-| Components V2 / `LayoutView` | ✅ | Legal wire-tree nesting, 40-component limit, stable IDs, V2 flag/content invariants, media attachments and webhook `with_components`; arbitrary remote media is metadata-only offline |
-| SKUs & entitlements | ⚠️ | Explicit subscription/group and durable/consumable catalog; six REST routes; CREATE/UPDATE/DELETE on shard zero; guild-first interaction access, consume, history/replay and restart. [Calibration and boundaries](guides/monetization.md#evidence-and-open-parity-checks) distinguish observed fields, errors, cross-tier conflicts and directional pagination from fixture policy and unverified lifecycle edges. No checkout, Subscription reporting/events, or application plans/credits/trials. |
-| Local component preview | ✅ | Optional loopback page on the protocol-3 contract: bounded authorized message navigation, control-scoped candidate descriptors, typed causal action receipts, explicit refresh and page-local viewers. No protocol-2 compatibility reader; not a Discord client or network connection. |
-| Preview screenshots | ✅ | Optional Playwright capture returns immutable `PreviewCapture` reports (`schema_version=1`, `protocol_version=3`) with exact requested logical viewport, visible-intersection geometry, readiness, diagnostics, completeness and calibration metadata. Surface captures never expand scroll content or include inspector chrome. |
-| Preview embed presentation | ✅ | Safe title/author/provider links and offline-authorized media; adaptive field runs, thumbnail/image composition, author/footer icons and timestamps. External-only media stays unavailable; embed reference geometry remains blocked. |
-| Preview buttons | ⚠️ | Styles 1–6, supplied emoji/icon content, safe disabled links, responsive wrapping and visible keyboard focus. The dated reference reported button focus equal to idle; the preview intentionally adds a focus ring. Premium names/prices/icons are caller-supplied offline data; activation only discloses the external Discord purchase boundary. `historical-family-buttons` remains blocked: measurements contain no reference crops, region boxes, or wrap points, and no legitimate SKU price/icon observations. |
-| Preview selects | ⚠️ | Accessible select-only combobox/listbox with trigger focus, active-descendant navigation, identity-decorated selections, min/max-aware options, viewport-clamped menus, and stale-candidate pruning without dispatch. Uncalibrated fallback: singles commit on choice; multis toggle until Enter, trigger-close, or outside click and commit only within min/max; Escape/blur cancel. Message actions use the existing callback; modal values stay draft until submit and required clears validate locally. `tests/fixtures/preview/states.json` marks `select-commit`/`select-cancel` blocked; `historical-select-popup` has no measured popup regions in `measurements.json`. Search/Apply behavior and per-variant reference commit parity are not claimed. |
-| Preview modals | ⚠️ | Real application identity/disclosure, bounded scrollable dialog, Labels and legacy inputs, Text Display, all select types, radio/checkbox groups, checkbox, and real File Upload; local field-associated validation and focus/inert behavior lead to the authoritative Python callback. Upload policy is 10 MiB/file and 25 MiB/action aggregate. Exact geometry and validation/select traces remain uncertified: `historical-modal-window` is non-comparable because Discord navigation remains in the crop, `historical-family-modals` has no region boxes/spacing/wrap points, and `states.json` blocks modal validation/select traces pending authorized client/app/assets and interaction traces. |
-| Preview Components V2 | ⚠️ | Sections/accessories, Text Displays, container accents/separators, spoiler reveal and authorized offline media render with an intrinsic responsive gallery fallback. Discord gallery geometry is not certified; `historical-family-v2` remains blocked pending authorized 1–10-item mixed-aspect captures with measured wide/narrow crop and region coordinates. |
-| Preview responsive and lifecycle verification | ⚠️ | Browser checks cover 320/360/420/640/960/1280 px message profiles at 700/900 px heights, long mixed-direction text and zoom, and delayed asset delivery during one viewer's revocation while another viewer stays authorized. These prove local behavior, not Discord geometry or human screen-reader usability. The private reference comparison and human modal/select/reaction/poll screen-reader smoke remain release blockers; no certified parity is claimed. |
-| Preview presentation limits | ✅ | 16 pages, 128 MiB retained media, bounded multipart/raster decoding, 30-second capture deadline; see the [preview guide](guides/preview.md) |
-| Preview fidelity boundary | ⚠️ | Packaged, pinned licensed Noto text/script/emoji faces substitute for proprietary Discord fonts; uncovered glyphs and platform-dependent codecs may fall back. Visible keyboard focus intentionally differs. Offline assets are explicit, premium/provider service actions stay external, and arbitrary captures remain uncalibrated. Browser playback is interactive; managed capture uses deterministic `media_time`. |
-| Bot restart / persistent views | ✅ | Fresh gateway backfill dispatches `on_guild_available` before `on_ready`, with startup chunking when requested by discord.py. Persistent views reattach; entitlement state/schedules survive without automatic event replay. |
-| Members (join/leave, kick/ban/unban, nick, roles, timeout) | ✅ | Hierarchy enforced; `fetch_members` listing; `bulk_ban`, `prune_members`/`estimate_pruned_members` (roleless = inactive); the bot's own nick (`guild.me.edit`) |
-| Roles (create/edit/delete) | ✅ | `Guild.fetch_role`; reorder via `Guild.edit_role_positions` |
-| Guilds (create/edit/delete) | ✅ | `Client.create_guild`, `Guild.edit`, `Guild.delete` (owner-only); `on_guild_join` on live creation; `GUILD_UPDATE` audit; `Guild.leave`, `Client.fetch_guilds`, `ClientUser.edit` (bot username); `Guild.vanity_invite` (settable via `guild.set_vanity_url`). Gateway backfill treats guilds as small and does not include active stage instances. |
-| Guild availability and outages | ⚠️ | Docs-based startup stubs, outage/recovery events and shard routing. Event withholding and user-action rejection are simulator policies. Actual REST responses during outages are unmodeled; requests raise `UnavailableGuildRequest` by default. Tests can inject faults or opt into normal routing with `allow_requests=True`. See [guild outages](guides/moderation-and-guild.md#guild-outages). |
-| Channels (create/edit/delete, overwrites) | ✅ | Runtime create + list; text, voice, stage, category & forum kinds; reorder/move (`Channel.move`); announcement `TextChannel.follow` |
-| Webhooks | ✅ | Create, execute (with per-message `username` override), fetch/edit/delete (by id or token), guild listing |
-| Fault injection / HTTP request log | ✅ | `env.inject_error`, optionally scoped to a guild; discord.py's REST and webhook server-error retries use virtual time; `env.http_requests` records every attempt, including faulted and unknown-route requests. |
-| Audit logs | ✅ | Recorded for ban/kick/role/member/channel/event actions; `guild.audit_logs()`, filtering |
-| Polls | ✅ | Message-level poll object; `actor.vote`, expiry (route + `advance_time`), vote events |
-| Scheduled events | ✅ | CRUD + subscribe/unsubscribe; auto status transitions via `advance_time` |
-| Voice state | ✅ | State only — never audio; join/leave/move/mute, request-to-speak, `VOICE_STATE_UPDATE`; `Guild.fetch_voice_state` |
-| Stage instances | ✅ | `StageChannel.create_instance`/`fetch_instance`, `StageInstance.edit`/`delete`, gateway events |
-| Invites | ✅ | Create/list/fetch/delete, gateway events |
-| Emojis & stickers | ✅ | Guild expression CRUD, update events; application-owned emojis (`Client.create_application_emoji`, `fetch_application_emojis`) |
-| Auto-moderation | ✅ | Rule CRUD + keyword & mention-spam execution (block/alert) on send |
-| Time control (`advance_time`) | ✅ | Shared UTC/monotonic clock, chronological resource deadlines and bot timers, SDK expiry/sleep/calendar loops in selected contexts; allocation does not advance time; one live Env per loop |
-| Rate limit simulation | ❌ | Deliberate: tests stay fast; use `inject_error` for 429 paths |
-| Sharding simulation | ✅ | `AutoShardedClient`/`AutoShardedBot`; full and partial shard sets, Discord guild routing, per-shard READY/chunking/presence/latency/controls; no multi-process IPC |
+| Reactions | ✅ | Add, remove, list, clear all or one emoji, gateway events |
+| Polls | ✅ | `actor.vote`, ending by request or by `advance_time`, vote events |
+| Announcement channels | ✅ | `TextChannel.follow`; `publish` posts to every following channel |
+| DMs | ✅ | Both directions. A closed DM keeps its ID and history and reopens as the same channel (SimCord policy: it stays reachable while closed). |
+| Threads | ✅ | Public, private and announcement threads, from a message or on their own; join, leave, add and remove members, `fetch_members`, `archived_threads`, `Guild.active_threads`, archiving and locking, notices, `Message.thread` and `Thread.me` (also after a restart) |
+| Forum posts | ✅ | `ForumChannel.create_thread` with a starter message and `applied_tags`; tags set by editing the forum |
+| Webhooks | ✅ | Create, send (with a per-message `username`), fetch, edit, delete by ID or token, list per guild; removed with their channel or guild |
 
-### Behavior evidence
+## Commands and interactions
 
-The independently authored [behavior ledger](https://github.com/SilentHacks/simcord/blob/master/tests/fixtures/behavior/ledger.json)
-contains **184 unique live scenarios**, recorded on **2026-11-06** with two bots
-in an isolated Community server. The main 181-row recording completed in about
-13 minutes; a six-row supplementary run adds populated-pin checks and explicit
-permission-endpoint cross-checks. Three overlapping control rows agree. No code
-or fixtures were copied from another project's truth table.
-
-Each row preserves its immutable scenario, symbolic raw request, status, Discord
-code, new-validator error tree and relevant response/state effects. Capture dates,
-API version, gateway capabilities and separate capture-run membership live in
-provenance. Replays rebuild each actual capture run independently; combining
-supplementary recordings must not pool their state. Real IDs, absolute timestamps,
-tokens and raw private receipts do not belong in published scenario rows.
-
-**Comparison boundary:** this is semantic behavior evidence, not complete wire or
-client certification. The replay compares the request and modeled message/channel
-fields and effects; absent optional arrays and neutral defaults compare equally,
-overwrite order is immaterial, and volatile server revisions, scanner metadata,
-poll tallies/expiry and unmodeled cosmetic fields are not scored. Original durable
-receipts remain private. Serializer/parser conformance checks cover their own
-contracts separately. Bot recordings do not establish simulated-human policies.
-
-The CI ratchet requires every row to replay. New mismatches, changed mismatch
-signatures, changed requests and now-passing stale gaps fail. The only deliberate
-[known gaps](https://github.com/SilentHacks/simcord/blob/master/tests/fixtures/behavior/known_gaps.json)
-are:
-
-- `file.text`: Discord sniffs `text/plain; charset=utf-8`; the offline CDN infers
-  `text/plain` from the filename. Bytes, filename, size and permission behavior agree.
-- `hidden.guild-list`: REST filtering had not yet been enforced on the capture
-  date. SimCord deliberately implements the documented mandatory filtering without
-  an opt-out. Capability-32768 gateway captures already confirmed obfuscation.
-- `command.store`: the authentic capture accepted `nsfw=true`; SimCord deliberately
-  forbids enabling NSFW commands and rejects the unchanged request before storage.
-  The exact known-gap signature records this local policy, not Discord parity.
-
-The generated Evidence column below distinguishes actual live observations from
-the official documentation used to derive each hypothesis. Status/code describe
-the live observation; the exceptions above are not passing parity claims.
-
-<!-- behavior:begin (generated — do not edit by hand) -->
-
-| Scenario | Evidence | Status/code | Single-cause control |
-| --- | --- | --- | --- |
-| `send.text` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `send.no-view` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `send.text` |
-| `send.no-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50013 | `send.text` |
-| `send.no-history` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `send.no-connect` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `embed.text` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `embed.no-embed` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50013 | `embed.text` |
-| `embed.no-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50013 | `embed.text` |
-| `embed.no-view` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `embed.text` |
-| `file.text` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `file.no-attach` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50013 | `file.text` |
-| `file.no-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50013 | `file.text` |
-| `file.no-view` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `file.text` |
-| `poll.text` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/poll) | 200/0 | `—` |
-| `poll.no-polls` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/poll) | 403/50013 | `poll.text` |
-| `poll.no-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50013 | `poll.text` |
-| `reply.text` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `reply.no-history` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/160002 | `reply.text` |
-| `reply.no-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50013 | `reply.text` |
-| `reply.no-view` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `reply.text` |
-| `history.text` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `history.no-history` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `history.text` |
-| `history.no-view` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `history.text` |
-| `fetch.text` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `fetch.no-history` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `fetch.text` |
-| `fetch.no-view` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `fetch.text` |
-| `pins.text` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `pins.no-history` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `pins.text` |
-| `pins.no-view` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `pins.text` |
-| `pin.text` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `pin.no-pin` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50013 | `pin.text` |
-| `pin.no-manage` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `pin.no-history` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `pin.text` |
-| `pin.no-view` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `pin.text` |
-| `unpin.text` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `unpin.no-pin` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50013 | `unpin.text` |
-| `crosspost.own` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `crosspost.other` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `crosspost.own-no-manage` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `crosspost.other-no-manage` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50013 | `crosspost.other` |
-| `crosspost.no-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `crosspost.own` |
-| `crosspost.no-view` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `crosspost.own` |
-| `reaction.new` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `reaction.no-add` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50013 | `reaction.new` |
-| `reaction.existing-no-add` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `reaction.no-history` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `reaction.new` |
-| `reaction.no-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `reaction.no-view` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `reaction.new` |
-| `reaction.remove-own` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `reaction.remove-own-no-add` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `thread.send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `thread.no-parent-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `thread.no-thread-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `thread.send` |
-| `thread.no-view` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `thread.send` |
-| `thread.archived-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `thread.locked-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `thread.archived-send` |
-| `thread.locked-manager-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `thread.archived-react` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 400/50083 | `thread.active-react` |
-| `thread.active-react` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `thread.locked-react` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 400/50083 | `thread.active-locked-react` |
-| `thread.archived-edit` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 400/50083 | `thread.active-edit` |
-| `thread.active-edit` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `thread.archived-delete` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 400/50083 | `—` |
-| `thread.locked-delete` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 400/50083 | `—` |
-| `thread.unarchive` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `thread.locked-unarchive` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/160005 | `thread.unarchive` |
-| `thread.manager-unarchive` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `thread.owner-rename` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `thread.other-rename` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `thread.manager-rename` |
-| `thread.manager-rename` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `thread.owner-lock` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `thread.manager-lock` |
-| `thread.manager-lock` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `thread.leave` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `thread.leave-no-view` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `thread.join` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `thread.join-no-view` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `thread.join` |
-| `news-thread.send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `news-thread.no-parent-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `news-thread.no-thread-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `news-thread.send` |
-| `news-thread.archived-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `news-thread.locked-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `news-thread.archived-send` |
-| `news-thread.leave-no-view` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `voice.send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `voice.no-connect-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `voice.send` |
-| `voice.no-view-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `voice.send` |
-| `voice.no-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50013 | `voice.send` |
-| `voice.pin` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 400/50019 | `—` |
-| `voice.no-connect-pin` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `voice.pin` |
-| `voice.no-pin` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 400/50019 | `voice.pin` |
-| `voice.history` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `voice.no-connect-history` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `voice.history` |
-| `stage.send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `stage.no-connect-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `stage.send` |
-| `stage.no-view-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `stage.send` |
-| `stage.pin` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 400/50019 | `—` |
-| `stage.no-connect-pin` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `stage.pin` |
-| `stage.no-pin` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 400/50019 | `stage.pin` |
-| `nickname.valid` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/guild#modify-guild-member) | 200/0 | `—` |
-| `nickname.max` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/guild#modify-guild-member) | 200/0 | `—` |
-| `nickname.over` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/guild#modify-guild-member) | 400/50035 | `nickname.max` |
-| `nickname.clear` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/guild#modify-guild-member) | 200/0 | `—` |
-| `thread.name-max` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 200/0 | `—` |
-| `thread.name-over` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 400/50035 | `thread.name-max` |
-| `thread.name-empty` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 200/0 | `thread.name-max` |
-| `topic.max` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 200/0 | `—` |
-| `topic.over` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 400/50035 | `topic.max` |
-| `topic.clear` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 200/0 | `—` |
-| `forum.topic-max` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 200/0 | `—` |
-| `forum.topic-over` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 400/50035 | `forum.topic-max` |
-| `slowmode.zero` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 200/0 | `—` |
-| `slowmode.max` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 200/0 | `—` |
-| `slowmode.over` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 400/50035 | `slowmode.max` |
-| `slowmode.negative` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 400/50035 | `slowmode.zero` |
-| `poll.duration-max` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/poll) | 200/0 | `—` |
-| `poll.duration-over` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/poll) | 400/50035 | `poll.duration-max` |
-| `poll.duration-zero` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/poll) | 400/50035 | `poll.text` |
-| `poll.one-answer` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/poll) | 200/0 | `poll.text` |
-| `timeout.short` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/guild#modify-guild-member) | 200/0 | `—` |
-| `timeout.over` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/guild#modify-guild-member) | 400/50035 | `timeout.short` |
-| `timeout.past` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/guild#modify-guild-member) | 200/0 | `—` |
-| `timeout.admin` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/guild#modify-guild-member) | 403/50013 | `timeout.short` |
-| `target.category` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 400/50008 | `send.text` |
-| `target.forum` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 400/50008 | `send.text` |
-| `message.empty` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 400/50006 | `send.text` |
-| `message.empty-content` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 400/50006 | `send.text` |
-| `message.sticker-unknown` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 400/50081 | `send.text` |
-| `message.content-max` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 200/0 | `—` |
-| `message.content-over` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 400/50035 | `message.content-max` |
-| `mentions.none` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 200/0 | `—` |
-| `mentions.user` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 200/0 | `—` |
-| `mentions.role-blocked` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 200/0 | `—` |
-| `mentions.role-allowed` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 200/0 | `—` |
-| `mentions.invalid-overlap` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 400/50035 | `mentions.user` |
-| `tts.allowed` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 200/0 | `—` |
-| `tts.no-permission` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 200/0 | `tts.allowed` |
-| `flags.ephemeral-normal` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 200/0 | `—` |
-| `flags.suppress-embeds` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 200/0 | `—` |
-| `flags.silent` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 200/0 | `—` |
-| `forum.post` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 201/0 | `—` |
-| `forum.require-tag-missing` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 400/40067 | `forum.post` |
-| `forum.require-tag-present` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 201/0 | `—` |
-| `forum.no-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `forum.post` |
-| `forum.no-thread-create` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 201/0 | `—` |
-| `command.store` | Live (2026-11-06); [docs](https://docs.discord.com/developers/interactions/application-commands) | 201/0 | `—` |
-| `command.options-25` | Live (2026-11-06); [docs](https://docs.discord.com/developers/interactions/application-commands) | 201/0 | `—` |
-| `command.options-26` | Live (2026-11-06); [docs](https://docs.discord.com/developers/interactions/application-commands) | 400/50035 | `command.options-25` |
-| `command.required-first` | Live (2026-11-06); [docs](https://docs.discord.com/developers/interactions/application-commands) | 201/0 | `—` |
-| `command.required-after` | Live (2026-11-06); [docs](https://docs.discord.com/developers/interactions/application-commands) | 400/50035 | `command.required-first` |
-| `hidden.fetch` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 403/50001 | `hidden.visible` |
-| `hidden.visible` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 200/0 | `—` |
-| `hidden.guild-list` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 200/0 | `—` |
-| `hidden.gateway-create` | Live (2026-11-06); [docs](https://docs.discord.com/developers/events/gateway-events) | 201/0 | `—` |
-| `hidden.gateway-update` | Live (2026-11-06); [docs](https://docs.discord.com/developers/events/gateway-events) | 200/0 | `—` |
-| `hidden.creation-self-hide` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/channel) | 201/0 | `—` |
-| `emoji.external-allowed` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 200/0 | `—` |
-| `emoji.external-denied` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 200/0 | `emoji.external-allowed` |
-| `poll.question-max` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/poll) | 200/0 | `—` |
-| `poll.question-over` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/poll) | 400/50035 | `poll.question-max` |
-| `poll.answer-max` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/poll) | 200/0 | `—` |
-| `poll.answer-over` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/poll) | 400/50035 | `poll.answer-max` |
-| `crosspost.no-history` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `crosspost.own` |
-| `thread.active-pin` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `thread.archived-pin` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 400/50083 | `thread.active-pin` |
-| `thread.active-unpin` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `thread.archived-unpin` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 400/50083 | `thread.active-unpin` |
-| `thread.active-bulk-delete` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `thread.archived-bulk-delete` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 400/50083 | `thread.active-bulk-delete` |
-| `thread.owner-archive` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `thread.other-archive` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `thread.manager-archive` |
-| `thread.manager-archive` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `thread.rename-no-thread-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `thread.owner-rename` |
-| `thread.unarchive-no-thread-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `thread.unarchive` |
-| `thread.active-locked-send` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50001 | `—` |
-| `thread.active-locked-react` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 204/0 | `—` |
-| `thread.owner-delete` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50013 | `thread.owner-manager-delete` |
-| `thread.owner-manager-delete` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `thread.other-delete` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 403/50013 | `thread.manager-delete` |
-| `thread.manager-delete` | Live (2026-11-06); [docs](https://docs.discord.com/developers/topics/permissions) | 200/0 | `—` |
-| `hidden.gateway-voice` | Live (2026-11-06); [docs](https://docs.discord.com/developers/events/gateway-events) | 201/0 | `—` |
-| `hidden.gateway-forum` | Live (2026-11-06); [docs](https://docs.discord.com/developers/events/gateway-events) | 201/0 | `—` |
-| `hidden.gateway-category` | Live (2026-11-06); [docs](https://docs.discord.com/developers/events/gateway-events) | 201/0 | `—` |
-| `pins.populated` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 200/0 | `—` |
-| `pins.populated-no-history` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 200/0 | `pins.populated` |
-| `pins.populated-no-view` | Live (2026-11-06); [docs](https://docs.discord.com/developers/resources/message) | 403/50001 | `pins.populated` |
-
-<!-- behavior:end -->
-
-#### Replaying or refreshing behavior evidence
-
-Routine CI is offline:
-
-```bash
-python -m scripts.behavior_reference replay \
-  --ledger tests/fixtures/behavior/ledger.json \
-  --known-gaps tests/fixtures/behavior/known_gaps.json
-python -m scripts.behavior_reference table \
-  --ledger tests/fixtures/behavior/ledger.json
-```
-
-Live recording is manual, authorized work, never a CI prerequisite. Stop other
-processes using the subject token first and restore them afterwards. Credentials
-are environment-only (`BEHAVIOR_ADMIN_TOKEN`, `BEHAVIOR_SUBJECT_TOKEN` and
-`BEHAVIOR_SUBJECT_ID`); never put tokens in arguments, logs or committed files.
-The recorder refuses any guild other than the explicitly approved lab, verifies
-two distinct bot identities and administrator/hierarchy access, paces requests,
-and only mutates positively receipt-owned resources. Names alone are not ownership.
-It never bulk-overwrites existing commands, edits managed roles or tests on humans.
-
-Use distinct private directories for preflight and recording:
-
-```bash
-python -m scripts.behavior_reference preflight --directory /private/preflight
-python -m scripts.behavior_reference record \
-  --directory /private/behavior-run --ledger /private/behavior-live.json
-```
-
-`--case` selects hand-written scenarios and automatically includes their controls.
-`crosscheck` uses the same arguments and compares known explicit permission bits
-with Discord's member-permission endpoint (`implicit=false`); raw oracle receipts
-remain private. The committed supplement spot-checks four such configurations,
-not every ledger row.
-
-Interrupted or ambiguous writes are never retried as if they had failed. Keep the
-private journal, resolve any uncertain receipt, then run `cleanup` with the original
-directory. Successful parent deletion proves deletion of positively correlated
-children; unrelated objects are never inferred to be owned. Cleanup restores the
-subject's original nickname/timeout and removes only owned resources.
-
-```bash
-python -m scripts.behavior_reference cleanup --directory /private/behavior-run
-python -m scripts.behavior_reference publish \
-  --directory /private/behavior-run --ledger /private/recovered-live.json
-```
-
-Publication is offline and requires receipt-proven cleanup plus unchanged scenario
-snapshots. `publish --supplement /private/supplement.json` merges genuine captures
-only when overlapping complete rows agree. Do not rewrite historical observations
-or weaken error trees to make a replay pass; recapture changed scenarios instead.
-
-
-### Preview feature and evidence matrix
-
-The [fixture ledger](https://github.com/SilentHacks/simcord/blob/master/tests/fixtures/preview/coverage.json) defines 94 rows across
-14 families (`profile`, `identity`, `message_context`, `reactions`, `polls`,
-`stickers_system`, `markdown`, `attachments_media`, `embeds`, `buttons`, `selects`,
-`modals`, `v2`, `access_lifecycle`) and registers 76 historical images by hash.
-Its `referenceStatus`, `implementationStatus` and `comparisonStatus` are separate,
-per-row facts; 18 references are blocked and 13 comparisons are not comparable.
-See the [profile, transition and measurement recipes](https://github.com/SilentHacks/simcord/tree/master/tests/fixtures/preview)
-and the [private comparison workflow](guides/preview.md#one-fixture-a-family-or-the-private-batch).
-
-| Evidence state | Meaning | Current release claim |
+| Feature | | Notes |
 | --- | --- | --- |
-| Ready | Current local generation has finished rendering, fonts and authorized media or explicit diagnostics | Exercised by the local capture/browser checks; does not prove completeness or pixel parity |
-| Complete | All in-scope information for that capture is present, subject to diagnostics and resource limits | Per-capture report only, never inferred from a saved PNG |
-| Calibrated | Exact normalized fixture, profile, provenance-checked reference and reviewed comparison | **Not certified** without an authorized private pack, missing geometry/state traces and human screen-reader smoke |
+| Prefix commands | ✅ | Converters, checks, cooldowns, error handlers |
+| Slash commands | ✅ | Option rules and choices, resolved data, subcommand groups, Discord's limits per scope, command and option. `available_commands()` lists what a user can see; actors refuse hidden commands with a reason. |
+| Command permissions | ✅ | [Set per guild](guides/testing-slash-commands.md#set-command-permissions) with `guild.set_command_permissions`, including `guild.all_channels`; read one or all; sends `APPLICATION_COMMAND_PERMISSIONS_UPDATE`. Editing them over OAuth2 isn't supported. |
+| Context menus | ✅ | User and message |
+| Autocomplete | ✅ | The focused option must be declared with autocomplete |
+| Locales | ✅ | `interaction.locale` and `interaction.guild_locale` (`None` in DMs) for every interaction type; `app_commands.Translator` and `interaction.translate()` |
+| Interaction responses | ✅ | Only the response types Discord lists for each interaction (SimCord policy: others get `50035`). The 3-second deadline (`10062`), "thinking" replies, followups, `@original`, `40060` for a second acknowledgement, `10008` for a deleted message, `10015` after the token expires. |
+| Ephemeral messages | ✅ | Hidden from other users' history and components |
+| Buttons, selects, modals | ✅ | Real `View` dispatch; disabled or missing controls are refused |
+| User, role, channel and mentionable selects | ✅ | Pass the handles a user could pick |
+| Components V2 (`LayoutView`) | ✅ | Nesting rules, the 40-component limit, IDs, the V2 flag rules, media attachments; interactive components on application-owned webhooks, link-only on other webhooks. Remote media is metadata only. |
 
-Feature support above is implementation support, not a promise of matching every
-Discord client state. Missing references, inaccessible service surfaces, resource
-ceilings and intentional focus/font substitutions remain visible rather than
-converted into a passing global pixel score.
+## Members, roles and moderation
+
+| Feature | | Notes |
+| --- | --- | --- |
+| Members | ✅ | Join, leave, kick, ban, unban, nickname (also the bot's own), roles, timeout, `fetch_members`, `bulk_ban`. Deleting messages on ban (SimCord policy: after `GUILD_BAN_ADD`, one `MESSAGE_DELETE_BULK` per channel). `prune_members` counts roleless members as inactive; `days` is recorded but doesn't filter. |
+| Roles | ✅ | Create, edit, delete, `Guild.fetch_role`, `Guild.edit_role_positions`. Deleting a role removes it from members, overwrites, emojis, AutoMod exemptions and command permissions. |
+| Permissions | ✅ | Overwrites, hierarchy, timeouts, owner and Administrator. See [permissions](guides/permissions.md). |
+| Channels the bot can't see | ✅ | Hidden from the gateway and from REST channel lists; role and overwrite changes update this. Webhook reads with Manage Webhooks still work in hidden channels. Setup and interaction payloads aren't hidden; neutral fields are SimCord policy. |
+| Audit log | ✅ | One entry, with changes and reason, for every audited action the bot takes; `guild.audit_logs()`, filters, `on_audit_log_entry_create`. Builders and simulated members write none. SimCord policy: the entry's event comes after the change's own events, a request that changes nothing writes no entry, and a request made with a webhook token has no user. Discord merges some repeated actions into one entry; SimCord writes one each time. AutoMod's own actions (143–145) write no entry. discord.py 2.7.1 doesn't know actions 16 and 33 (channel and role positions), so `entry.target` fails for them. |
+| AutoMod | ✅ | Rules (`enabled=False` by default; a timeout action needs `moderate_members`; Discord's limits). Keyword, regex, allow-list and mention-spam checks on members' messages and edits, with block, alert and timeout actions; `message_content` controls the matched text and the alert's embed. Preset, spam and member-profile rules, blocking interactions, and Rust-only regex syntax raise `UnsupportedField`; mention-raid protection is stored but not simulated. SimCord policy: a blocked edit leaves the message unchanged, regexes are case-sensitive unless they use `(?i)`, an allowed word ending in `*` covers the rest of the word, a whole word may touch punctuation, owners and administrators aren't timed out, and the alert's author and embed. |
+| Invites | ✅ | Create, list, fetch, delete, events; `max_age` runs on the simulated clock. Joining by invite isn't simulated, so `max_uses` never runs out. Removed with their channel or guild. |
+
+## Guilds and their resources
+
+| Feature | | Notes |
+| --- | --- | --- |
+| Guilds | ✅ | `env.create_guild()` (sends `on_guild_join` while running), `Guild.edit` (audited), `Guild.leave` (removes everything in it), `Client.fetch_guilds`, `ClientUser.edit`, `Guild.vanity_invite` (set with `guild.set_vanity_url`). Bots can't create or delete guilds on Discord, so those calls raise `RouteNotImplemented`. Guilds count as small at startup, and stage instances aren't sent then. |
+| Guild outages | ⚠️ | Startup stubs, outage and recovery events, shard routing. Withholding events and refusing user actions are SimCord policy. What Discord answers to requests during an outage is unknown, so they raise `UnavailableGuildRequest` unless the test uses `allow_requests=True` or injects errors. See [guild outages](guides/moderation-and-guild.md#guild-outages). |
+| Channels | ✅ | Text, voice, stage, category and forum; create, edit, delete, overwrites, `Channel.move`. Deleting a category detaches its children (`CHANNEL_UPDATE`); deleting a channel removes its threads, webhooks, invites, stage, events, voice states, guild settings, AutoMod and command permission references. |
+| Scheduled events | ✅ | Create, edit, delete, subscribe; status changes on the simulated clock. Only Discord's documented status changes are allowed: a finished event refuses edits (`180000`); SimCord policy: other wrong changes fail with `50035`, and repeating the current status is allowed. |
+| Voice | ✅ | State only, never audio: join, leave, move, mute, request to speak, `VOICE_STATE_UPDATE`; disconnects on kick, ban, prune, leave and channel deletion; `Member.fetch_voice` (needs `connect`). SimCord policy: a full channel admits a simulated member only with `move_members`. |
+| Stage instances | ✅ | Create, fetch, edit, delete, events |
+| Emojis and stickers | ✅ | Guild emojis and stickers with update events; application emojis |
+
+## Premium
+
+| Feature | | Notes |
+| --- | --- | --- |
+| SKUs and entitlements | ⚠️ | Subscription, group, durable and consumable SKUs; six REST routes; events on shard 0; access per owner in interactions (order between owners not specified); consume, history, replay and restart. No checkout or application plans, credits or trials. See [premium features](guides/monetization.md). |
+| Subscriptions | ⚠️ | User and guild subscriptions through `SubscriptionHandle`, with events on shard 0, linked entitlements, and the list and detail routes. Purchase, upgrade, scheduled downgrade, cancel, resume, and detail without `user_id` (`400/10013`) follow recordings. SimCord policy: renewal, end, revoke, delete and replay events, detail with `user_id`, the 30-day default period. Nothing happens on the clock by itself. |
+
+## Running the bot
+
+| Feature | | Notes |
+| --- | --- | --- |
+| Login, READY, `setup_hook` | ✅ | discord.py's real login, with application info |
+| Intents | ✅ | Events filtered by intent, portal approval separate from the requested intents, message content rules, member chunking, close code 4014. See [intents](guides/intents.md). |
+| Restarts and persistent views | ✅ | `on_guild_available` before `on_ready`, with chunking if requested. Persistent views reattach. Entitlements and subscriptions survive; their events aren't replayed. |
+| Sharding | ✅ | `AutoShardedClient` and `AutoShardedBot`, all or some shards, Discord's guild routing, per-shard READY, chunking, presence, latency and controls. One process only. |
+| Simulated clock (`advance_time`) | ✅ | See [time control](guides/time-control.md). One running `Env` per event loop. |
+| Fault injection and request log | ✅ | `env.inject_error` (optionally for one guild); discord.py's retries use the simulated clock; `env.http_requests` records every attempt |
+| Rate limits | ❌ | Not simulated, so tests stay fast. Use `inject_error` with status 429 to test them. |
+
+## Preview
+
+| Feature | | Notes |
+| --- | --- | --- |
+| Browser preview | ✅ | Optional local page on protocol 3: message search, entity choices, action receipts, refresh, viewers per page. See [Preview](guides/preview.md). |
+| Screenshots | ✅ | Optional Playwright capture with a `PreviewCapture` report: viewport, geometry, readiness, diagnostics, completeness |
+| Messages and embeds | ✅ | Text, Markdown, embeds with offline media, buttons, selects, modals, Components V2, reactions, polls, attachments |
+| Look | ⚠️ | Looks like Discord but isn't matched to it pixel for pixel. Uses the open Noto fonts; keyboard focus rings are deliberately visible. Multi-image layouts, menu behaviour and modal spacing aren't measured against Discord. Premium buttons need names and prices supplied. |
+
+## Not supported
+
+NSFW channels and commands are not supported.
+
+These aren't simulated either: checkout and payments, audio, joining by invite, users'
+presence, rate limits, and Discord's own client screens.
+
+## Rules for requests
+
+Where Discord's documentation leaves a request's outcome open, SimCord answers as below.
+Unless a line says otherwise, these are SimCord policy.
+
+### Invalid input
+
+- Malformed input without a recorded code, and conflicting history cursors, fail with
+  `400` / `50035` (Invalid Form Body).
+- A voice state edit must name the channel the user is in. A stage's linked event must
+  belong to that stage.
+- A guild setting naming a channel outside the guild, or an AFK channel that isn't a voice
+  channel, fails with `50035`.
+- An AutoMod alert channel that is missing, a category or a forum fails with `50035`.
+- Requests naming another application's ID on command and application emoji routes raise
+  `RouteNotImplemented`; monetization and command permission routes answer `404` / `10002`.
+- Text that isn't an emoji fails as a reaction with `404` / `10014` (Discord documents the
+  code, discord.py the status). Whether a custom emoji exists isn't checked.
+- A flags-only edit of someone else's message without Manage Messages fails with `50013`;
+  replying to a system message fails with `50035`.
+
+### Limits
+
+The bot's requests are held to Discord's maximums, with Discord's codes: 250 pins per
+channel (`30003`), 250 roles (`30005`, counting `@everyone`), 15 webhooks per channel
+(`30007`) and 1,000 per guild (`30058`), 2,000 application emojis (`30008`), 20 different
+reactions (`30010`), 500 channels (`30013`), 10 attachments (`30015`), 1,000 invites per
+guild (`30016`), 1,000 thread members (`30033`), 100 unfinished scheduled events (`30038`),
+20 forum tags (`30048`) and 1,000 overwrites per channel (`30060`). A 51st channel in a
+category fails with `50035`, as Discord documents no code. Builders and simulated members
+aren't limited. Guild emoji, sticker and pinned post counts aren't checked, as Discord
+documents no number.
+
+### Repeated requests
+
+Discord compares an enforced nonce with "the past few minutes"; SimCord uses five. A repeat
+gets the first message back, whatever else it contains, unless that message was deleted.
+An interaction response repeats only within its channel, and a forum post only within its
+forum.
+
+### Paging and ordering
+
+- Archived thread lists default to 50 and cap at 100.
+- Threads archived, or messages pinned, at the same simulated moment get timestamps a
+  microsecond apart, so lists paged by time skip none.
+- `fetch_members` on a thread pages only with `with_member=true`, as Discord documents
+  before API v11, in user ID order.
+- Scheduled event subscribers page in ascending user ID order, as Discord documents;
+  discord.py expects the opposite and repeats rows past 100.
+
+### Threads
+
+- A thread archives itself `auto_archive_duration` after it was created, its last message
+  (not a notice), being unarchived, a change to that setting, or a post being unpinned.
+  The bot gets `THREAD_UPDATE`; nothing goes in the audit log.
+- Editing an archived thread without unarchiving it fails with `400` / `50083`, unless the
+  request only repeats `archived=true`. Deleting messages in it fails too, as recorded,
+  although Discord's guide allows it. Voting there is refused; using a component there
+  raises `NotImplementedError`. Joining, leaving, adding and removing members still work,
+  and a modal opened earlier can still be submitted. Deleting an archived thread sends
+  `THREAD_DELETE` if the bot could see it.
+- In a locked thread, editing a message or the thread, setting slowmode or changing a
+  moderated tag without Manage Threads fails with `403` / `50001`, the code recorded for
+  sending. Discord documents locking as moderators' only, but a thread's creator was
+  recorded doing it.
+- In a private thread with `invitable=false`, only someone with Manage Threads can add a
+  member who lacks it, including the thread's creator.
+- Starting a thread where that kind can't go fails with `400` / `50024`. A parent that isn't
+  a category, an unknown tag or an undocumented `auto_archive_duration` fails with `50035`.
+- Starting a thread from a message sends `THREAD_CREATE`, then the message's
+  `MESSAGE_UPDATE`, as Discord documents. The starter message (type 21) sends no
+  `MESSAGE_CREATE` and is written by whoever started the thread; deleting the thread clears
+  the message's `HAS_THREAD` flag without an event.
+- Adding someone who isn't a member of the server fails with `404` / `10007`.
+  `THREAD_LIST_SYNC` is sent when access to other threads changes, not for the thread an
+  event is about.
+- A thread or post created without an archive time or slowmode takes its channel's
+  defaults, for bots and webhooks.
+- Notices Discord marks undeletable fail with `403` / `50021`; a bulk delete still removes
+  them.
+
+### Webhooks
+
+- A `thread_id` that isn't a thread of the webhook's channel fails with `404` / `10003`, as
+  does an interaction token's request naming another channel.
+- A webhook can post in a locked thread, but can't edit or delete its messages in an
+  archived one (`400` / `50083`, as recorded for bots). A forum post started by a webhook
+  is logged without a user, like every request made with a token, and the webhook doesn't
+  join it. Messages sent before a webhook was renamed keep the old name.
+- Reading a hidden channel's webhooks with a channel-level Manage Webhooks overwrite, and
+  refusing to create, edit or delete webhooks there, are policy; only server-wide reads
+  were recorded.
+
+### Following announcement channels
+
+Following installs a follower webhook, named after the followed server and without a
+token, and posts the type 12 notice. Publishing posts a copy in each following channel,
+pointing at the original. By policy only text and announcement channels can follow
+(`50024`), copies ping nobody and come after the original's `MESSAGE_UPDATE`, and
+publishing a system message fails with `403` / `50021`. The webhook outlives the channel
+it follows. Later edits and deletions aren't copied. Publishing a poll raises
+`UnsupportedField`, and using a component on a copy raises `NotImplementedError`.
+
+### Clean-up after deletion
+
+When something is deleted, what depended on it goes quietly, without events Discord
+doesn't document: a channel's webhooks, invites, threads, scheduled events, guild setting
+references, AutoMod references and command permissions; a role's place in emoji role
+lists, AutoMod exemptions and command permissions; a removed member's thread
+memberships; invites past `max_age`; a stage's link to a deleted event.
+
+The events Discord does send still arrive: `CHANNEL_DELETE` (from which discord.py drops
+child threads and events), `CHANNEL_UPDATE` for each child of a deleted category,
+`STAGE_INSTANCE_DELETE`, and `VOICE_STATE_UPDATE` for disconnected members before the
+channel goes. Expired invites fail to fetch with `404` / `10006`. Deleting a role follows
+recordings: `GUILD_MEMBER_UPDATE` for each member who had it, `CHANNEL_UPDATE` for each
+channel with an overwrite for it, then `GUILD_ROLE_DELETE`.
+
+### Other
+
+- Only administrators can put `MANAGE_ROLES` in overwrites when creating a channel, as
+  Discord documents; SimCord applies the same rule when editing one.
+- The approximate online member count is always 0, as nobody has a presence.
+
+## Request options
+
+
+<!-- inputs:begin (generated — do not edit by hand) -->
+
+Routes not listed for query options accept none. Unknown query options raise `UnsupportedField`.
+
+| Route | Query option | Behavior |
+| --- | --- | --- |
+| `DELETE /webhooks/{webhook_id}/{token}/messages/{message_id}` | `thread_id` | Implemented |
+| `GET /applications/{application_id}/commands` | `with_localizations` | No effect: Command reads always include the stored localization dictionaries. |
+| `GET /applications/{application_id}/entitlements` | `after` | Implemented |
+| `GET /applications/{application_id}/entitlements` | `before` | Implemented |
+| `GET /applications/{application_id}/entitlements` | `exclude_deleted` | Implemented |
+| `GET /applications/{application_id}/entitlements` | `exclude_ended` | Implemented |
+| `GET /applications/{application_id}/entitlements` | `guild_id` | Implemented |
+| `GET /applications/{application_id}/entitlements` | `limit` | Implemented |
+| `GET /applications/{application_id}/entitlements` | `sku_ids` | Implemented |
+| `GET /applications/{application_id}/entitlements` | `user_id` | Implemented |
+| `GET /applications/{application_id}/guilds/{guild_id}/commands` | `with_localizations` | No effect: Command reads always include the stored localization dictionaries. |
+| `GET /channels/{channel_id}/messages` | `after` | Implemented |
+| `GET /channels/{channel_id}/messages` | `around` | Implemented |
+| `GET /channels/{channel_id}/messages` | `before` | Implemented |
+| `GET /channels/{channel_id}/messages` | `limit` | Implemented |
+| `GET /channels/{channel_id}/messages/pins` | `before` | Implemented |
+| `GET /channels/{channel_id}/messages/pins` | `limit` | Implemented |
+| `GET /channels/{channel_id}/messages/{message_id}/reactions/{emoji}` | `after` | Implemented |
+| `GET /channels/{channel_id}/messages/{message_id}/reactions/{emoji}` | `limit` | Implemented |
+| `GET /channels/{channel_id}/messages/{message_id}/reactions/{emoji}` | `type` | Implemented |
+| `GET /channels/{channel_id}/polls/{message_id}/answers/{answer_id}` | `after` | Implemented |
+| `GET /channels/{channel_id}/polls/{message_id}/answers/{answer_id}` | `limit` | Implemented |
+| `GET /channels/{channel_id}/thread-members` | `after` | Implemented |
+| `GET /channels/{channel_id}/thread-members` | `limit` | Implemented |
+| `GET /channels/{channel_id}/thread-members` | `with_member` | Implemented |
+| `GET /channels/{channel_id}/thread-members/{user_id}` | `with_member` | Implemented |
+| `GET /channels/{channel_id}/threads/archived/private` | `before` | Implemented |
+| `GET /channels/{channel_id}/threads/archived/private` | `limit` | Implemented |
+| `GET /channels/{channel_id}/threads/archived/public` | `before` | Implemented |
+| `GET /channels/{channel_id}/threads/archived/public` | `limit` | Implemented |
+| `GET /channels/{channel_id}/users/@me/threads/archived/private` | `before` | Implemented |
+| `GET /channels/{channel_id}/users/@me/threads/archived/private` | `limit` | Implemented |
+| `GET /guilds/{guild_id}` | `with_counts` | Implemented |
+| `GET /guilds/{guild_id}/audit-logs` | `action_type` | Implemented |
+| `GET /guilds/{guild_id}/audit-logs` | `after` | Implemented |
+| `GET /guilds/{guild_id}/audit-logs` | `before` | Implemented |
+| `GET /guilds/{guild_id}/audit-logs` | `limit` | Implemented |
+| `GET /guilds/{guild_id}/audit-logs` | `user_id` | Implemented |
+| `GET /guilds/{guild_id}/bans` | `after` | Implemented |
+| `GET /guilds/{guild_id}/bans` | `before` | Implemented |
+| `GET /guilds/{guild_id}/bans` | `limit` | Implemented |
+| `GET /guilds/{guild_id}/members` | `after` | Implemented |
+| `GET /guilds/{guild_id}/members` | `limit` | Implemented |
+| `GET /guilds/{guild_id}/prune` | `days` | No effect: Offline prune estimates use role membership, not activity history. |
+| `GET /guilds/{guild_id}/prune` | `include_roles` | Refused: SimCord models inactivity as having no roles and cannot apply a role filter. |
+| `GET /guilds/{guild_id}/scheduled-events` | `with_user_count` | Implemented |
+| `GET /guilds/{guild_id}/scheduled-events/{event_id}` | `with_user_count` | Implemented |
+| `GET /guilds/{guild_id}/scheduled-events/{event_id}/users` | `after` | Implemented |
+| `GET /guilds/{guild_id}/scheduled-events/{event_id}/users` | `before` | Implemented |
+| `GET /guilds/{guild_id}/scheduled-events/{event_id}/users` | `limit` | Implemented |
+| `GET /guilds/{guild_id}/scheduled-events/{event_id}/users` | `with_member` | Implemented |
+| `GET /invites/{code}` | `guild_scheduled_event_id` | Refused: Invite responses do not include scheduled event objects. |
+| `GET /invites/{code}` | `with_counts` | Implemented |
+| `GET /skus/{sku_id}/subscriptions` | `after` | Implemented |
+| `GET /skus/{sku_id}/subscriptions` | `before` | Implemented |
+| `GET /skus/{sku_id}/subscriptions` | `limit` | Implemented |
+| `GET /skus/{sku_id}/subscriptions` | `user_id` | Implemented |
+| `GET /skus/{sku_id}/subscriptions/{subscription_id}` | `user_id` | Implemented |
+| `GET /users/@me/guilds` | `after` | Implemented |
+| `GET /users/@me/guilds` | `before` | Implemented |
+| `GET /users/@me/guilds` | `limit` | Implemented |
+| `GET /users/@me/guilds` | `shard` | Refused: Large-bot REST shard filtering is not modeled. |
+| `GET /users/@me/guilds` | `with_counts` | Implemented |
+| `GET /webhooks/{webhook_id}/{token}/messages/{message_id}` | `thread_id` | Implemented |
+| `PATCH /webhooks/{webhook_id}/{token}/messages/{message_id}` | `thread_id` | Implemented |
+| `PATCH /webhooks/{webhook_id}/{token}/messages/{message_id}` | `with_components` | Implemented |
+| `POST /channels/{channel_id}/threads` | `use_nested_fields` | No effect: Forum starter messages are always nested. |
+| `POST /interactions/{interaction_id}/{token}/callback` | `with_response` | Implemented |
+| `POST /webhooks/{webhook_id}/{token}` | `thread_id` | Implemented |
+| `POST /webhooks/{webhook_id}/{token}` | `wait` | Implemented |
+| `POST /webhooks/{webhook_id}/{token}` | `with_components` | Implemented |
+| `PUT /guilds/{guild_id}/bans/{user_id}` | `delete_message_seconds` | Implemented |
+
+| Route | Body input accepted without effect | Reason |
+| --- | --- | --- |
+| `PATCH /channels/{channel_id}/messages/{message_id}` | `tts` | Message edits do not change text-to-speech. |
+| `PATCH /webhooks/{webhook_id}/{token}/messages/@original` | `tts` | Message edits do not change text-to-speech. |
+| `PATCH /webhooks/{webhook_id}/{token}/messages/{message_id}` | `tts` | Message edits do not change text-to-speech. |
+| `POST /applications/{application_id}/emojis` | `image` | Emoji images are not stored. |
+| `POST /channels/{channel_id}/invites` | `unique` | SimCord always issues a new invite code. |
+| `POST /channels/{channel_id}/messages` | `attachments` | New attachments use the uploaded files. |
+| `POST /channels/{channel_id}/threads` | `attachments` | Forum starter attachments use the uploaded files. |
+| `POST /channels/{channel_id}/webhooks` | `avatar` | Webhook profile images are not stored. |
+| `POST /guilds/{guild_id}/emojis` | `image` | Emoji images are not stored. |
+| `POST /guilds/{guild_id}/scheduled-events` | `image` | Event cover images are not stored. |
+| `POST /interactions/{interaction_id}/{token}/callback` | `attachments` | New attachments use the uploaded files. |
+| `POST /interactions/{interaction_id}/{token}/callback` | `tts` | Interaction message edits do not change text-to-speech. |
+| `POST /stage-instances` | `send_start_notification` | Stage start notifications are not simulated. |
+| `POST /webhooks/{webhook_id}/{token}` | `attachments` | New attachments use the uploaded files. |
+| `POST /webhooks/{webhook_id}/{token}` | `avatar_url` | Interaction followups use the application's identity. |
+| `POST /webhooks/{webhook_id}/{token}` | `tts` | Completing a deferred response does not change text-to-speech. |
+| `POST /webhooks/{webhook_id}/{token}` | `username` | Interaction followups use the application's identity. |
+
+<!-- inputs:end -->
+
+## Checked against Discord
+
+184 permission and validation scenarios were recorded against real Discord with two test
+bots. CI replays every one and fails on any new difference. Three differences are
+deliberate:
+
+- A text file's content type is `text/plain`, where Discord adds `; charset=utf-8`.
+- Hidden channels are always left out of REST channel lists, as Discord now documents.
+- One recorded command registration is refused, as described under
+  [not supported](#not-supported).
+
+The scenarios and how to record more are in the repository's
+[maintainer notes](https://github.com/SilentHacks/simcord/blob/master/maintainers/behavior-evidence.md).
 
 ## Implemented routes
 
-This section is generated from the route table (`python -m simcord.parity`),
-so it is exact by construction.
+Generated from the route table with `python -m simcord.parity`.
 
 <!-- routes:begin (generated — do not edit by hand) -->
 
-**144 routes implemented**, grouped by resource below. Anything else fails loudly with `RouteNotImplemented`.
+**145 routes implemented**, grouped by resource below. Anything else fails loudly with `RouteNotImplemented`.
 
-???+ success "Applications · 20 route(s)"
+???+ success "Applications · 21 route(s)"
 
     | Method | Route |
     | --- | --- |
@@ -410,6 +385,7 @@ so it is exact by construction.
     | `GET` | `/applications/{application_id}/guilds/{guild_id}/commands` |
     | `POST` | `/applications/{application_id}/guilds/{guild_id}/commands` |
     | `PUT` | `/applications/{application_id}/guilds/{guild_id}/commands` |
+    | `GET` | `/applications/{application_id}/guilds/{guild_id}/commands/permissions` |
     | `GET` | `/applications/{application_id}/guilds/{guild_id}/commands/{command_id}` |
     | `PATCH` | `/applications/{application_id}/guilds/{guild_id}/commands/{command_id}` |
     | `DELETE` | `/applications/{application_id}/guilds/{guild_id}/commands/{command_id}` |
@@ -461,14 +437,12 @@ so it is exact by construction.
     | `GET` | `/channels/{channel_id}/webhooks` |
     | `POST` | `/channels/{channel_id}/webhooks` |
 
-???+ success "Guilds · 57 route(s)"
+???+ success "Guilds · 55 route(s)"
 
     | Method | Route |
     | --- | --- |
-    | `POST` | `/guilds` |
     | `GET` | `/guilds/{guild_id}` |
     | `PATCH` | `/guilds/{guild_id}` |
-    | `DELETE` | `/guilds/{guild_id}` |
     | `GET` | `/guilds/{guild_id}/audit-logs` |
     | `GET` | `/guilds/{guild_id}/auto-moderation/rules` |
     | `POST` | `/guilds/{guild_id}/auto-moderation/rules` |
@@ -542,6 +516,13 @@ so it is exact by construction.
     | --- | --- |
     | `GET` | `/oauth2/applications/@me` |
 
+???+ success "Monetization · 2 route(s)"
+
+    | Method | Route |
+    | --- | --- |
+    | `GET` | `/skus/{sku_id}/subscriptions` |
+    | `GET` | `/skus/{sku_id}/subscriptions/{subscription_id}` |
+
 ???+ success "Stage instances · 4 route(s)"
 
     | Method | Route |
@@ -584,25 +565,17 @@ so it is exact by construction.
 
 ## Not yet implemented
 
-These discord.py REST routes have no handler yet, derived by comparing simcord's
-route table against `discord.http.HTTPClient` (`python -m simcord.parity`), so the
-list stays honest as discord.py evolves.
-
-This is the current intentionally incomplete gap surface: omissions are deliberate
-and demand-driven, not unfinished work. Most are niche (monetization, soundboard,
-guild templates) or have a working common path already — individual application
-command CRUD is unlisted because `CommandTree.sync` (the bulk overwrite) is fully
-modelled. Others (integrations, welcome screen, widget, onboarding) are omitted on
-purpose: simcord has no settable state behind them, so a handler returning a
-constant empty value would be a *silent fake* — exactly what this project refuses
-to ship. They fail loudly until there is demand to model them properly. Open an
-issue if your bot needs one.
+discord.py routes with no handler yet. Most are rarely used, such as soundboards and guild
+templates, or have a common path that works: single command edits aren't listed, because
+`CommandTree.sync` is fully simulated. Integrations, the welcome screen, widgets and
+onboarding are left out on purpose: SimCord has no state behind them, and a handler
+returning a fixed empty value would hide bugs. Open an issue if your bot needs one.
 
 <!-- gaps:begin (generated — do not edit by hand) -->
 
-**43 discord.py REST routes are not yet implemented**, grouped by resource below; calling one fails loudly with `RouteNotImplemented` (path parameters shown as `{}`). Open an issue if your bot needs one.
+**41 Discord REST routes are not yet implemented**, grouped by resource below; calling one fails loudly with `RouteNotImplemented` (path parameters shown as `{}`). Open an issue if your bot needs one.
 
-???+ warning "Applications · 7 route(s)"
+???+ warning "Applications · 6 route(s)"
 
     | Route | discord.py `HTTPClient` method |
     | --- | --- |
@@ -611,7 +584,6 @@ issue if your bot needs one.
     | `GET /applications/{}/commands/{}` | `get_global_command` |
     | `PATCH /applications/{}/commands/{}` | `edit_global_command` |
     | `DELETE /applications/{}/commands/{}` | `delete_global_command` |
-    | `GET /applications/{}/guilds/{}/commands/permissions` | `get_guild_application_command_permissions` |
     | `PUT /applications/{}/guilds/{}/commands/{}/permissions` | `edit_application_command_permissions` |
 
 ???+ warning "Authentication · 1 route(s)"
@@ -627,7 +599,7 @@ issue if your bot needs one.
     | `POST /channels/{}/send-soundboard-sound` | `send_soundboard_sound` |
     | `PUT /channels/{}/voice-status` | `edit_voice_channel_status` |
 
-???+ warning "Guilds · 27 route(s)"
+???+ warning "Guilds · 28 route(s)"
 
     | Route | discord.py `HTTPClient` method |
     | --- | --- |
@@ -639,6 +611,7 @@ issue if your bot needs one.
     | `PATCH /guilds/{}/integrations/{}` | `edit_integration` |
     | `DELETE /guilds/{}/integrations/{}` | `delete_integration` |
     | `POST /guilds/{}/integrations/{}/sync` | `sync_integration` |
+    | `GET /guilds/{}/members/search` | `—` |
     | `POST /guilds/{}/mfa` | `edit_guild_mfa_level` |
     | `GET /guilds/{}/onboarding` | `get_guild_onboarding` |
     | `GET /guilds/{}/preview` | `get_guild_preview` |
@@ -658,13 +631,6 @@ issue if your bot needs one.
     | `PATCH /guilds/{}/welcome-screen` | `edit_welcome_screen` |
     | `PATCH /guilds/{}/widget` | `edit_widget` |
     | `GET /guilds/{}/widget.json` | `get_widget` |
-
-???+ warning "Monetization · 2 route(s)"
-
-    | Route | discord.py `HTTPClient` method |
-    | --- | --- |
-    | `GET /skus/{}/subscriptions` | `list_sku_subscriptions` |
-    | `GET /skus/{}/subscriptions/{}` | `get_sku_subscription` |
 
 ???+ warning "Soundboard · 1 route(s)"
 
@@ -689,16 +655,17 @@ issue if your bot needs one.
 
 ## Out of scope
 
-Some discord.py REST routes map to actions a bot account simply cannot perform.
-These are deliberate non-goals — not backlog — so they are tracked separately
-from the gap list above. Calling one still fails loudly with `RouteNotImplemented`.
+Actions a bot account can't perform. They won't be implemented, and still raise
+`RouteNotImplemented`.
 
 <!-- out-of-scope:begin (generated — do not edit by hand) -->
 
-1 discord.py REST route(s) are intentionally out of scope — actions a bot cannot perform, so they will not be implemented (calling one still fails loudly with `RouteNotImplemented`).
+3 discord.py REST route(s) are intentionally out of scope — actions a bot cannot perform, so they will not be implemented (calling one still fails loudly with `RouteNotImplemented`).
 
 | discord.py `HTTPClient` method | Route |
 | --- | --- |
+| `create_guild` | `POST /guilds` |
+| `delete_guild` | `DELETE /guilds/{}` |
 | `start_group` | `POST /users/{}/channels` |
 
 <!-- out-of-scope:end -->

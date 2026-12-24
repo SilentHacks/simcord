@@ -17,3 +17,5 @@ class User:
     public_flags: int = 0
     #: Avatar image hash (discord.py ``User.avatar``); ``None`` falls back to a default avatar.
     avatar: str | None = None
+    #: Client locale reported on ``INTERACTION_CREATE`` (``interaction.locale``) and user payloads.
+    locale: str = "en-US"

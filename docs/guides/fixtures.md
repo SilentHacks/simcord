@@ -1,220 +1,121 @@
 ---
-title: "Fixtures & configuration"
-description: "Wire SimCord into pytest with the simcord_bot and simcord_env fixtures, or drive it manually with simcord.run(). Configure settlement, strict_sync and check_errors for your test style."
+title: "Fixtures and options"
+description: "Set up SimCord in pytest with the simcord_bot and simcord_env fixtures, or run it without pytest. Every option, per-test overrides, custom fixtures and sharded bots."
 ---
 
-# Fixtures & configuration
+# Fixtures and options
 
-SimCord works as a pytest plugin out of the box, and as a plain async context manager when
-you want explicit control. This guide covers both, plus the configuration options.
+This page covers how a test gets a running bot: the pytest fixtures, running without pytest,
+the options you can change, and sharded bots.
 
 ## The pytest plugin
 
-Installing the [`pytest` extra](../installation.md) registers the plugin automatically — no
-`conftest` activation needed. It provides two fixtures.
-
-### `simcord_bot` — you define this
-
-You tell SimCord how to build your bot by defining a `simcord_bot` fixture that returns a
-fresh, unstarted bot:
+The `pytest` extra registers the plugin; there's nothing to activate. You define one
+fixture, `simcord_bot`, that returns a new, unstarted bot:
 
 ```python
-# conftest.py
-import pytest
-from mybot import create_bot
-
-@pytest.fixture
-def simcord_bot():
-    return create_bot()
+--8<-- "examples/docs/quickstart/conftest.py"
 ```
 
-A fresh bot per test keeps tests isolated. If you forget to define it, SimCord raises a
-clear `UsageError` telling you to.
+Tests then ask for `simcord_env`. It starts your bot against a new simulated Discord, runs
+the real login (including `setup_hook`), waits until the bot is ready and gives you the
+[`Env`](../api.md#simcord.Env). Each test gets its own bot and its own Discord.
 
-### `simcord_env` — you use this
+When the test ends, the fixture shuts the bot down and raises any
+[captured errors](diagnostics.md#captured-errors-enverrors) the test didn't check. A failing
+test's report includes the [transcript](diagnostics.md#the-transcript).
 
-The `simcord_env` fixture builds your `simcord_bot`, attaches it to a fresh virtual Discord,
-runs the **real login flow** (including your `setup_hook`), drives it to `READY`, and hands
-you the [`Env`](../api.md#simcord.Env):
-
-```python
-async def test_ping(simcord_env):
-    channel = simcord_env.create_guild().create_text_channel("general")
-    alice = simcord_env.guild.add_member(simcord_env.create_user("alice"))
-    await alice.send(channel, "!ping")
-    assert channel.last_message.content == "Pong!"
-```
-
-At teardown it shuts the environment down cleanly and — unless you inspected them — re-raises
-any [errors the bot swallowed](diagnostics.md).
-
-!!! tip "Failing tests get a transcript for free"
-    When a test fails, the plugin automatically attaches a
-    [transcript](diagnostics.md#the-transcript) of every gateway event injected and REST
-    call the bot made, in order, to the pytest report — so you can see exactly what the bot
-    did without adding any logging.
+If `simcord_bot` is missing, the plugin fails with a `UsageError` that says so.
 
 ### Async test setup
 
-The `pytest` extra installs `pytest-asyncio`. Set `asyncio_mode = "auto"` so `async def`
-tests run without a per-test decorator:
+Set `asyncio_mode = "auto"` so `async def` tests and fixtures run without a decorator (see
+[installation](../installation.md)). Fixtures that build guilds can stay plain `def`
+fixtures, except when the bot has the members intent: then `create_guild` needs the running
+loop, so make the fixture `async def`.
 
-```toml
-# pyproject.toml
-[tool.pytest.ini_options]
-asyncio_mode = "auto"
-```
+## Options
 
-## Without pytest
+<a id="configuration-options"></a>
 
-Use `simcord.run` directly for explicit lifecycle control — an async context manager that
-yields the same `Env`. Only one live environment per event loop is supported; shut it
-down before starting another on that loop.
-
-```python
-import simcord
-
-async def main():
-    bot = create_bot()
-    async with simcord.run(bot) as env:
-        guild = env.create_guild()
-        channel = guild.create_text_channel("general")
-        alice = guild.add_member(env.create_user("alice"))
-
-        await alice.send(channel, "!ping")
-        assert channel.last_message.content == "Pong!"
-```
-
-!!! note "Import style"
-    The package can be imported directly (`import simcord`) so calls read
-    as `simcord.run(...)`. Use whichever style you prefer — it's the same module.
-
-## Configuration options
-
-Both `simcord.run(bot, **options)` and the underlying `Env` accept these keyword options:
+`simcord.run(bot, **options)` and `simcord.Env(bot, **options)` accept:
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `strict_sync` | `True` | Unsynced app commands can't be invoked — invoking one fails the test, catching forgotten `tree.sync()` calls. Set `False` to auto-register unsynced commands for isolated unit tests. |
-| `check_errors` | `True` | At teardown, errors the bot raised but the test never inspected are re-raised as an `ExceptionGroup`, so bot bugs can't pass silently. Set `False` to opt out. |
-| `approved_intents` | `None` (all approved) | Simulates developer-portal privileged-intent toggles and REST Message Content access, independently of the Gateway request bit. Explicit `Intents.none()` denies approval. |
-| `shard_count` | client setting | Supplies the Get Gateway Bot recommendation when an `AutoShardedClient` does not configure `shard_count` itself. |
-| `settle_timeout` | `5.0` seconds | Default maximum time for joining runnable bot work; a direct settle `timeout=` overrides it. |
-| `start_time` | `None` (2026-01-01 UTC) | Aware initial UTC instant, normalized from any offset before fixtures/startup; see [time control](time-control.md#choosing-the-initial-utc-instant) for supported bounds and application clock wiring. |
+| `strict_sync` | `True` | An app command the bot never synced can't be used; the test fails with `SetupError`. `False` registers unsynced commands automatically. |
+| `check_errors` | `True` | At the end, captured errors the test didn't check are raised together as an `ExceptionGroup`. `False` turns this off. |
+| `approved_intents` | `None` (all approved) | The privileged intents switched on in the developer portal. See [intents](intents.md#privileged-intents-and-the-developer-portal). |
+| `shard_count` | the bot's own | The shard count Discord recommends, for a sharded bot that asks for one. |
+| `settle_timeout` | `5.0` | Seconds of real time each action waits for the bot to finish. `settle(timeout=...)` overrides it once. |
+| `start_time` | 2026-01-01 00:00 UTC | When the simulated clock starts. See [time control](time-control.md#start-at-a-chosen-date). |
 
-Startup settles READY and guild initialization together with a fixed five-second
-budget. Restart first drains existing work using `settle_timeout`, then uses the
-same fixed budget to settle the new session. These budgets do not bound login or
-`setup_hook`.
+Startup and `restart_bot()` wait up to five seconds for the bot to become ready, not
+counting login and `setup_hook`.
 
-External waits must be scoped with `await env.external_wait(awaitable, reason="...")`; unknown waits time out. Overlapping actor, builder, lifecycle, and time-control operations reject before mutation. Teardown cancels bot-owned work but leaves caller-owned tasks alive.
+### Change options for one test
 
-Supported SDK UTC helpers use the selected Env clock automatically during the actual
-pytest test call (including fixtures aliased under another name) when there is one
-running Env. Direct `async with simcord.run(...)` also selects it. For manual
-`Env.start()` / `shutdown()` use `with env.time_context():` around driver SDK time reads;
-inject `env.now` for your own application clocks. Custom async fixtures should use manual
-start/shutdown rather than retaining a `run` ContextVar token across `yield`, which older
-pytest-asyncio versions can resume in another context.
-
-Before startup, `create_sku` and `seed_entitlement` can arrange the state that
-`setup_hook` reconciles over REST. Live `grant_entitlement` and handle transitions require
-a running Env. See [SKUs & entitlements](monetization.md).
+Mark the test with `@pytest.mark.simcord(...)`. Its keyword arguments go to `simcord.run`:
 
 ```python
-# An isolated unit test that doesn't care about sync, and inspects errors itself:
-async with simcord.run(bot, strict_sync=False) as env:
-    ...
+--8<-- "examples/docs/test_fixtures_marker.py:marker"
 ```
 
-!!! tip "Bot syncs to a hardcoded guild id?"
-    Some bots pin `tree.sync(guild=discord.Object(id=...))` to a specific guild id. Pass that
-    same id to `create_guild` so the synced commands land in a guild that exists, and
-    `strict_sync` can stay on:
+### A fixture of your own
 
-    ```python
-    MY_GUILD = 123456789012345678  # the id the bot syncs to
-    guild = env.create_guild(id=MY_GUILD)
-    ```
-
-### Testing sharded bots
-
-Use discord.py's production sharding configuration unchanged:
+For options many tests share, or wiring that must happen before the bot starts, write your
+own fixture around `Env`:
 
 ```python
-bot = commands.AutoShardedBot(command_prefix="!", intents=intents, shard_count=4)
-
-async with simcord.run(bot) as env:
-    guild = env.create_guild("Shard two", shard_id=2)
-    assert (guild.id >> 22) % bot.shard_count == 2
-    assert bot.get_shard(2) is not None
+--8<-- "examples/docs/test_fixtures.py:wrapper"
 ```
 
-`create_guild(shard_id=...)` generates a snowflake owned by that shard. An explicit `id`
-remains authoritative and raises `ValueError` if it conflicts with `shard_id`. Manual workers
-also keep their normal configuration:
+Use `Env` with `start()` and `shutdown()` here, not `async with simcord.run(...)`: an
+async generator fixture can resume in a different context, and `run` then fails at
+teardown.
+
+## Without pytest
+
+`simcord.run` is an async context manager that gives you the same `Env`:
 
 ```python
-bot = commands.AutoShardedBot(
-    command_prefix="!",
-    intents=intents,
-    shard_count=16,
-    shard_ids=[4, 5, 6, 7],
-)
+--8<-- "examples/docs/test_fixtures.py:without-pytest"
 ```
 
-Only owned guild events reach a partial worker. Non-guild events follow Discord routing and
-reach shard `0`. If production leaves `bot.shard_count` unset for automatic discovery, make
-the recommendation explicit in the test with `simcord.run(bot, shard_count=16)`.
+Only one `Env` can run per event loop. Shut one down before starting the next.
 
-### Overriding options per test
+## A bot that syncs to one guild
 
-Mark a test with `@pytest.mark.simcord(...)` and its keyword arguments are forwarded to
-`simcord.run`, so a single test can change its environment without a custom fixture:
+If the bot syncs its commands to a fixed guild ID, create the guild with that ID so
+`strict_sync` can stay on:
 
 ```python
-import pytest
-
-@pytest.mark.simcord(strict_sync=False)
-async def test_command_logic_in_isolation(simcord_env):
-    # this env auto-registers unsynced commands; other tests stay strict
-    ...
+--8<-- "examples/docs/test_fixtures.py:fixed-guild"
 ```
 
-The same marker accepts an initial clock origin:
+Without a sync, `strict_sync` catches the mistake:
 
 ```python
-from datetime import UTC, datetime
-
-@pytest.mark.simcord(start_time=datetime(2030, 4, 5, tzinfo=UTC))
-async def test_future_entitlement(simcord_env):
-    assert simcord_env.now() == datetime(2030, 4, 5, tzinfo=UTC)
+--8<-- "examples/docs/test_fixtures.py:strict"
 ```
 
-For application clock injection needed by `setup_hook`, construct `Env` and bind
-`env.now` before manual startup in your fixture; the
-[time-control example](time-control.md#choosing-the-initial-utc-instant) includes teardown.
+## Sharded bots
 
-In 3.0, error snapshots with prefix acknowledgement and detached mutable result
-payloads are unconditional. Remove the temporary 2.3 `future_behavior` marker/run
-option; see [Migration](../stability.md#migrating-from-23-to-30).
+<a id="testing-sharded-bots"></a>
 
-For an override shared by many tests, drive `simcord.run` yourself in a small wrapper fixture
-instead:
+Use the bot's production sharding settings unchanged. `create_guild(shard_id=...)` makes a
+guild whose ID belongs to that shard:
 
 ```python
-import pytest_asyncio
-import simcord
-
-@pytest_asyncio.fixture
-async def lenient_env(simcord_bot):
-    async with simcord.run(simcord_bot, strict_sync=False) as env:
-        yield env
+--8<-- "examples/docs/test_fixtures.py:shards"
 ```
 
-## Next
+- Passing both `id=` and a `shard_id=` that doesn't match it raises `ValueError`.
+- A worker that runs some shards (`shard_ids=[4, 5, 6, 7]`) only receives events for its
+  guilds. Events without a guild go to shard 0.
+- If production leaves `shard_count` unset, give the recommendation in the test with
+  `simcord.run(bot, shard_count=16)`.
 
-- [Errors & diagnostics](diagnostics.md) — `env.errors`, `raise_errors()`, the transcript
-  and the HTTP log.
-- [Core concepts](../concepts.md) — what the `Env` gives you.
-- [API reference](../api.md) — the full `Env` and `run` signatures.
+## Arranging state before the bot starts
+
+With a manual `Env`, `create_sku` and `seed_entitlement` work before `start()`, so
+`setup_hook` can find existing purchases. See [premium features](monetization.md#entitlements).

@@ -73,7 +73,7 @@ def check(path: Path) -> None:
         name
         for name in names
         if name.startswith(("docs/plans/", "docs/reviews/"))
-        or name == "scripts/discord-calibration-handoff.md"
+        or name == "maintainers/visual-calibration-handoff.md"
     }
     if internal:
         raise SystemExit(f"{path}: non-release material packaged: {sorted(internal)}")

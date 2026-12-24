@@ -16,6 +16,7 @@ class HeadMetadata(HTMLParser):
         self._in_title = False
         self.meta: dict[tuple[str, str], str] = {}
         self.links: dict[tuple[str, str], str] = {}
+        self.redirect = False
         self.json_ld: list[dict[str, object]] = []
         self._json_ld_parts: list[str] | None = None
 
@@ -28,6 +29,8 @@ class HeadMetadata(HTMLParser):
                 self.meta[("name", name)] = values.get("content", "")
             if prop := values.get("property"):
                 self.meta[("property", prop)] = values.get("content", "")
+            if values.get("http-equiv", "").lower() == "refresh":
+                self.redirect = True
         elif tag == "link":
             if rel := values.get("rel"):
                 self.links[("rel", rel)] = values.get("href", "")
@@ -67,6 +70,8 @@ def main() -> int:
 
     for path in html_files:
         metadata = parse_html(path)
+        if metadata.redirect:  # mkdocs-redirects stubs for moved pages
+            continue
         relative = path.relative_to(site)
         require(bool(metadata.title.strip()), f"{relative}: missing title", failures)
         require(
@@ -141,7 +146,7 @@ def main() -> int:
             "guides/preview/",
         ):
             require(
-                f"https://simcord.readthedocs.io/{slug}" in locations,
+                f"https://simcord.readthedocs.io/en/latest/{slug}" in locations,
                 f"sitemap: missing {slug}",
                 failures,
             )

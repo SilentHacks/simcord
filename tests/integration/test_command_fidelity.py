@@ -169,3 +169,99 @@ async def test_nsfw_registration_refused_atomically_with_false_sync_compatible(e
         env.backend.upsert_command(guild_id, {"nsfw": True}, command_id=int(existing["id"]))
     assert env.backend.commands[guild_id] == before
     assert env.backend._reserved_ids == reserved_ids
+
+
+def _slash(name="order", **fields):
+    return {"name": name, "description": "Order", "type": 1, **fields}
+
+
+def _option(**fields):
+    return {"type": 3, "name": "kind", "description": "Kind", **fields}
+
+
+def _choices(count, name="kind", value="v"):
+    return [{"name": name, "value": f"{value}{index}"} for index in range(count)]
+
+
+@pytest.mark.parametrize(
+    ("valid", "invalid", "path"),
+    [
+        (_slash("a" * 32), _slash("a" * 33), ["name"]),
+        (_slash(description="a" * 100), _slash(description="a" * 101), ["description"]),
+        (_slash(name_localizations={"fr": "a"}), _slash(name_localizations={"fr": ""}), ["name"]),
+        (
+            _slash(options=[_option(choices=_choices(25))]),
+            _slash(options=[_option(choices=_choices(26))]),
+            ["options", "0", "choices"],
+        ),
+        (
+            _slash(options=[_option(choices=_choices(1, name="a" * 100))]),
+            _slash(options=[_option(choices=_choices(1, name="a" * 101))]),
+            ["options", "0", "name"],
+        ),
+        (
+            _slash(options=[_option(choices=_choices(1, value="a" * 99))]),
+            _slash(options=[_option(choices=_choices(1, value="a" * 100))]),
+            ["options", "0", "value"],
+        ),
+        (
+            _slash(options=[{"type": 1, "name": "sub", "description": "Sub", "options": [_option()]}]),
+            _slash(options=[{"type": 1, "name": "sub", "description": "Sub", "options": [_option(name="")]}]),
+            ["options", "0", "options", "0", "name"],
+        ),
+    ],
+)
+async def test_command_field_limits(env, valid, invalid, path):
+    scope = f"/applications/{env.backend.application_id}/commands"
+    stored = dispatch(env.backend, "PUT", scope, json=[valid])
+    with pytest.raises(BackendError) as caught:
+        dispatch(env.backend, "PUT", scope, json=[invalid])
+    assert caught.value.code == 50035
+    detail = caught.value.errors["0"]
+    for key in path:
+        detail = detail[key]
+    assert detail["_errors"]
+    assert dispatch(env.backend, "GET", scope) == stored
+
+
+async def test_a_command_holds_at_most_8000_characters(env):
+    # application-commands.mdx, Slash Commands: names, descriptions and choice values,
+    # counting only the longest translation of each.
+    scope = f"/applications/{env.backend.application_id}/commands"
+    command = _slash(
+        options=[_option(name=f"o{i:02}", choices=_choices(3, "n" * 97, "v")) for i in range(25)]
+    )
+    used = len("orderOrder") + 25 * (len("o00Kind") + 3 * (97 + 2))
+    command["options"][0]["choices"] += [{"name": "n" * 100, "value": "v" * 90}] * 2
+    padding = 8000 - used - 2 * 190
+    assert 0 < padding < 100
+    command["description"] += "d" * padding
+    command["description_localizations"] = {"fr": "d" * 10}
+    dispatch(env.backend, "PUT", scope, json=[command])
+    longer = command | {"description_localizations": {"fr": command["description"] + "d"}}
+    with pytest.raises(BackendError) as caught:
+        dispatch(env.backend, "PUT", scope, json=[longer])
+    assert caught.value.code == 50035
+    command["options"][0]["choices"][-1] = {"name": "n" * 100, "value": "v" * 91}
+    with pytest.raises(BackendError) as caught:
+        dispatch(env.backend, "PUT", scope, json=[command])
+    assert caught.value.code == 50035
+
+
+@pytest.mark.parametrize(("command_type", "limit"), [(1, 100), (2, 15), (3, 15)])
+async def test_each_scope_has_its_own_command_limit(env, command_type, limit):
+    # application-commands.mdx, Registering a Command: 100 slash, 15 user and 15 message commands.
+    app = f"/applications/{env.backend.application_id}"
+    rows = [{"name": f"c{i}", "type": command_type} for i in range(limit + 1)]
+    for scope in (f"{app}/commands", f"{app}/guilds/{env.guild.id}/commands"):
+        stored = dispatch(env.backend, "PUT", scope, json=[*rows[:limit], _slash("spare", type=4)])
+        with pytest.raises(BackendError) as caught:
+            dispatch(env.backend, "PUT", scope, json=rows)
+        assert caught.value.code == 30032
+        assert dispatch(env.backend, "GET", scope) == stored
+    with pytest.raises(BackendError) as caught:
+        dispatch(env.backend, "POST", scope, json=rows[-1])
+    assert caught.value.code == 30032
+    # Posting an existing name replaces it, and the other types have room of their own.
+    dispatch(env.backend, "POST", scope, json=rows[0])
+    dispatch(env.backend, "POST", scope, json={"name": "other", "type": command_type % 3 + 1})

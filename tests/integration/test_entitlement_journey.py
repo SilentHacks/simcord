@@ -381,12 +381,12 @@ async def test_sdk_pagination_enumerates_nondeleted_and_raw_history_in_order(env
     assert history == [row.id for row in reversed(rows)]
 
 
-async def test_user_first_grants_project_guild_first_without_purchaser_leak(env, channel, alice):
+async def test_mixed_grants_reach_the_interaction_without_purchaser_leak(env, channel, alice):
     seen = []
 
     @env.bot.tree.command(description="Check mixed premium access")
     async def access(interaction: discord.Interaction):
-        seen.append([item.id for item in interaction.entitlements])
+        seen.append({item.id for item in interaction.entitlements})
         await interaction.response.send_message("checked")
 
     await env.bot.tree.sync()
@@ -399,7 +399,7 @@ async def test_user_first_grants_project_guild_first_without_purchaser_leak(env,
     elsewhere = other.add_member(alice.user)
     await elsewhere.slash(other.create_text_channel("elsewhere"), "access")
     await alice.user.slash("access")
-    assert seen == [[guild_grant.id, user_grant.id], [user_grant.id], [user_grant.id]]
+    assert seen == [{guild_grant.id, user_grant.id}, {user_grant.id}, {user_grant.id}]
 
 
 async def test_type_one_tier_replacement_retains_ended_history_and_snapshots(env, channel, alice):

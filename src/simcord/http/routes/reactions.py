@@ -6,12 +6,15 @@ from typing import Any
 from urllib.parse import unquote
 
 from ...backend import serializers
+from ...backend.ops.reactions import require_emoji
 from .._access import require_text_access
+from .._limits import require_room
+from .._paging import page
 from ..router import RequestContext, route
 
 
 def _emoji(ctx: RequestContext) -> str:
-    return unquote(ctx.args["emoji"])
+    return require_emoji(unquote(ctx.args["emoji"]))
 
 
 def _access(ctx: RequestContext, *, mutate: bool = True) -> None:
@@ -29,6 +32,8 @@ def add_own_reaction(ctx: RequestContext) -> Any:
     emoji = _emoji(ctx)
     if message.reaction_for(emoji) is None:
         ctx.require_channel_permissions(message.channel_id, "add_reactions")
+        require_room("reactions", sum(bool(reaction.user_ids) for reaction in message.reactions))
+    ctx.fields()
     backend.add_reaction(message.channel_id, message.id, emoji, backend.bot_user.id)
 
 
@@ -78,6 +83,12 @@ def get_reaction_users(ctx: RequestContext) -> Any:
         ctx.int_arg("channel_id"), ctx.int_arg("message_id"), "read_message_history", denied_code=50001
     )
     reaction = message.reaction_for(_emoji(ctx))
-    if reaction is None:
-        return []
-    return [dict(serializers.user_payload(backend.get_user(uid))) for uid in reaction.user_ids]
+    # SimCord has no burst reactions, so that list is always empty.
+    burst = ctx.query.get("type", 0) == 1
+    users, _ = page(
+        [] if reaction is None or burst else reaction.user_ids,
+        ctx.query.get("limit", 25),
+        key=int,
+        after=ctx.query.get("after"),
+    )
+    return [dict(serializers.user_payload(backend.get_user(uid))) for uid in users]

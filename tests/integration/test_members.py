@@ -63,15 +63,30 @@ async def test_fetch_unknown_member_errors(env):
 async def test_delete_role_strips_it_from_members(env, alice):
     guild = env.bot.get_guild(env.guild.id)
     role = await guild.create_role(name="Temp")
+    channel = await guild.create_text_channel(
+        "role-scoped",
+        overwrites={role: discord.PermissionOverwrite(view_channel=True, send_messages=False)},
+    )
     member = guild.get_member(alice.id)
     await member.add_roles(role)
     await env.settle()
+
+    events: list[str] = []
+    env.backend.subscribers.append(lambda name, _data: events.append(name))
 
     await guild.get_role(role.id).delete()
     await env.settle()
 
     assert role.id not in env.backend.get_guild(env.guild.id).roles
     assert role.id not in env.backend.get_guild(env.guild.id).members[alice.id].role_ids
+    assert all(r.id != role.id for r in guild.get_member(alice.id).roles)
+    assert env.bot.get_channel(channel.id).overwrites == {}
+    assert (await guild.fetch_channel(channel.id)).overwrites == {}
+    assert [e for e in events if e in {"GUILD_MEMBER_UPDATE", "CHANNEL_UPDATE", "GUILD_ROLE_DELETE"}] == [
+        "GUILD_MEMBER_UPDATE",
+        "CHANNEL_UPDATE",
+        "GUILD_ROLE_DELETE",
+    ]
 
 
 async def test_member_join_event(env, alice):

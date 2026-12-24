@@ -317,7 +317,6 @@ async def test_preview_missing_assets_and_restored_private_access(env, channel, 
 @pytest.mark.asyncio
 async def test_preview_snapshot_deleted_reference_embeds_and_channel_filter(env, channel, alice):
     source = await env.bot.get_channel(channel.id).send("source")
-    await source.delete()
     embed = discord.Embed.from_dict(
         {
             "title": "Title",
@@ -329,6 +328,7 @@ async def test_preview_snapshot_deleted_reference_embeds_and_channel_filter(env,
         }
     )
     reply = await env.bot.get_channel(channel.id).send(content="reply", embed=embed, reference=source)
+    await source.delete()
     controls = await env.bot.get_channel(channel.id).send(view=_FilteredChannelView())
     voice = env.guild.create_voice_channel("voice")
 

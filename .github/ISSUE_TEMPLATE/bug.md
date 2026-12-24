@@ -1,17 +1,17 @@
 ---
 name: Bug report
-about: Something behaves differently than real Discord, or crashes
+about: SimCord behaves differently from Discord, or crashes
 labels: bug
 ---
 
-**What happened?**
+**What happened, and what did you expect?**
 
-**Minimal failing test** (the perfect bug report is a test using `simcord`):
+**A failing test** (the best bug report is a short test using `simcord`):
 
 ```python
 ```
 
-**Versions**: simcord, discord.py, Python
+**Versions**: SimCord, discord.py, Python
 
-**Checked the [parity matrix](https://simcord.readthedocs.io/en/latest/parity-matrix/)?**
-If the feature is listed as unimplemented, please use the parity gap template instead.
+If the [coverage page](https://simcord.readthedocs.io/en/latest/parity-matrix/) lists the
+feature as not simulated, use the parity gap template instead.

@@ -38,6 +38,7 @@ from .backend import Backend  # noqa: E402, F401  — importable for advanced us
 # Backend's methods and payload shapes are internal and may change in any release.
 from .backend.errors import BackendError, OptionError, SetupError, UnavailableGuildRequest  # noqa: E402
 from .builders import (  # noqa: E402
+    AllChannelsHandle,
     ChannelHandle,
     GuildHandle,
     RoleHandle,
@@ -46,7 +47,7 @@ from .builders import (  # noqa: E402
 )
 from .env import Env, run  # noqa: E402
 from .http import RouteNotImplemented, UnsupportedField  # noqa: E402
-from .monetization import EntitlementHandle, SKUHandle  # noqa: E402
+from .monetization import EntitlementHandle, SKUHandle, SubscriptionHandle  # noqa: E402
 from .results import InteractionResult, ResponseMessage  # noqa: E402
 from .types import HttpLogEntry  # noqa: E402
 
@@ -71,6 +72,7 @@ try:
 except PackageNotFoundError:  # running from a source checkout without dist metadata
     __version__ = "0.0.0+unknown"
 __all__ = (
+    "AllChannelsHandle",
     "BackendError",
     "ChannelHandle",
     "EntitlementHandle",
@@ -87,6 +89,7 @@ __all__ = (
     "RouteNotImplemented",
     "SKUHandle",
     "SetupError",
+    "SubscriptionHandle",
     "UnavailableGuildRequest",
     "UnsupportedField",
     "UserHandle",

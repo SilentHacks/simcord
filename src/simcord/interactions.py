@@ -53,12 +53,6 @@ def base_payload(
             record.command_type = int(data.get("type", AppCommandType.CHAT_INPUT))
             if data.get("target_id") is not None:
                 record.target_id = int(data["target_id"])
-                record.target_type = record.command_type
-                if record.command_type == AppCommandType.MESSAGE:
-                    resolved = data.get("resolved") or {}
-                    target = (resolved.get("messages") or {}).get(str(record.target_id)) or {}
-                    if target.get("channel_id") is not None:
-                        record.target_channel_id = int(target["channel_id"])
         except (TypeError, ValueError):
             record.command_type = None
     channel = backend.get_channel(channel_id)
@@ -71,9 +65,9 @@ def base_payload(
         "data": data,
         "channel_id": str(channel_id),
         "channel": dict(serializers.channel_payload(backend, channel)),
-        "locale": "en-US",
+        "locale": backend.get_user(user_id).locale,
         "entitlements": backend.interaction_entitlements(user_id, guild_id),
-        "authorizing_integration_owners": {},
+        "authorizing_integration_owners": serializers.integration_owners_payload(guild_id),
         "context": 0 if guild_id is not None else 1,
         "attachment_size_limit": 26214400,
     }
@@ -83,7 +77,7 @@ def base_payload(
         member["permissions"] = str(backend.compute_permissions(guild_id, user_id, channel_id))
         payload["guild_id"] = str(guild_id)
         payload["member"] = member
-        payload["guild_locale"] = "en-US"
+        payload["guild_locale"] = guild.preferred_locale
         payload["app_permissions"] = str(
             backend.compute_permissions(guild_id, backend.bot_user.id, channel_id)
         )

@@ -1,4 +1,8 @@
 import discord
+import pytest
+
+import simcord
+from simcord.http.router import dispatch
 
 
 async def test_fetch_role(env):
@@ -195,3 +199,215 @@ async def test_reorder_requires_manage_roles(env):
         assert exc.code == 50013
     else:
         raise AssertionError("expected Forbidden when lacking manage_roles")
+
+
+async def test_delete_role_cleans_overwrites_emojis_automod_and_command_permissions(env, alice):
+    """Deleting a role strips its ID from members, overwrites, emojis, AutoMod, and command perms."""
+    from discord.http import Route
+
+    doomed = env.guild.create_role("Doomed")
+    kept = env.guild.create_role("Kept")
+    env.backend.add_member_role(env.guild.id, alice.id, doomed.id)
+    env.backend.add_member_role(env.guild.id, alice.id, kept.id)
+    ch = env.guild.create_text_channel(
+        "room",
+        overwrites={
+            doomed: discord.PermissionOverwrite(send_messages=False),
+            kept: discord.PermissionOverwrite(send_messages=True),
+        },
+    )
+    emoji = env.backend.create_emoji(env.guild.id, "seal", env.bot.user.id, role_ids=[doomed.id, kept.id])
+    rule = await env.bot.http.request(
+        Route("POST", "/guilds/{guild_id}/auto-moderation/rules", guild_id=env.guild.id),
+        json={
+            "name": "Filter",
+            "event_type": 1,
+            "trigger_type": 1,
+            "trigger_metadata": {"keyword_filter": ["bad"]},
+            "actions": [{"type": 1}],
+            "exempt_roles": [str(doomed.id), str(kept.id)],
+        },
+    )
+    cmd = env.backend.register_commands(env.guild.id, [{"name": "check", "description": "Check"}])[0]
+    cmd_only = env.backend.register_commands(env.guild.id, [{"name": "solo", "description": "Solo"}])[0]
+    env.guild.set_command_permissions(int(cmd["id"]), {doomed: False, kept: True})
+    env.guild.set_command_permissions(int(cmd_only["id"]), {doomed: True})
+    await env.settle()
+
+    guild = env.bot.get_guild(env.guild.id)
+    await guild.get_role(doomed.id).delete()
+    await env.settle()
+
+    assert env.backend.get_member(env.guild.id, alice.id).role_ids == [kept.id]
+    fetched_ch = await env.bot.fetch_channel(ch.id)
+    assert [t.id for t in fetched_ch.overwrites] == [kept.id]
+    assert [r.id for r in (await guild.fetch_emoji(emoji.id)).roles] == [kept.id]
+    fetched_rule = await env.bot.http.request(
+        Route(
+            "GET",
+            "/guilds/{guild_id}/auto-moderation/rules/{rule_id}",
+            guild_id=env.guild.id,
+            rule_id=int(rule["id"]),
+        )
+    )
+    assert fetched_rule["exempt_roles"] == [str(kept.id)]
+    perms = await env.bot.http.get_guild_application_command_permissions(env.bot.application_id, env.guild.id)
+    assert perms == [
+        {
+            "id": cmd["id"],
+            "application_id": str(env.bot.application_id),
+            "guild_id": str(env.guild.id),
+            "permissions": [{"id": str(kept.id), "type": 1, "permission": True}],
+        }
+    ]
+
+
+async def test_delete_role_events_leave_the_cache_consistent_at_each_step(env, alice):
+    """Recorded order: member updates, channel updates, then the role itself."""
+    doomed = env.guild.create_role("Doomed")
+    env.backend.add_member_role(env.guild.id, alice.id, doomed.id)
+    channel = env.guild.create_text_channel(
+        "room", overwrites={doomed: discord.PermissionOverwrite(send_messages=False)}
+    )
+    command = env.backend.register_commands(env.guild.id, [{"name": "solo", "description": "Solo"}])[0]
+    env.guild.set_command_permissions(int(command["id"]), {doomed: True})
+    await env.settle()
+
+    guild = env.bot.get_guild(env.guild.id)
+    seen = []
+
+    def snapshot(event, _payload):
+        cached = guild.get_channel(channel.id)
+        seen.append(
+            (
+                event,
+                doomed.id in guild.get_member(alice.id)._roles,
+                any(target.id == doomed.id for target in cached.overwrites),
+                guild.get_role(doomed.id) is not None,
+            )
+        )
+
+    listeners = []
+
+    @env.bot.listen()
+    async def on_member_update(before, after):
+        listeners.append(("member", after.id, [r.id for r in after.roles]))
+
+    @env.bot.listen()
+    async def on_guild_channel_update(before, after):
+        listeners.append(("channel", after.id, before.overwrites == after.overwrites))
+
+    @env.bot.listen()
+    async def on_guild_role_delete(role):
+        listeners.append(("role", role.id, role.name))
+
+    # Subscribed after the gateway, so each snapshot follows discord.py's own parser.
+    env.backend.subscribers.append(snapshot)
+    await guild.get_role(doomed.id).delete()
+    env.backend.subscribers.remove(snapshot)
+    await env.settle()
+
+    # Pruning the command's overrides sends nothing: no recording shows an event (policy).
+    assert [row for row in seen if row[0] != "GUILD_AUDIT_LOG_ENTRY_CREATE"] == [
+        ("GUILD_MEMBER_UPDATE", False, True, True),
+        ("CHANNEL_UPDATE", False, False, True),
+        ("GUILD_ROLE_DELETE", False, False, False),
+    ]
+    assert listeners == [
+        ("member", alice.id, [env.guild.id]),
+        ("channel", channel.id, False),
+        ("role", doomed.id, "Doomed"),
+    ]
+
+
+def channel_updates(bot):
+    """The (before, after) names of every channel update the bot hears from now on."""
+    seen = []
+
+    async def on_guild_channel_update(before, after):
+        seen.append((before.name, after.name))
+
+    bot.add_listener(on_guild_channel_update)
+    return seen
+
+
+async def test_delete_role_that_revealed_a_channel_hides_it_again(env):
+    keys = env.guild.create_role("Keys")
+    env.backend.add_member_role(env.guild.id, env.bot.user.id, keys.id)
+    channel = env.guild.create_text_channel(
+        "vault",
+        overwrites={
+            env.guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            keys: discord.PermissionOverwrite(view_channel=True),
+        },
+    )
+    env.backend.get_channel(channel.id).topic = "plans"
+    await env.settle()
+    assert env.bot.get_channel(channel.id).name == "vault"
+    updates = channel_updates(env.bot)
+
+    await env.bot.get_guild(env.guild.id).get_role(keys.id).delete()
+    await env.settle()
+
+    assert updates == [("vault", "___hidden___")]
+
+    cached = env.bot.get_channel(channel.id)
+    assert (cached.name, cached.topic) == ("___hidden___", None)
+    with pytest.raises(discord.Forbidden) as exc:
+        await env.bot.fetch_channel(channel.id)
+    assert exc.value.code == 50001
+
+
+async def test_delete_role_that_blocked_a_channel_reveals_it(env):
+    blocked = env.guild.create_role("Blocked")
+    env.backend.add_member_role(env.guild.id, env.bot.user.id, blocked.id)
+    channel = env.guild.create_text_channel(
+        "lounge", overwrites={blocked: discord.PermissionOverwrite(view_channel=False)}
+    )
+    await env.settle()
+    assert env.bot.get_channel(channel.id).name == "___hidden___"
+    updates = channel_updates(env.bot)
+
+    await env.bot.get_guild(env.guild.id).get_role(blocked.id).delete()
+    await env.settle()
+
+    assert updates == [("___hidden___", "lounge")]
+
+    cached = env.bot.get_channel(channel.id)
+    assert cached.name == "lounge"
+    assert cached.overwrites == {}
+
+
+async def test_bots_own_role_names_the_bot(env):
+    guild = env.bot.get_guild(env.guild.id)
+    assert guild.self_role in guild.me.roles
+    assert [r for r in guild.roles if r.is_bot_managed()] == [guild.self_role]
+    assert guild.self_role.tags.bot_id == env.bot.user.id
+    assert (await guild.create_role(name="plain")).tags is None
+
+
+async def test_role_without_permissions_starts_with_those_of_everyone(env):
+    guild = env.bot.get_guild(env.guild.id)
+    path = f"/guilds/{guild.id}/roles"
+    default = dispatch(env.backend, "POST", path, json={"name": "default"})
+    assert int(default["permissions"]) == guild.default_role.permissions.value != 0
+    explicit = dispatch(env.backend, "POST", path, json={"name": "none", "permissions": "0"})
+    assert explicit["permissions"] == "0"
+
+
+async def test_malformed_move_changes_nothing(env, channel):
+    entries = len(env.guild.audit_log())
+    role = env.guild.create_role("role")
+    for path, item in (
+        (f"/guilds/{env.guild.id}/channels", channel),
+        (f"/guilds/{env.guild.id}/roles", role),
+    ):
+        target = env.backend.channels.get(item.id) or env.backend.get_role(env.guild.id, item.id)
+        old, seen = target.position, len(env.backend.transcript)
+        body = [{"id": str(item.id), "position": old + 1}, {"position": 2}]
+        with pytest.raises(simcord.BackendError) as caught:
+            dispatch(env.backend, "PATCH", path, json=body)
+        assert caught.value.code == 50035
+        assert target.position == old
+        assert not [entry for entry in env.backend.transcript[seen:] if entry[0] == "GATEWAY"]
+    assert len(env.guild.audit_log()) == entries

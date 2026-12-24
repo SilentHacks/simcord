@@ -117,6 +117,25 @@ async def test_followup_edit_fetch_delete():
         assert [message.content for message in ch.history()] == ["original"]
 
 
+async def test_interaction_messages_carry_the_application_id():
+    async with simcord.run(_make_bot(), strict_sync=False) as env:
+        channel = env.create_guild().create_text_channel("general")
+        alice = env.guild.add_member(env.create_user("alice"))
+        created = []
+
+        async def on_message(message):
+            created.append(message.application_id)
+
+        env.bot.add_listener(on_message)
+        await alice.slash(channel, "followups")
+        await env.bot.get_channel(channel.id).send("ordinary")
+        await env.settle()
+        # The response, its followup, then an ordinary message.
+        assert created == [env.bot.application_id, env.bot.application_id, None]
+        await alice.slash(channel, "deferedit")
+        assert channel.last_message.application_id == env.bot.application_id
+
+
 async def test_deferred_original_is_completed_on_edit():
     bot = _make_bot()
     async with simcord.run(bot, strict_sync=False) as env:

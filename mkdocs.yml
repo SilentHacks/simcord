@@ -1,6 +1,6 @@
 site_name: SimCord
 site_description: "SimCord is a discord.py testing framework. Simulate Discord and test your bot offline — no network, no token, no test server, no Terms of Service concerns. Prefix commands, slash commands, components, modals, permissions and events, all in-process and deterministic."
-site_url: https://simcord.readthedocs.io/
+site_url: !ENV [READTHEDOCS_CANONICAL_URL, "https://simcord.readthedocs.io/en/latest/"]
 site_author: SilentHacks
 repo_url: https://github.com/SilentHacks/simcord
 repo_name: SilentHacks/simcord
@@ -9,6 +9,9 @@ copyright: Copyright &copy; SilentHacks — MIT licensed
 exclude_docs: |
   /plans/
   /reviews/
+
+validation:
+  anchors: warn
 
 theme:
   name: material
@@ -49,41 +52,50 @@ theme:
 
 nav:
   - Home: index.md
-  - Getting started:
+  - Get started:
       - Installation: installation.md
       - Quickstart: quickstart.md
-      - Core concepts: concepts.md
+      - How SimCord works: concepts.md
   - Guides:
-      - Test discord.py with pytest: guides/testing-discord-py-bots.md
-      - Test without a token: guides/test-without-token.md
-      - Test slash commands: guides/testing-slash-commands.md
-      - Mocks vs. simulation: guides/mocks-vs-simulation.md
-      - AI coding agents: guides/ai-coding-agents.md
-      - Messages & prefix commands: guides/messages.md
-      - Slash commands: guides/interactions.md
-      - Components & modals: guides/components.md
-      - Permissions: guides/permissions.md
-      - Intents: guides/intents.md
-      - Threads, reactions & DMs: guides/threads-reactions-dms.md
-      - Audit logs, polls, events & voice: guides/moderation-and-guild.md
-      - SKUs & entitlements: guides/monetization.md
-      - Time control: guides/time-control.md
-      - Fixtures & configuration: guides/fixtures.md
-      - Errors & diagnostics: guides/diagnostics.md
-      - Component preview & screenshots: guides/preview.md
-      - Local Discord visual calibration: guides/discord-visual-calibration.md
-  - Recipes: cookbook.md
+      - Test your bot's features:
+          - Slash and context-menu commands: guides/testing-slash-commands.md
+          - Responding to interactions: guides/interactions.md
+          - Buttons, selects and modals: guides/components.md
+          - Messages, embeds and files: guides/messages.md
+          - Permissions and roles: guides/permissions.md
+          - Threads, reactions and DMs: guides/threads-reactions-dms.md
+          - Moderation and guild features: guides/moderation-and-guild.md
+          - Premium features: guides/monetization.md
+          - Time, cooldowns and tasks: guides/time-control.md
+          - Gateway events and intents: guides/intents.md
+      - Set up and debug:
+          - Fixtures and configuration: guides/fixtures.md
+          - Why a test failed: guides/diagnostics.md
+          - Run tests in CI without a token: guides/test-without-token.md
+          - Work with an AI coding agent: guides/ai-coding-agents.md
+          - Recipes: cookbook.md
+      - See your bot's messages:
+          - Preview: guides/preview.md
+  - Background:
+      - Testing discord.py bots: guides/testing-discord-py-bots.md
+      - Mocks or simulation: guides/mocks-vs-simulation.md
+      - How SimCord is built: architecture.md
+      - Test speed: performance.md
   - Reference:
-      - API reference: api.md
-      - Parity matrix: parity-matrix.md
-      - Stability & versioning: stability.md
-      - Performance: performance.md
-      - Architecture: architecture.md
+      - API: api.md
+      - Discord coverage: parity-matrix.md
+      - Preview protocol: reference/preview-protocol.md
+      - Upgrading: upgrading.md
+      - Versioning and support: stability.md
       - FAQ: faq.md
       - Changelog: changelog.md
 
 plugins:
   - search
+  - redirects:
+      redirect_maps:
+        guides/discord-visual-calibration.md: https://github.com/SilentHacks/simcord/blob/master/maintainers/visual-calibration.md
+        preview-attestation.md: https://github.com/SilentHacks/simcord/blob/master/maintainers/visual-calibration.md
   - mkdocstrings:
       handlers:
         python:

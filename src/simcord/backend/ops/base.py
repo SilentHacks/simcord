@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import datetime
 import heapq
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from itertools import islice
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sortedcontainers import SortedList
 
@@ -35,9 +35,13 @@ from ..models import (
     Message,
     Role,
     StageInstance,
+    Subscription,
     User,
     Webhook,
 )
+
+if TYPE_CHECKING:
+    from discord.types.command import ApplicationCommandPermissions
 
 # Snowflakes embed milliseconds since Discord's epoch; allocation never moves UTC.
 _DISCORD_EPOCH = datetime.datetime(2015, 1, 1, tzinfo=datetime.UTC)
@@ -53,6 +57,7 @@ class BackendBase:
         self._sequences: dict[int, int] = {}
         self.skus: dict[int, SKU] = {}
         self.entitlements: dict[int, Entitlement] = {}
+        self.subscriptions: dict[int, Subscription] = {}
         self.users: dict[int, User] = {}
         self.guilds: dict[int, Guild] = {}
         self.channels: dict[int, Channel] = {}
@@ -63,15 +68,21 @@ class BackendBase:
         self._entitlement_users: dict[int, dict[int, Entitlement]] = {}
         self._entitlement_guilds: dict[int, dict[int, Entitlement]] = {}
         self._entitlement_ids: SortedList = SortedList()
+        self._subscription_users: dict[int, SortedList] = {}
         self._poll_deadlines = Deadlines()
         self._event_deadlines = Deadlines()
         self._entitlement_deadlines = Deadlines()
+        self._invite_deadlines = Deadlines()
+        self._thread_deadlines = Deadlines()
         self._channel_order: dict[int, int] = {}
         self._guild_order: dict[int, int] = {}
         self._message_order: dict[int, int] = {}
         self._event_order: dict[int, int] = {}
         self._entitlement_order: dict[int, int] = {}
+        self._invite_order: dict[str, int] = {}
         self._order_serial = 0
+        #: (author, nonce) -> the latest message sent with it, oldest first.
+        self._nonces: dict[tuple[int, str], Message] = {}
         self.webhooks: dict[int, Webhook] = {}
         self.webhook_tokens: dict[str, int] = {}
         self.dm_channels: dict[int, int] = {}  # user id -> channel id
@@ -84,7 +95,7 @@ class BackendBase:
         self.interactions: dict[int, Interaction] = {}
         self.interaction_tokens: dict[str, int] = {}
         # Per-(guild, command) application-command permission overrides.
-        self.command_permissions: dict[tuple[int, int], list[dict[str, Any]]] = {}
+        self.command_permissions: dict[tuple[int, int], list[ApplicationCommandPermissions]] = {}
         self.cdn = CdnStore()
         self.subscribers: list[EventListener] = []
         self.http_requests: list[HttpLogEntry] = []
@@ -97,6 +108,9 @@ class BackendBase:
         self.permission_checks: list[dict[str, Any]] = []
         self.degradations: list[dict[str, Any]] = []
         self.permission_projection: Callable[..., None] | None = None
+        #: Channels whose own CHANNEL_UPDATE is about to follow, so a change in what
+        #: the bot can see must not announce them as well.
+        self.awaiting_channel_update: set[int] = set()
         self.application_id: int = self.snowflake()
         self.bot_user: User = self.make_user("TestBot", bot=True)
 
@@ -124,22 +138,48 @@ class BackendBase:
                 return value
         raise errors.SetupError("snowflake sequence exhausted at the current millisecond")
 
-    def snowflake(self) -> int:
-        """Allocate at current UTC, using all 22 low bits without advancing time."""
-        milliseconds = (self.clock.now() - _DISCORD_EPOCH) // _MILLISECOND
-        return self._allocate_at(milliseconds)
+    def _timestamp_ms(self, at: datetime.datetime | None) -> int:
+        if at is None:
+            moment = self.clock.now()
+        else:
+            if not isinstance(at, datetime.datetime) or at.tzinfo is None or at.utcoffset() is None:
+                raise errors.SetupError("created_at must be a timezone-aware datetime")
+            moment = at.astimezone(datetime.UTC)
+        return (moment - _DISCORD_EPOCH) // _MILLISECOND
 
-    def snowflake_for_shard(self, shard_id: int, shard_count: int) -> int:
-        """Allocate at the latest historical millisecond belonging to this shard."""
-        milliseconds = (self.clock.now() - _DISCORD_EPOCH) // _MILLISECOND
+    def snowflake(self, *, at: datetime.datetime | None = None) -> int:
+        """Allocate at ``at`` (or current UTC), using all 22 low bits without advancing time."""
+        return self._allocate_at(self._timestamp_ms(at))
+
+    def snowflake_for_shard(
+        self, shard_id: int, shard_count: int, *, at: datetime.datetime | None = None
+    ) -> int:
+        """Allocate at the latest millisecond <= ``at`` (or current UTC) belonging to this shard."""
+        milliseconds = self._timestamp_ms(at)
         milliseconds -= (milliseconds - shard_id) % shard_count
         return self._allocate_at(milliseconds)
+
+    def snowflake_age(self, value: int) -> datetime.timedelta:
+        """How long ago an ID was made, from the creation time it holds."""
+        return (self._timestamp_ms(None) - (value >> 22)) * _MILLISECOND
 
     def now_iso(self) -> str:
         return self.clock.now().isoformat()
 
     def iso_after(self, seconds: float) -> str:
         return (self.clock.now() + datetime.timedelta(seconds=seconds)).isoformat()
+
+    def distinct_stamp(self, used: Iterable[str]) -> str:
+        """The current time, moved a microsecond past the latest of ``used`` if they meet.
+
+        Virtual time stands still between calls. Two rows with one stamp would let
+        a list that pages by time skip the second.
+        """
+        now = self.clock.now()
+        latest = max((datetime.datetime.fromisoformat(stamp) for stamp in used), default=None)
+        if latest is not None and latest >= now:
+            now = latest + datetime.timedelta(microseconds=1)
+        return now.isoformat()
 
     def advance_clock(self, seconds: float) -> None:
         self.clock.advance(seconds)
@@ -150,8 +190,8 @@ class BackendBase:
             self.permission_projection(self, guild_id, **scope)
 
     def event_guild_id(self, event: str, payload: Mapping[str, Any]) -> int | None:
-        # Entitlement events are application-scoped, even for a guild owner.
-        if event.startswith("ENTITLEMENT_"):
+        # Application monetization events are shard-zero global, even for a guild owner.
+        if event.startswith(("ENTITLEMENT_", "SUBSCRIPTION_")):
             return None
         guild_id = payload.get("guild_id")
         if guild_id is None and event in {"GUILD_CREATE", "GUILD_UPDATE", "GUILD_DELETE"}:
@@ -182,11 +222,21 @@ class BackendBase:
 
     # ----------------------------------------------------------------- users
 
-    def make_user(self, name: str, **fields: Any) -> User:
+    def make_user(
+        self,
+        name: str,
+        *,
+        id: int | None = None,
+        created_at: datetime.datetime | None = None,
+        **fields: Any,
+    ) -> User:
         """Create and register a user. ``fields`` are :class:`User` attributes
         (``bot``, ``system``, ``global_name``, ``discriminator``,
         ``public_flags``, ``avatar``); their defaults live on the model, not here."""
-        user = User(id=self.snowflake(), name=name, **fields)
+        if id is not None and created_at is not None:
+            raise errors.SetupError("pass id or created_at, not both")
+        user_id = self.reserve_id(id) if id is not None else self.snowflake(at=created_at)
+        user = User(id=user_id, name=name, **fields)
         self.users[user.id] = user
         return user
 
@@ -357,6 +407,7 @@ class BackendBase:
             self._message_order.pop(message.id, None)
         for key in keys:
             self._message_ids.pop(key, None)
+        self._thread_deadlines.set(channel_id, None, ())
         self._channel_order.pop(channel_id, None)
 
     def get_role(self, guild_id: int, role_id: int) -> Role:
@@ -421,13 +472,20 @@ class BackendBase:
         channel_id: int | None,
         *names: str,
         denied_code: int = 50013,
+        any_of: bool = False,
+        require_view: bool = True,
     ) -> None:
         """Authorize normally, recording bot checks without changing Discord errors."""
         if denied_code not in (50013, 50001, 160002):
             raise ValueError("denied_code must be 50013, 50001 or 160002")
         bot = user_id == self.bot_user.id
         required = list(names) if guild_id is not None else []
-        if guild_id is not None and channel_id is not None and "view_channel" not in required:
+        if (
+            require_view
+            and guild_id is not None
+            and channel_id is not None
+            and "view_channel" not in required
+        ):
             required.insert(0, "view_channel")
         record: dict[str, Any] = {
             "actor_id": user_id,
@@ -445,8 +503,10 @@ class BackendBase:
                 raise errors.missing_access()
             perms = self.compute_permissions(guild_id, user_id, channel_id) if guild_id is not None else 0
             record["effective"] = perms
-            if channel_id is not None and not channel_accessible(
-                self, channel_id, user_id, permissions_value=perms
+            if (
+                require_view
+                and channel_id is not None
+                and not channel_accessible(self, channel_id, user_id, permissions_value=perms)
             ):
                 record["reason"] = "missing_access"
                 if not perms & permissions.flag("view_channel"):
@@ -459,8 +519,9 @@ class BackendBase:
                 record["reason"] = "missing_access"
                 raise errors.missing_access()
             missing = [name for name in names if not perms & permissions.flag(name)]
-            record["missing"] = missing
-            if missing:
+            failed = (bool(names) and len(missing) == len(names)) if any_of else bool(missing)
+            record["missing"] = missing if failed else []
+            if failed:
                 record["reason"] = "missing_permissions"
                 if denied_code == 160002:
                     raise errors.BackendError(

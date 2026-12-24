@@ -336,18 +336,177 @@ async def test_service_messages_have_native_recipients_references_and_names(env,
         assert alice.name in message.system_content
     for kind in (MessageType.PINS_ADD, MessageType.THREAD_STARTER_MESSAGE):
         message = env.guild.create_system_message(channel, kind, author=alice, referenced_message=source)
-        assert message.reference.resolved.id == source.id
+        assert message.reference.message_id == source.id
+        # Discord includes the original itself only for replies, thread starters and context menus.
         if kind == MessageType.THREAD_STARTER_MESSAGE:
+            assert message.reference.resolved.id == source.id
             assert message.system_content == "source"
+        else:
+            assert message.reference.resolved is None
 
 
 async def test_generated_service_messages_preserve_native_names(env, channel):
     source = await env.bot.get_channel(channel.id).send("source")
-    await env.bot.get_channel(channel.id).edit(name="renamed")
-    renamed = next(item for item in channel.history() if item.type.value == MessageType.CHANNEL_NAME_CHANGE)
-    native = await env.bot.get_channel(channel.id).fetch_message(renamed.id)
-    assert native.content == "renamed" and "**renamed**" in native.system_content
-    await source.create_thread(name="discussion")
+    created = await source.create_thread(name="discussion")
+    await created.edit(name="renamed")
+    await created.edit(name="renamed")
+    (renamed,) = [
+        item async for item in created.history() if item.type.value == MessageType.CHANNEL_NAME_CHANGE
+    ]
+    assert renamed.content == "renamed" and "**renamed**" in renamed.system_content
     thread = next(item for item in channel.history() if item.type.value == MessageType.THREAD_CREATED)
     native = await env.bot.get_channel(channel.id).fetch_message(thread.id)
     assert native.content == "discussion" and "**discussion**" in native.system_content
+
+
+async def test_renaming_a_channel_that_is_not_a_thread_posts_nothing(env, channel):
+    """Discord documents the rename notice for threads only."""
+    seen = []
+
+    async def on_message(message):
+        seen.append(message)
+
+    env.bot.add_listener(on_message)
+    await env.bot.get_channel(channel.id).edit(name="renamed")
+    await env.settle()
+    assert (seen, channel.history(), channel.last_message) == ([], [], None)
+
+
+async def test_pinning_updates_the_message_and_is_logged(env, channel, alice):
+    room = env.bot.get_channel(channel.id)
+    sent = await alice.send(channel, "rules")
+    cached = next(message for message in env.bot.cached_messages if message.id == sent.id)
+    # Message.pin() marks its own object; a partial message leaves that to the event.
+    partial = room.get_partial_message(sent.id)
+    edits = []
+
+    async def on_edit(before, after):
+        edits.append((before.pinned, after.pinned))
+
+    env.bot.add_listener(on_edit, "on_message_edit")
+    await partial.pin(reason="reference")
+    await partial.pin()
+    await env.settle()
+    assert edits == [(False, True)] and cached.pinned
+    await partial.unpin(reason="old")
+    await partial.unpin()
+    await env.settle()
+    assert edits == [(False, True), (True, False)] and not cached.pinned
+
+    entries = [entry async for entry in room.guild.audit_logs(oldest_first=True)]
+    assert [(entry.action.name, entry.reason) for entry in entries] == [
+        ("message_pin", "reference"),
+        ("message_unpin", "old"),
+    ]
+    for entry in entries:
+        assert entry.target.id == alice.id
+        assert (entry.extra.channel.id, entry.extra.message_id) == (channel.id, sent.id)
+
+
+async def test_a_member_pinning_updates_the_message_without_an_audit_entry(env, channel, alice):
+    message = await env.bot.get_channel(channel.id).send("rules")
+    moderator = env.guild.create_role("Moderator", permissions=discord.Permissions(pin_messages=True))
+    bob = env.guild.add_member(env.create_user("bob"), roles=[moderator])
+    await bob.set_pinned(message, True)
+    assert next(item for item in env.bot.cached_messages if item.id == message.id).pinned
+    assert env.guild.audit_log() == []
+
+
+async def test_ephemeral_messages_stay_hidden_across_replies_bulk_delete_and_reads(env, channel, alice):
+    """S01: ephemeral responses must not leak through replies, bulk delete, fetch, history, or events."""
+    bob = env.guild.add_member(env.create_user("bob"))
+    ch = env.bot.get_channel(channel.id)
+    regular = await ch.send("regular")
+
+    record = env.backend.new_interaction(type=2, channel_id=ch.id, user_id=alice.id, guild_id=env.guild.id)
+    await env.bot.http.request(
+        Route(
+            "POST",
+            "/interactions/{interaction_id}/{token}/callback",
+            interaction_id=record.id,
+            token=record.token,
+        ),
+        json={"type": 4, "data": {"content": "secret", "flags": 64}},
+        params={"with_response": "1"},
+    )
+    ephemeral_id = record.message_id
+    assert ephemeral_id is not None
+
+    # Channel last_message_id must not expose the ephemeral message ID.
+    assert env.backend.get_channel(channel.id).last_message_id == regular.id
+
+    # Single fetch and REST history hide ephemeral responses; only the recipient sees them.
+    with pytest.raises(discord.NotFound):
+        await ch.fetch_message(ephemeral_id)
+    assert [m.id async for m in ch.history()] == [regular.id]
+    assert [m.id for m in channel.history(viewer=bob)] == [regular.id]
+    assert ephemeral_id in [m.id for m in channel.history(viewer=alice)]
+
+    # Default reply (fail_if_not_exists=True) to an ephemeral message fails loudly.
+    with pytest.raises(discord.HTTPException) as exc_info:
+        await ch.get_partial_message(ephemeral_id).reply("public")
+    assert exc_info.value.status == 400
+
+    # Reply with fail_if_not_exists=False sends an ordinary message instead.
+    fallback = await ch.send(
+        "public fallback",
+        reference=discord.MessageReference(
+            message_id=ephemeral_id, channel_id=ch.id, fail_if_not_exists=False
+        ),
+    )
+    assert fallback.reference is None and fallback.type is discord.MessageType.default
+    assert not any(
+        m.reference and getattr(m.reference.resolved, "content", None) == "secret"
+        for m in channel.history(viewer=bob)
+    )
+    assert all(
+        (p.get("referenced_message") or {}).get("content") != "secret"
+        for kind, name, p in env.backend.transcript
+        if kind == "GATEWAY" and name == "MESSAGE_CREATE"
+    )
+
+    # Bulk deletion leaves ephemeral messages intact and never broadcasts their IDs.
+    await ch.delete_messages([discord.Object(ephemeral_id), regular])
+    bulk_events = [
+        p for kind, name, p in env.backend.transcript if kind == "GATEWAY" and name == "MESSAGE_DELETE_BULK"
+    ]
+    assert bulk_events and all(str(ephemeral_id) not in p["ids"] for p in bulk_events)
+    assert str(regular.id) in bulk_events[-1]["ids"]
+    assert ephemeral_id in env.backend.messages[ch.id]
+
+    # Bulk deleting only ephemeral IDs emits no MESSAGE_DELETE_BULK event.
+    record2 = env.backend.new_interaction(type=2, channel_id=ch.id, user_id=alice.id, guild_id=env.guild.id)
+    await env.bot.http.request(
+        Route(
+            "POST",
+            "/interactions/{interaction_id}/{token}/callback",
+            interaction_id=record2.id,
+            token=record2.token,
+        ),
+        json={"type": 4, "data": {"content": "secret2", "flags": 64}},
+        params={"with_response": "1"},
+    )
+    before_bulk = len(bulk_events)
+    await ch.delete_messages([discord.Object(ephemeral_id), discord.Object(record2.message_id)])
+    after_bulk = [
+        p for kind, name, p in env.backend.transcript if kind == "GATEWAY" and name == "MESSAGE_DELETE_BULK"
+    ]
+    assert len(after_bulk) == before_bulk
+    assert ephemeral_id in env.backend.messages[ch.id] and record2.message_id in env.backend.messages[ch.id]
+
+
+async def test_a_closed_dm_reopens_as_the_same_channel(env, alice):
+    user = await env.bot.fetch_user(alice.id)
+    dm = await user.create_dm()
+    await dm.send("before close")
+
+    await env.bot.http.delete_channel(dm.id)
+    await env.settle()
+    closed = [p for kind, name, p in env.backend.transcript if kind == "GATEWAY" and name == "CHANNEL_DELETE"]
+    assert [p["id"] for p in closed] == [str(dm.id)]
+
+    # discord.py still caches the channel it closed, and sends through it.
+    assert (await user.send("cached")).channel.id == dm.id
+    assert int((await env.bot.http.start_private_message(user.id))["id"]) == dm.id
+    assert (await alice.send_dm("hello")).channel.id == dm.id
+    assert [m.content for m in alice.user.dm_channel.history()] == ["before close", "cached", "hello"]

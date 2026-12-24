@@ -179,3 +179,202 @@ async def test_announcement_thread_round_trips_as_thread(env, source):
     assert thread.id in archived
     await thread.delete()
     assert env.bot.get_channel(thread.id) is None
+
+
+def _record(env, *names):
+    """Record the listeners the bot runs from now on, with their arguments."""
+    seen = []
+    for name in names:
+
+        async def listener(*args, name=name):
+            seen.append((name, *args))
+
+        env.bot.add_listener(listener, f"on_{name}")
+    return seen
+
+
+def _sent(env, event):
+    return [payload for kind, name, payload in env.backend.transcript if (kind, name) == ("GATEWAY", event)]
+
+
+async def test_thread_from_a_message_flags_the_source_and_adds_a_starter(env, channel, alice):
+    room = env.bot.get_channel(channel.id)
+    source = await alice.send(channel, "seed")
+    seen = _record(env, "thread_create", "message_edit", "message")
+    thread = await room.get_partial_message(source.id).create_thread(name="topic")
+    await env.settle()
+
+    assert [name for name, *_ in seen] == ["thread_create", "message_edit", "message"]
+    before, after = seen[1][1:]
+    assert (before.flags.has_thread, after.flags.has_thread) == (False, True)
+    fetched = await room.fetch_message(source.id)
+    assert fetched.flags.has_thread and fetched.thread.id == thread.id
+
+    (starter,) = [item async for item in thread.history()]
+    assert (starter.type, starter.content) == (discord.MessageType.thread_starter_message, "")
+    assert (starter.reference.message_id, starter.reference.channel_id, starter.reference.guild_id) == (
+        source.id,
+        channel.id,
+        env.guild.id,
+    )
+    assert starter.reference.resolved.content == "seed"
+    assert env.bot.get_channel(thread.id).message_count == 0
+
+    # The parent's notice points at the thread, not at a message.
+    notice = seen[2][1]
+    assert (notice.type, notice.content) == (discord.MessageType.thread_created, "topic")
+    assert (notice.reference.channel_id, notice.reference.message_id) == (thread.id, None)
+
+    await thread.delete()
+    assert not (await room.fetch_message(source.id)).flags.has_thread
+
+
+async def test_a_standalone_thread_has_no_source_or_starter(env):
+    seen = _record(env, "message_edit")
+    thread = await _make_thread(env)
+    assert seen == []
+    assert [item async for item in thread.history()] == []
+
+
+async def test_private_threads_post_notices_only_inside_the_thread(env, channel, alice):
+    room = env.bot.get_channel(channel.id)
+    thread = await room.create_thread(name="private", type=discord.ChannelType.private_thread)
+    await thread.add_user(discord.Object(alice.id))
+    await thread.add_user(discord.Object(alice.id))  # already a member: nothing new
+    await thread.edit(name="updated")
+    await thread.remove_user(discord.Object(alice.id))
+    assert channel.history() == []
+    notices = [item async for item in thread.history(oldest_first=True)]
+    assert [item.type.name for item in notices] == [
+        "recipient_add",
+        "channel_name_change",
+        "recipient_remove",
+    ]
+    assert notices[0].author == env.bot.user and [user.id for user in notices[0].mentions] == [alice.id]
+
+
+async def test_joining_or_leaving_oneself_posts_no_notice(env):
+    thread = await _make_thread(env)
+    await thread.leave()
+    await thread.join()
+    assert [item async for item in thread.history()] == []
+
+
+async def test_adding_someone_outside_the_server_changes_nothing(env):
+    thread = await _make_thread(env)
+    stranger = env.create_user("stranger")
+    with pytest.raises(discord.NotFound) as caught:
+        await thread.add_user(discord.Object(stranger.id))
+    assert caught.value.code == 10007
+    assert (_sent(env, "THREAD_MEMBERS_UPDATE"), [item async for item in thread.history()]) == ([], [])
+
+
+async def test_rejoining_sends_thread_create_with_membership(env):
+    thread = await _make_thread(env)
+    await thread.leave()
+    seen = _record(env, "thread_join", "thread_create")
+    created = len(_sent(env, "THREAD_CREATE"))
+    await thread.join()
+    await thread.join()  # already a member: nothing new
+    await env.settle()
+    (payload,) = _sent(env, "THREAD_CREATE")[created:]
+    assert "newly_created" not in payload
+    assert payload["member"]["user_id"] == str(env.bot.user.id)
+    assert [name for name, *_ in seen] == ["thread_join"]
+    assert env.bot.get_channel(thread.id).me is not None
+
+
+async def test_membership_survives_a_restart(env):
+    joined = await _make_thread(env)
+    left = await _make_thread(env)
+    await left.leave()
+    await env.restart_bot(type(env.bot)(command_prefix="!", intents=env.bot.intents))
+    assert env.bot.get_channel(joined.id).me is not None
+    assert env.bot.get_channel(left.id).me is None
+
+
+async def test_being_added_to_and_removed_from_a_private_thread(env, channel, alice):
+    # Without Manage Threads the bot sees only the private threads it is in.
+    for role in env.backend.get_guild(env.guild.id).roles.values():
+        role.permissions &= ~discord.Permissions(manage_threads=True, administrator=True).value
+    thread = env.backend.create_thread(channel.id, "private", alice.id, type=12)
+    assert env.bot.get_channel(thread.id) is None
+    seen = _record(env, "thread_join", "thread_remove")
+    env.backend.add_thread_member(thread.id, env.bot.user.id, actor_id=alice.id)
+    await env.settle()
+    assert env.bot.get_channel(thread.id).me is not None
+    env.backend.remove_thread_member(thread.id, env.bot.user.id, actor_id=alice.id)
+    await env.settle()
+    assert [name for name, *_ in seen] == ["thread_join", "thread_remove"]
+    assert _sent(env, "THREAD_MEMBERS_UPDATE")[-1] == {
+        "id": str(thread.id),
+        "guild_id": str(env.guild.id),
+        "member_count": 1,
+        "removed_member_ids": [str(env.bot.user.id)],
+    }
+
+
+async def test_unarchiving_updates_the_thread_then_the_bots_membership(env):
+    thread = await _make_thread(env)
+    await thread.edit(archived=True)
+    before = len(env.backend.transcript)
+    await thread.edit(archived=False)
+    await env.settle()
+    sent = [
+        name
+        for kind, name, _ in env.backend.transcript[before:]
+        if kind == "GATEWAY" and name.startswith("THREAD_")
+    ]
+    assert sent == ["THREAD_UPDATE", "THREAD_MEMBER_UPDATE"]
+    assert env.bot.get_channel(thread.id).me is not None
+
+    await thread.leave()
+    await thread.edit(archived=True)
+    before = len(env.backend.transcript)
+    await thread.edit(archived=False)
+    assert "THREAD_MEMBER_UPDATE" not in [name for _, name, _ in env.backend.transcript[before:]]
+
+
+async def test_thread_delete_carries_only_the_documented_fields(env):
+    thread = await _make_thread(env)
+    await thread.delete()
+    (payload,) = _sent(env, "THREAD_DELETE")
+    assert set(payload) == {"id", "guild_id", "parent_id", "type"}
+
+
+async def _new_threads(env):
+    """A thread, a thread from a message, the bot's post and a webhook's post."""
+    guild = env.bot.get_guild(env.guild.id)
+    room = guild.get_channel(env.guild.create_text_channel("room").id)
+    forum = guild.get_channel(env.guild.create_forum_channel("posts").id)
+
+    async def start(**given):
+        hook = await forum.create_webhook(name="hook")
+        message = await room.send("source")
+        posted = await hook.send("post", thread_name="hooked", wait=True)
+        return [
+            await room.create_thread(name="plain", type=discord.ChannelType.public_thread, **given),
+            await message.create_thread(name="from message", **given),
+            (await forum.create_thread(name="post", content="post", **given)).thread,
+            await env.bot.fetch_channel(posted.channel.id),
+        ]
+
+    return room, forum, start
+
+
+async def test_new_threads_take_their_parents_defaults(env):
+    room, forum, start = await _new_threads(env)
+
+    def settings(threads):
+        return [(t.auto_archive_duration, t.slowmode_delay) for t in threads]
+
+    assert settings(await start()) == [(1440, 0), (1440, 0), (4320, 0), (4320, 0)]
+    old = await start()
+    await room.edit(default_auto_archive_duration=60, default_thread_slowmode_delay=5)
+    await forum.edit(default_auto_archive_duration=10080, default_thread_slowmode_delay=10)
+    assert settings(await start()) == [(60, 5), (60, 5), (10080, 10), (10080, 10)]
+    # What the creator says wins, even when it is the usual value or zero.
+    chosen = await start(auto_archive_duration=1440, slowmode_delay=0)
+    assert settings(chosen[:3]) == [(1440, 0)] * 3
+    # The defaults are copied when a thread starts, not followed afterwards.
+    assert settings([await env.bot.fetch_channel(t.id) for t in old]) == settings(old)

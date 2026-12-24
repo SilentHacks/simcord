@@ -1,152 +1,99 @@
 ---
-title: "Intents"
-description: "SimCord simulates the server side of gateway intents: events outside your declared intents are dropped, message content is censored without the message_content intent, and member lists arrive via real chunking — so the classic 'works in tests, deaf in production' bug fails your tests instead."
+title: "Gateway events and intents"
+description: "SimCord applies gateway intents the way Discord does: events outside your intents are dropped, message content is hidden without the message_content intent, and members arrive through real chunking. The 'works in tests, deaf in production' bug fails your tests."
 ---
 
-# Intents
+# Gateway events and intents
 
-Gateway intents have two halves. discord.py implements the **client half** (cache
-policy, flag validation) — and because SimCord runs your real bot, that half always
-worked. SimCord also implements the **server half**, the part real Discord does:
+Discord sends a bot only the events its intents ask for, and hides message content unless
+the bot has the `message_content` intent. SimCord does the same. A bot whose intents are
+wrong behaves in tests as it would in production.
 
-- Events outside your declared intents are **never delivered** to the bot.
-- Without the `message_content` privileged intent, message **content is censored**.
-- `GUILD_CREATE` carries only the bot's own member; the rest arrives via **member
-  chunking** (`members` intent) exactly as on the real gateway.
+## A bot without `message_content`
 
-That means the single most common intent bug — a prefix-command bot constructed with
-`Intents.default()` that passes local testing and then silently ignores every command
-in production — now fails your tests too:
+The most common intent bug is a prefix-command bot built with `Intents.default()`. It
+receives every message with empty content, so no command ever runs:
 
 ```python
-bot = commands.Bot(command_prefix="!", intents=discord.Intents.default())
-
-@bot.command()
-async def ping(ctx):
-    await ctx.send("Pong!")
-
-async with simcord.run(bot) as env:
-    guild = env.create_guild()
-    channel = guild.create_text_channel("general")
-    alice = guild.add_member(env.create_user("alice"))
-    await alice.send(channel, "!ping")
-    assert channel.last_message.content == "Pong!"   # FAILS — and should!
+--8<-- "examples/docs/test_intents.py:censored"
 ```
 
-Without `intents.message_content = True`, the bot receives the `MESSAGE_CREATE`
-event with `content=""` — Discord's documented behaviour — so the command never
-fires. The transcript explains why:
+The transcript shows why:
 
-```
-GATEWAY  MESSAGE_CREATE               author=alice content='!ping'
+```text
+GATEWAY  MESSAGE_CREATE               author=alice content='!ping' ...
 CENSORED MESSAGE_CREATE               'content hidden: requires the message_content intent'
 ```
 
-## Event delivery
+This example uses [`simcord.run`](fixtures.md#without-pytest) so each test can build its
+bot with different intents. The `simcord_env` fixture works the same way.
 
-Every gateway event is gated on the matching intent from
-[Discord's intent list](https://discord.com/developers/docs/events/gateway#list-of-intents),
-with guild/DM context decided by the payload, just like the real gateway:
+## Which events need which intent
 
 | Events | Intent |
 | --- | --- |
 | `GUILD_*`, `CHANNEL_*`, `THREAD_*`, role events | `guilds` |
-| `GUILD_MEMBER_ADD/UPDATE/REMOVE` | `members` *(privileged)* |
-| `MESSAGE_CREATE/UPDATE/DELETE` | `guild_messages` / `dm_messages` |
-| `MESSAGE_REACTION_*` | `guild_reactions` / `dm_reactions` |
-| `TYPING_START` | `guild_typing` / `dm_typing` |
-| `PRESENCE_UPDATE` | `presences` *(privileged)* |
+| `GUILD_MEMBER_ADD`, `_UPDATE`, `_REMOVE` | `members` (privileged) |
+| `MESSAGE_CREATE`, `_UPDATE`, `_DELETE` | `guild_messages` or `dm_messages` |
+| `MESSAGE_REACTION_*` | `guild_reactions` or `dm_reactions` |
+| `TYPING_START` | `guild_typing` or `dm_typing` |
+| `PRESENCE_UPDATE` | `presences` (privileged) |
 
-Dropped events are recorded in the transcript so a mysteriously-quiet test can
-explain itself:
+`READY`, `INTERACTION_CREATE` and `GUILD_MEMBERS_CHUNK` always arrive. An event the bot
+doesn't get appears in the transcript as `DROPPED`, with the intent it needed.
 
-```
-DROPPED  GUILD_MEMBER_ADD             'requires the members intent'
-```
+## What `message_content` hides
 
-`READY`, `INTERACTION_CREATE` and `GUILD_MEMBERS_CHUNK` are always delivered —
-interactions are not intent-gated on real Discord either.
+Without the intent, a message reaches the bot with empty `content`, no embeds,
+attachments or components, and no poll. These stay readable anyway:
 
-## Message content censoring
+- DMs;
+- the bot's own messages;
+- messages that mention the bot directly (not through a role or `@everyone`);
+- replies to the bot's ordinary messages that ping it.
 
-Gateway delivery uses the client's requested `message_content` bit. Without it,
-`content` becomes `""`, `embeds`, `attachments` and `components` become empty lists,
-and `poll` is omitted. DMs, messages authored by this bot, direct app mentions
-(including Components V2 text), and ping-enabled replies to this bot's **regular**
-messages remain readable. A reply to an interaction response is not exempt merely
-because it pings its author; a quiet reply is not exempt either. Role-only and
-everyone mentions do not grant direct-app access.
-
-REST uses the application's **portal approval**, independently of the Gateway bit.
-This applies to fetches, every history window, pins and message-bearing mutation
-responses. Referenced messages are assessed independently, even below readable bot
-messages. Token-owned webhook responses retain their contextual root access only
-after ownership validation; their references do not inherit it.
-
-| Gateway requests content | Portal approves content | Gateway | REST |
-| --- | --- | --- | --- |
-| No | No | Redacted | Redacted |
-| No | Yes | Redacted | Readable |
-| Yes | Yes | Readable | Readable |
-| Yes | No | Startup rejects with `PrivilegedIntentsRequired` | No attached session |
-
-The table describes ordinary, non-exempt guild messages. To simulate the first row:
-
-```python
-bot = commands.Bot(command_prefix="!", intents=discord.Intents.default())
-async with simcord.run(bot, approved_intents=discord.Intents.none()) as env:
-    ...
-```
-
-Message-command targets and component/modal source messages remain readable in
-their interaction context, but their references are assessed independently.
-Selecting a message never grants subsequent arbitrary REST access. Slash arguments
-and submitted modal values are not message-content fields.
-
-Backend, actor returns and fixture queries retain authoritative content; inspect
-the bot's event callbacks or SDK fetches to assert its restricted view. The transcript
-also retains authoritative event data and is **not** a privacy-redacted export.
-These contracts are covered offline; reply wire metadata and edit/deletion details
-have not been calibrated against a live Discord capture.
-Forward snapshots inherit their containing message's content access: redaction removes
-content-bearing fields while retaining snapshot metadata.
-
-## Member chunking
-
-`GUILD_CREATE` inlines only the bot's own member — the real gateway never ships
-the full member list there (except for small guilds when the `presences` intent
-is enabled, which SimCord also honours). With the `members` intent, discord.py's
-real chunking machinery kicks in and SimCord answers `REQUEST_GUILD_MEMBERS`
-authentically: 1000 members per `GUILD_MEMBERS_CHUNK`, nonce echoing,
-case-insensitive username/nick prefix queries, `user_ids` lookups with
-`not_found`, and presences when requested. So all of these work — and keep
-discord.py's own client-side intent guards:
-
-```python
-await guild.chunk()                          # needs intents.members
-await guild.query_members(query="ali")       # prefix-matches usernames and nicks
-await guild.query_members(user_ids=[user_id])
-```
-
-Without the `members` intent, members never enter the bot's cache via the
-gateway — `guild.get_member(...)` returns `None` for everyone but the bot, just
-like production. Fetch them over REST instead, or enable the intent.
+Commands' options and modal values aren't message content, so slash commands work without
+the intent. Your test's own view isn't hidden: what `alice.send` returns,
+`channel.history()` and the transcript show the full message. To check what the bot saw,
+assert on what the bot did.
 
 ## Privileged intents and the developer portal
 
-Real Discord refuses the connection (close code 4014 →
-`discord.PrivilegedIntentsRequired`) when the bot declares a privileged intent
-(`members`, `presences`, `message_content`) that is not enabled in the developer
-portal. The default `approved_intents=None` behaves as if every toggle is enabled,
-including unrestricted REST content, preserving existing fixtures. An explicit
-`Intents.none()` denies approval. Approval is resolved per bot attachment and refreshed
-on restart; changing it while attached is not a hot-reconfiguration API. To simulate an
-unapproved portal, pass `approved_intents`:
+On Discord, a privileged intent (`members`, `presences`, `message_content`) has to be
+switched on in the developer portal, or the connection is refused. By default SimCord acts
+as if all three are switched on. Pass `approved_intents` to say which ones are:
 
 ```python
-bot = commands.Bot(command_prefix="!", intents=intents_with_members)
-
-with pytest.raises(discord.PrivilegedIntentsRequired):
-    async with simcord.run(bot, approved_intents=discord.Intents.default()):
-        ...
+--8<-- "examples/docs/test_intents.py:portal"
 ```
+
+The portal setting also controls REST. A bot that doesn't ask for `message_content` on
+the gateway, but has it approved in the portal, still reads content when it fetches
+messages:
+
+| Gateway intent | Approved in portal | Gateway messages | Fetched messages |
+| --- | --- | --- | --- |
+| no | no | hidden | hidden |
+| no | yes | hidden | readable |
+| yes | yes | readable | readable |
+| yes | no | startup fails with `PrivilegedIntentsRequired` | |
+
+Pass `approved_intents=discord.Intents.none()` for the first row.
+
+## Member lists
+
+As on Discord, the guild the bot receives at startup lists only the bot itself. With the
+`members` intent, discord.py requests the rest, and SimCord answers the way Discord does.
+`guild.chunk()`, `guild.query_members(query=...)` (a case-insensitive prefix match on
+username and nickname) and `query_members(user_ids=...)` all work:
+
+```python
+--8<-- "examples/docs/test_intents.py:chunking"
+```
+
+Without the `members` intent, other members never enter the bot's cache.
+`guild.get_member(...)` returns `None` for everyone but the bot, and so does
+`member_actor.member` in a test. Fetch members over REST, or turn the intent on.
+
+With the `members` intent, building a guild needs the event loop, so create guilds inside
+an `async def` test or fixture.

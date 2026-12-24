@@ -13,3 +13,4 @@ class Role:
     hoist: bool = False
     managed: bool = False
     mentionable: bool = False
+    bot_id: int | None = None  # the bot this managed role belongs to
