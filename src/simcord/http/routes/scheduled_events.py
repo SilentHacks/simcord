@@ -8,6 +8,7 @@ from ...backend import errors, serializers
 from ...backend.access import channel_accessible
 from ...enums import AuditLogAction
 from .._inputs import int_choice, nullable, object_value, snowflake, text, timestamp
+from .._limits import require_room
 from .._paging import page
 from ..router import RequestContext, route
 
@@ -128,6 +129,8 @@ def create_scheduled_event(ctx: RequestContext) -> Any:
         body["entity_metadata"] = _entity_metadata(ctx, body["entity_metadata"])
     _validate_entity(body)
     _require_event_create_permissions(ctx, guild_id, body["entity_type"], body.get("channel_id"))
+    events = backend.get_guild(guild_id).scheduled_events.values()
+    require_room("unfinished scheduled events", sum(event.status in _NEXT_STATUS for event in events))
     event = backend.create_scheduled_event(
         guild_id,
         name=body["name"],

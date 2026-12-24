@@ -13,6 +13,7 @@ from .._inputs import (
     PRUNE_ROLES_REASON,
     array_of,
     boolean,
+    int_choice,
     integer,
     length,
     nullable,
@@ -21,6 +22,7 @@ from .._inputs import (
     text,
     timestamp,
 )
+from .._limits import require_room
 from .._paging import page
 from ..router import RequestContext, route
 from .channels import (
@@ -41,14 +43,18 @@ def get_guild(ctx: RequestContext) -> Any:
     return dict(serializers.guild_payload(ctx.backend, guild, with_counts=with_counts))
 
 
+def _guild_name(value: Any, name: str) -> str:
+    return length(2, 100, text)(text(value, name).strip(), name)
+
+
+_GUILD_CHANNELS = ("afk_channel_id", "system_channel_id", "rules_channel_id", "public_updates_channel_id")
 # Guild fields a bot can edit (`Guild.edit`), mapped 1:1 onto the backend model.
 # Nullable fields may be set to None to clear them; channel ids are coerced to int.
-_GUILD_CHANNELS = ("afk_channel_id", "system_channel_id", "rules_channel_id", "public_updates_channel_id")
 _GUILD_EDITABLE = {
-    "name": text,
+    "name": _guild_name,
     "description": nullable(text),
     "preferred_locale": nullable(text),
-    "afk_timeout": integer,
+    "afk_timeout": int_choice(60, 300, 900, 1800, 3600),
     "verification_level": partial(integer, minimum=0, maximum=4),
     "default_message_notifications": partial(integer, minimum=0, maximum=1),
     "explicit_content_filter": partial(integer, minimum=0, maximum=2),
@@ -115,6 +121,8 @@ def create_guild_channel(ctx: RequestContext) -> Any:
     overwrites = parse_overwrites(ctx, body.get("permission_overwrites", []))
     if overwrites:
         require_overwrite_authority(ctx, guild_id, overwrites=overwrites)
+    require_room("permission overwrites", 0, len(overwrites))
+    require_room("channels", len(backend.get_guild(guild_id).channel_ids))
     if "available_tags" in body:
         body["available_tags"] = forum_tags(ctx, body["available_tags"])
     fields = {
@@ -569,7 +577,7 @@ def get_vanity_url(ctx: RequestContext) -> Any:
 
 
 _ROLE_SCHEMA = {
-    "name": nullable(text),
+    "name": nullable(length(0, 100, text)),
     "permissions": nullable(snowflake),
     "hoist": nullable(boolean),
     "mentionable": nullable(boolean),
@@ -607,6 +615,7 @@ def create_role(ctx: RequestContext) -> Any:
     # Newer discord.py sends the gradient-colour object; we model a single colour,
     # so honour its primary (mirrors edit_role).
     color = _role_color(ctx, body)
+    require_room("roles", len(backend.get_guild(guild_id).roles))
     role = backend.create_role(
         guild_id,
         body.get("name") or "new role",

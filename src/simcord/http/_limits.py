@@ -11,6 +11,20 @@ _FORM = 50035  # SimCord policy where Discord documents a maximum but no code fo
 
 #: Resource -> (most that may exist, the error code for one more).
 LIMITS = {
+    "pins": (250, 30003),
+    "roles": (250, 30005),  # with @everyone, by SimCord policy
+    "channel webhooks": (15, 30007),
+    "guild webhooks": (1000, 30058),
+    "application emojis": (2000, 30008),
+    "reactions": (20, 30010),
+    "channels": (500, 30013),
+    "channels in a category": (50, _FORM),
+    "attachments": (10, 30015),
+    "invites": (1000, 30016),
+    "thread members": (1000, 30033),
+    "unfinished scheduled events": (100, 30038),
+    "forum tags": (20, 30048),
+    "permission overwrites": (1000, 30060),
     "slash commands": (100, 30032),
     "user commands": (15, 30032),
     "message commands": (15, 30032),

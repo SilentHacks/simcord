@@ -39,6 +39,7 @@ from ._inputs import (
     strict_bool,
 )
 from ._inputs import text as text_value
+from ._limits import require_room
 from .router import RequestContext, UnsupportedField
 
 _CUSTOM_EMOJI = re.compile(r"<a?:([A-Za-z0-9_]+):(\d+)>")
@@ -701,6 +702,7 @@ def prepare_bot_message(
         embeds = []
     _vet_embeds(ctx, embeds)
     poll = poll_from_wire(ctx, body["poll"]) if body.get("poll") is not None else None
+    require_room("attachments", 0, len(ctx.files))
     uploads = _preview_uploads(ctx)
     if ordinary_send:
         for present, permission in (
@@ -884,6 +886,7 @@ def edit_bot_message(
         selected_indices = [None] * len(current_attachments) + list(range(len(preview_uploads)))
         upload_indices = list(range(len(preview_uploads)))
 
+    require_room("attachments", 0, len(fields.get("attachments") or ()))
     prepared = ctx.backend.prepare_message_edit(
         message.channel_id,
         message.id,

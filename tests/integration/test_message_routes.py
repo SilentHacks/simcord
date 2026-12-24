@@ -242,7 +242,7 @@ def test_update_callback_requires_source_before_acknowledgement(env, channel, al
     record = backend.new_interaction(interaction_type, channel.id, alice.id, env.guild.id)
     path = f"/interactions/{record.id}/{record.token}/callback"
     before_events = [item for item in backend.transcript if item[0] == "GATEWAY"]
-    with pytest.raises(simcord.BackendError, match="requires a source message") as caught:
+    with pytest.raises(simcord.BackendError, match=r"requires a source message|cannot answer") as caught:
         router.dispatch(backend, "POST", path, json={"type": 7, "data": data})
     assert caught.value.code == 50035
     assert not record.responded

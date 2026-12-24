@@ -145,7 +145,15 @@ refusing to create, edit, or delete webhooks there, are SimCord policy; only ser
 Manage Webhooks reads were recorded. A guild setting that names a channel outside the guild, or an
 AFK channel that is not a voice channel, is refused with `400` / `50035`. The approximate online
 count is always 0, because nobody has a presence here. A thread or post created without an archive
-time or slowmode takes its channel's defaults, for bots and webhooks alike. An alert action whose channel is missing, a category
+time or slowmode takes its channel's defaults, for bots and webhooks alike.
+Requests by the bot are held to Discord's maximums, with the codes Discord documents: 250 pins per
+channel (`30003`), 250 roles (`30005`, counting `@everyone` by policy), 15 webhooks per channel
+(`30007`) and 1000 per guild (`30058`), 2000 application emojis (`30008`), 20 different reactions
+(`30010`), 500 channels (`30013`), 10 attachments (`30015`), 1000 invites per guild (`30016`), 1000
+thread members (`30033`), 100 unfinished scheduled events (`30038`), 20 forum tags (`30048`) and 1000
+overwrites per channel (`30060`). A 51st channel in a category fails with `50035`, for want of a
+documented code. Builders and simulated members are not held to these. How many guild emojis,
+stickers or pinned posts fit is not checked, because Discord documents a code but no number. An alert action whose channel is missing, a category
 or a forum is refused with `400` / `50035`; Discord documents only that the channel must exist.
 
 <!-- inputs:begin (generated — do not edit by hand) -->

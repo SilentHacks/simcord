@@ -8,6 +8,7 @@ from urllib.parse import unquote
 from ...backend import serializers
 from ...backend.ops.reactions import require_emoji
 from .._access import require_text_access
+from .._limits import require_room
 from .._paging import page
 from ..router import RequestContext, route
 
@@ -31,6 +32,7 @@ def add_own_reaction(ctx: RequestContext) -> Any:
     emoji = _emoji(ctx)
     if message.reaction_for(emoji) is None:
         ctx.require_channel_permissions(message.channel_id, "add_reactions")
+        require_room("reactions", sum(bool(reaction.user_ids) for reaction in message.reactions))
     ctx.fields()
     backend.add_reaction(message.channel_id, message.id, emoji, backend.bot_user.id)
 

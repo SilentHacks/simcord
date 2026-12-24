@@ -16,6 +16,7 @@ from .._helpers import (
     prepare_bot_message,
 )
 from .._inputs import array_of, snowflake
+from .._limits import require_room
 from .._paging import moment, page
 from ..router import RequestContext, route
 
@@ -201,6 +202,8 @@ def unpin_message(ctx: RequestContext) -> Any:
 def _set_pinned(ctx: RequestContext, message: Message, pinned: bool) -> None:
     if message.pinned == pinned:
         return
+    if pinned:
+        require_room("pins", ctx.backend.message_count(message.channel_id, pinned=True))
     ctx.backend.set_pinned(message.channel_id, message.id, pinned)
     ctx.audit(
         ctx.backend.get_channel(message.channel_id).guild_id,

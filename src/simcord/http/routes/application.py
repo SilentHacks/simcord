@@ -6,6 +6,7 @@ from typing import Any
 
 from ...backend import serializers
 from .._inputs import nullable, snowflake, text
+from .._limits import require_room
 from .._paging import page
 from ..router import RequestContext, route
 
@@ -90,6 +91,7 @@ def create_application_emoji(ctx: RequestContext) -> Any:
     backend = ctx.backend
     # image (CDN bytes) is accepted and discarded.
     body = ctx.fields({"name": text}, required=("name",), ignore={"image": nullable(text)})
+    require_room("application emojis", len(backend.application_emojis))
     emoji = backend.create_application_emoji(body["name"])
     return serializers.guild_emoji_payload(backend, emoji)
 

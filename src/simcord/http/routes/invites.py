@@ -8,6 +8,7 @@ from typing import Any
 from ...backend import serializers
 from ...enums import AuditLogAction
 from .._inputs import boolean, integer
+from .._limits import require_room
 from ..router import RequestContext, route
 
 
@@ -20,12 +21,14 @@ def create_invite(ctx: RequestContext) -> Any:
     # fail loudly rather than being silently dropped.
     body = ctx.fields(
         {
-            "max_uses": partial(integer, minimum=0),
+            "max_uses": partial(integer, minimum=0, maximum=100),
             "max_age": partial(integer, minimum=0, maximum=604800),
             "temporary": boolean,
         },
         ignore={"unique": boolean},
     )
+    backend.expire_due_invites()
+    require_room("invites", sum(i.guild_id == channel.guild_id for i in backend.invites.values()))
     invite = backend.create_invite(
         channel.id,
         backend.bot_user.id,

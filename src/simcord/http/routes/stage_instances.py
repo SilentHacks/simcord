@@ -6,9 +6,10 @@ from typing import Any
 
 from ...backend import errors, serializers
 from ...enums import AuditLogAction
-from .._inputs import boolean, int_choice, nullable, snowflake, text
+from .._inputs import boolean, int_choice, length, nullable, snowflake, text
 from ..router import RequestContext, route
 
+_TOPIC = length(1, 120, text)
 _STAGE_PRIVACY = int_choice(1, 2)
 _STAGE_MOD_PERMS = ("manage_channels", "mute_members", "move_members")
 
@@ -19,7 +20,7 @@ def create_stage_instance(ctx: RequestContext) -> Any:
     body = ctx.fields(
         {
             "channel_id": snowflake,
-            "topic": text,
+            "topic": _TOPIC,
             "privacy_level": _STAGE_PRIVACY,
             "guild_scheduled_event_id": nullable(snowflake),
         },
@@ -60,7 +61,7 @@ def edit_stage_instance(ctx: RequestContext) -> Any:
     backend = ctx.backend
     channel_id = ctx.int_arg("channel_id")
     ctx.require_channel_permissions(channel_id, *_STAGE_MOD_PERMS)
-    body = ctx.fields({"topic": text, "privacy_level": _STAGE_PRIVACY})
+    body = ctx.fields({"topic": _TOPIC, "privacy_level": _STAGE_PRIVACY})
     changes: dict[str, Any] = {}
     if "topic" in body:
         changes["topic"] = body["topic"]

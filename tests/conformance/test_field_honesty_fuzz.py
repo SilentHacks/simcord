@@ -305,6 +305,8 @@ def _sample_value(route: tuple[str, str], key: str, w: World) -> Any:
     """A valid value for ``key`` on ``route`` so handler execution reaches field reads."""
     if key == "nsfw":
         return False
+    if key == "name":
+        return "name"
     if key in (
         "scheduled_start_time",
         "scheduled_end_time",
@@ -404,7 +406,7 @@ def _sample_value(route: tuple[str, str], key: str, w: World) -> Any:
         return 2
     if key == "bitrate":
         return 64000
-    if key in ("auto_archive_duration", "default_auto_archive_duration"):
+    if key in ("afk_timeout", "auto_archive_duration", "default_auto_archive_duration"):
         return 60
     if key == "flags":
         return 0

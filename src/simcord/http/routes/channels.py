@@ -21,7 +21,8 @@ from ...backend.permissions import flag
 from ...enums import VOICE_CHANNEL_TYPES, AuditLogAction, ChannelType, OverwriteType
 from .._access import require_text_access
 from .._helpers import message_response, prepare_bot_message
-from .._inputs import array_of, boolean, int_choice, integer, nullable, object_value, snowflake, text
+from .._inputs import array_of, boolean, int_choice, integer, length, nullable, object_value, snowflake, text
+from .._limits import require_room
 from .._paging import moment, page
 from ..router import RequestContext, UnsupportedField, route
 
@@ -210,9 +211,11 @@ def type_settings(channel_type: int) -> dict[str, Any]:
 
 
 def forum_tags(ctx: RequestContext, tags: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    require_room("forum tags", 0, len(tags))
     parsed: list[dict[str, Any]] = []
     for raw in tags:
-        tag = ctx.fields(_FORUM_TAG_SCHEMA, required=("name",), body=raw)
+        tag = {"moderated": False, "emoji_id": None, "emoji_name": None}
+        tag |= ctx.fields(_FORUM_TAG_SCHEMA, required=("name",), body=raw)
         if tag.get("emoji_id") is not None:
             tag["emoji_id"] = str(tag["emoji_id"])
         tag["id"] = str(tag.get("id") or ctx.backend.snowflake())
@@ -220,8 +223,15 @@ def forum_tags(ctx: RequestContext, tags: list[dict[str, Any]]) -> list[dict[str
     return parsed
 
 
-def require_category(ctx: RequestContext, guild_id: int | None, channel_type: int, parent_id: Any) -> None:
-    """Only a category holds channels, and no category holds another."""
+def require_category(
+    ctx: RequestContext,
+    guild_id: int | None,
+    channel_type: int,
+    parent_id: Any,
+    *,
+    moving: Channel | None = None,
+) -> None:
+    """Only a category holds channels, no category holds another, and each has limited room."""
     if parent_id is None:
         return
     parent = ctx.backend.channels.get(parent_id)
@@ -232,6 +242,9 @@ def require_category(ctx: RequestContext, guild_id: int | None, channel_type: in
         or parent.type != ChannelType.CATEGORY
     ):
         raise errors.invalid_form_body("parent_id must refer to a category in this guild")
+    if moving is None or moving.parent_id != parent_id:
+        channels = ctx.backend.channels.values()
+        require_room("channels in a category", sum(child.parent_id == parent_id for child in channels))
 
 
 _THREAD_VALIDATORS = {
@@ -401,7 +414,7 @@ def edit_channel(ctx: RequestContext) -> Any:
     # Discord treats an empty thread rename as retaining the current name.
     if channel.is_thread and changes.get("name") == "":
         changes.pop("name")
-    require_category(ctx, channel.guild_id, channel.type, changes.get("parent_id"))
+    require_category(ctx, channel.guild_id, channel.type, changes.get("parent_id"), moving=channel)
     if "applied_tags" in changes:
         backend.require_known_tags(backend.get_channel(channel.parent_id or 0), changes["applied_tags"])
     thread_metadata = (
@@ -432,6 +445,7 @@ def edit_channel(ctx: RequestContext) -> Any:
             overwrites=overwrites,
             replace_all=True,
         )
+        require_room("permission overwrites", 0, len(overwrites))
     before = backend.audit_fields(channel)
     channel = backend.edit_channel(
         channel.id, changes, overwrites=overwrites, thread_metadata=thread_metadata
@@ -601,6 +615,8 @@ def edit_overwrite(ctx: RequestContext) -> Any:
     )
     require_overwrite_authority(ctx, channel.guild_id, channel=channel, overwrites=[overwrite])
     old = _overwrite_for(channel, target_id)
+    if old is None:
+        require_room("permission overwrites", len(channel.overwrites))
     ctx.backend.set_overwrite(channel.id, overwrite)
     _audit_overwrite(ctx, channel, old, overwrite)
 
@@ -768,9 +784,15 @@ def create_thread_from_message(ctx: RequestContext) -> Any:
 @route("PUT", "/channels/{channel_id}/thread-members/@me")
 def join_thread(ctx: RequestContext) -> Any:
     backend = ctx.backend
-    ctx.require_channel_permissions(ctx.int_arg("channel_id"))
+    thread = ctx.require_channel_permissions(ctx.int_arg("channel_id"))
     ctx.fields()
-    backend.add_thread_member(ctx.int_arg("channel_id"), backend.bot_user.id)
+    _require_member_room(thread, backend.bot_user.id)
+    backend.add_thread_member(thread.id, backend.bot_user.id)
+
+
+def _require_member_room(thread: Channel, user_id: int) -> None:
+    if user_id not in thread.thread_members:
+        require_room("thread members", len(thread.thread_members))
 
 
 @route("DELETE", "/channels/{channel_id}/thread-members/@me")
@@ -791,6 +813,7 @@ def add_thread_member(ctx: RequestContext) -> Any:
         backend.get_member(thread.guild_id, user_id)
         if not backend.has_permission_flags(thread.guild_id, user_id, thread.id, "manage_threads"):
             ctx.require_channel_permissions(thread.id, "manage_threads")
+    _require_member_room(thread, user_id)
     backend.add_thread_member(thread.id, user_id, actor_id=backend.bot_user.id)
 
 
@@ -888,6 +911,7 @@ def follow_channel(ctx: RequestContext) -> Any:
         raise errors.cannot_execute_on_channel_type()
     body = ctx.fields({"webhook_channel_id": snowflake}, required=("webhook_channel_id",))
     destination = ctx.require_channel_permissions(body["webhook_channel_id"], "manage_webhooks")
+    _require_webhook_room(ctx, destination)
     webhook = backend.create_webhook(destination.id, source.name or "Webhook", backend.bot_user.id)
     _audit_webhook(ctx, webhook, after=backend.audit_fields(webhook))
     return {"channel_id": str(source.id), "webhook_id": str(webhook.id)}
@@ -914,12 +938,27 @@ def _audit_webhook(
     )
 
 
+def _webhook_name(value: Any, name: str) -> str:
+    parsed = length(1, 80, text)(text(value, name).strip(), name)
+    if any(reserved in parsed.lower() for reserved in ("clyde", "discord")):
+        raise errors.invalid_form_body(f"{name} cannot contain 'clyde' or 'discord'")
+    return parsed
+
+
+def _require_webhook_room(ctx: RequestContext, channel: Channel, *, new: bool = True) -> None:
+    webhooks = ctx.backend.webhooks.values()
+    require_room("channel webhooks", sum(w.channel_id == channel.id for w in webhooks))
+    if new:
+        require_room("guild webhooks", sum(w.guild_id == channel.guild_id for w in webhooks))
+
+
 @route("POST", "/channels/{channel_id}/webhooks")
 def create_webhook(ctx: RequestContext) -> Any:
     backend = ctx.backend
     channel = ctx.require_channel_permissions(ctx.int_arg("channel_id"), "manage_webhooks")
     # avatar (CDN image) is accepted and discarded.
-    body = ctx.fields({"name": text}, required=("name",), ignore={"avatar": nullable(text)})
+    body = ctx.fields({"name": _webhook_name}, required=("name",), ignore={"avatar": nullable(text)})
+    _require_webhook_room(ctx, channel)
     webhook = backend.create_webhook(
         channel.id,
         body["name"],
@@ -981,11 +1020,13 @@ def edit_webhook(ctx: RequestContext) -> Any:
     backend = ctx.backend
     webhook = backend.get_webhook(ctx.int_arg("webhook_id"))
     ctx.require_channel_permissions(webhook.channel_id, "manage_webhooks")
-    changes = ctx.fields({"name": text, "channel_id": snowflake})
+    changes = ctx.fields({"name": _webhook_name, "channel_id": snowflake})
     if "channel_id" in changes:
         destination = ctx.require_channel_permissions(changes["channel_id"], "manage_webhooks")
         if destination.guild_id != webhook.guild_id:
             raise errors.missing_access()
+        if destination.id != webhook.channel_id:
+            _require_webhook_room(ctx, destination, new=False)
     return serializers.webhook_payload(backend, _edit_webhook(ctx, webhook, changes))
 
 
@@ -1008,7 +1049,7 @@ def edit_webhook_with_token(ctx: RequestContext) -> Any:
     webhook = backend.get_webhook(ctx.int_arg("webhook_id"))
     _require_token(webhook, ctx.args["token"])
     changes = ctx.fields(
-        {"name": text}, reject={"channel_id": "Moving a webhook requires bot authentication."}
+        {"name": _webhook_name}, reject={"channel_id": "Moving a webhook requires bot authentication."}
     )
     return serializers.webhook_payload(
         backend, _edit_webhook(ctx, webhook, changes), include_token=False, include_user=False
