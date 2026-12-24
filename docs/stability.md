@@ -9,6 +9,8 @@ SimCord follows [semantic versioning](https://semver.org/). The public API below
 change incompatibly without a new major version. To move between versions, see the
 [upgrade guide](upgrading.md).
 
+<a id="migrating-from-3x-to-40"></a><a id="migrating-from-23-to-30"></a><a id="migrating-from-1x"></a>
+
 ## Supported discord.py versions
 
 SimCord works with discord.py 2.7.1 and later 2.x releases (`discord.py>=2.7.1,<3`) on

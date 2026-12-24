@@ -148,6 +148,10 @@ whole run of the framework: its own start-up sleeps would then stop moving.
 | `code` | `0` | Discord's error code, such as `50013` |
 | `message` | a default text | The error message |
 | `times` | `1` | How many attempts fail, retries included. `None` fails every attempt until the test ends. |
+| `guild` | `None` | Only fail requests for this guild (a handle or ID) |
+
+`env.clear_injected_errors()` removes every injected fault; pass `guild=` to remove only
+that guild's.
 
 discord.py retries some server errors. Requests to the API retry 500, 502, 504 and 524;
 webhooks retry every 5xx. There are five attempts in all, with waits of 1, 3, 5, 7 and 9

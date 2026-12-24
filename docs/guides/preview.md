@@ -212,6 +212,8 @@ keep it private.
 
 ## How close to Discord it looks
 
+<a id="one-fixture-a-family-or-the-private-batch"></a>
+
 Preview aims to look like Discord, not to match it pixel for pixel. It uses the open Noto
 fonts instead of Discord's fonts, and its spacing, line wrapping and multi-image layouts can
 differ. Use it to check what a message contains and how it's arranged, and to click

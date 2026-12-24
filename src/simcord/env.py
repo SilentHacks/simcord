@@ -57,7 +57,29 @@ _C = TypeVar("_C", bound=Callable[..., Any])
 
 
 class Env:
-    """A running test environment around a single bot."""
+    """A simulated Discord around one bot.
+
+    Most tests get one from the pytest plugin or ``simcord.run``. Create one
+    yourself only to control start and shutdown; see
+    "A fixture of your own" in the fixtures guide.
+
+    Args:
+        bot: The ``discord.Client`` or ``commands.Bot`` to run.
+        strict_sync: Raise ``SetupError`` when a user runs a command the bot
+            never synced. With ``False``, such commands are registered on use.
+        check_errors: Fail the test at shutdown if the bot raised an error the
+            test didn't check.
+        approved_intents: The privileged intents approved in the Developer
+            Portal. ``None`` approves all three; ``discord.Intents.none()``
+            approves none. This also decides REST access to message content.
+        shard_count: How many shards to run, for an ``AutoShardedClient``.
+        settle_timeout: Seconds each action may wait for the bot's work to
+            finish.
+        start_time: The simulated UTC start time, as an aware ``datetime``.
+            ``None`` starts at 2026-01-01. Supported from 2015-01-01 up to,
+            not including, 2154-05-15 07:35:11.104. Anything else raises
+            ``SetupError``.
+    """
 
     def __init__(
         self,
@@ -1272,11 +1294,15 @@ class Env:
     # ----------------------------------------------------------- diagnostics
 
     def explain_permissions(self, actor: Any, channel: Any) -> dict[str, Any]:
-        """Explain effective bits using JSON-friendly ordered overwrite steps.
+        """Show how a member's permissions in a channel are worked out.
 
-        ``actor`` and ``channel`` accept handles, discord.py objects, or integer
-        IDs. Threads report their requested ID and inherited permission channel.
-        This traces permission bits, not visibility, hierarchy, or REST policy.
+        ``actor`` and ``channel`` accept handles, discord.py objects or IDs.
+        The result has ``actor_id``, ``guild_id``, ``channel_id``,
+        ``permission_channel_id`` (the parent, for a thread), ``effective``
+        (the final bits) and ``steps``. Each step has ``source``, ``before``,
+        ``allow``, ``deny`` and ``after``, where
+        ``after = (before & ~deny) | allow``. It explains permission bits only,
+        not role hierarchy or the rules of a particular request.
         """
         from .backend import permissions
 
@@ -1444,12 +1470,13 @@ def _summarize(payload: Any, limit: int = 140) -> str:
 
 
 class run:
-    """``async with simcord.run(bot) as env:`` — attach, fake-login, READY.
+    """Start a bot in a simulated Discord: ``async with simcord.run(bot) as env:``.
 
-    On exit, uninspected bot errors are re-raised as an ``ExceptionGroup``.
-    Error inspection acknowledges only the current prefix. Result handles stay
-    live, while individual mutable payload reads are detached snapshots.
-    Disable teardown checking with ``simcord.run(bot, check_errors=False)``.
+    The bot logs in and receives READY before the block runs. Keyword
+    arguments are the ``Env`` options. On exit the bot shuts down, and errors
+    the test didn't check are raised as an ``ExceptionGroup``. Reading
+    ``env.errors`` checks the errors captured so far. Pass
+    ``check_errors=False`` to skip this.
     """
 
     def __init__(self, bot: discord.Client, **options: Any) -> None:

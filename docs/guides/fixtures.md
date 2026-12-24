@@ -36,6 +36,8 @@ loop, so make the fixture `async def`.
 
 ## Options
 
+<a id="configuration-options"></a>
+
 `simcord.run(bot, **options)` and `simcord.Env(bot, **options)` accept:
 
 | Option | Default | Effect |
@@ -97,6 +99,8 @@ Without a sync, `strict_sync` catches the mistake:
 ```
 
 ## Sharded bots
+
+<a id="testing-sharded-bots"></a>
 
 Use the bot's production sharding settings unchanged. `create_guild(shard_id=...)` makes a
 guild whose ID belongs to that shard:

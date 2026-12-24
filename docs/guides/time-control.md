@@ -53,6 +53,8 @@ Negative durations raise `SetupError`. The clock never goes back.
 
 ## Start at a chosen date
 
+<a id="choosing-the-initial-utc-instant"></a>
+
 The clock starts at 2026-01-01 00:00:00 UTC. Pick another start with the `simcord`
 marker, `simcord.run(bot, start_time=...)` or `simcord.Env(bot, start_time=...)`:
 

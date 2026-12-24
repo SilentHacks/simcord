@@ -1,117 +1,63 @@
 ---
 title: "FAQ"
-description: "Frequently asked questions about SimCord, the discord.py testing framework: offline testing, AI coding agents, Terms of Service, mocking vs. simulation, setup, and supported features."
+description: "Common questions about SimCord, the discord.py testing framework: whether it connects to Discord, changes to your bot, waiting for replies, sync errors, unsupported features and supported versions."
 ---
 
-# Frequently asked questions
+# Questions
 
-## What is SimCord?
+## Does SimCord connect to Discord?
 
-SimCord is a **testing framework for [discord.py](https://github.com/Rapptz/discord.py)
-bots**. It gives your real, unmodified bot a faithful but entirely in-memory Discord to run
-against, so you can test prefix commands, slash commands, buttons, modals, permissions and
-events with no network, no bot token, and no test server. See the
-[overview](index.md) and [quickstart](quickstart.md).
+No. It replaces discord.py's connection to Discord with an in-memory one, so nothing leaves
+your machine and you don't need a token. There is no mode that talks to the real Discord.
+SimCord also sends no telemetry. [Preview](guides/preview.md) runs a local web page and
+doesn't connect to Discord either. See [How SimCord is built](architecture.md).
 
-## Does it connect to Discord? Is it against the Terms of Service?
+## Is it a mock library?
 
-No, and no. SimCord **never opens a socket**. It replaces discord.py's two transport seams
-(the REST client and the gateway parser) with an in-memory backend, so nothing reaches
-Discord's servers. There is deliberately no "integration mode." Automating a real client
-would violate Discord's Terms of Service, and this project exists precisely to make that
-unnecessary. See the [architecture](architecture.md).
+No. A mock returns the answers you program. SimCord keeps a consistent simulated Discord:
+when the bot sends a message, the same simulated Discord answers the request and sends the
+event back, so the bot's cache and listeners behave as in production. See
+[mocks or simulation](guides/mocks-vs-simulation.md).
 
-## Does SimCord collect telemetry?
+## Do I have to change my bot?
 
-No. The library makes no outbound network requests and collects no usage or runtime
-telemetry. Package hosts and source platforms may publish their own aggregate statistics,
-but SimCord does not transmit data from your tests.
+Only if it is created at import time. SimCord needs a function that builds a fresh bot for
+each test. Everything else, including `setup_hook`, extensions and `tree.sync()`, runs
+unchanged. See the [quickstart](quickstart.md).
 
-## Does the component preview connect to Discord?
+## Do I need `asyncio.sleep` to wait for a reply?
 
-No. The optional preview uses a loopback-only `aiohttp` server and an authenticated capability;
-it does not need a bot token or a Discord connection. Install `simcord[preview]` for the browser
-bridge, and `simcord[screenshot]` plus `playwright install chromium` for managed screenshots.
-The [preview guide](guides/preview.md) documents forwarding, access checks, limits, and
-incomplete/uncalibrated captures.
+No. Every action waits until the bot has finished reacting. To wait out a cooldown or a
+timeout, move the simulated clock with [`env.advance_time`](guides/time-control.md).
 
-## Is this a mock library?
+## A test fails saying a command "was never synced"
 
-It's more than a mock. It is a **simulator**. A mock returns canned responses; SimCord
-maintains real, consistent state. When your bot sends a message, the same backend produces
-both the REST response *and* the `MESSAGE_CREATE` gateway event, so your bot's cache and
-listeners behave exactly as in production. Permissions, the interaction lifecycle and
-validation limits are all computed, not faked.
+On Discord, a command the bot never synced can't be used, and SimCord does the same. Sync
+in `setup_hook`, or pass [`strict_sync=False`](guides/fixtures.md#options).
 
-## Can AI coding agents use SimCord?
+## A test fails at the end with errors from the bot
 
-Yes. An AI agent can run deterministic behavioral tests against the real bot instead of
-inventing Discord mocks or requesting a bot token. Add the instructions from the
-[AI coding agent guide](guides/ai-coding-agents.md) to your project, then require a SimCord
-test for commands, interactions, permissions, views, events, cache behavior, or sharding.
+Errors the bot raises fail the test unless the test checks them, even when the bot's own
+error handler dealt with them. See [captured errors](guides/diagnostics.md#captured-errors-enverrors).
 
-## Do I have to change my bot to test it?
+## My bot uses something SimCord doesn't support
 
-No. SimCord runs your **real, unmodified bot**. The only requirement is that you can
-*construct* it from a function so tests can build a fresh instance. See the
-[quickstart](quickstart.md). Your `setup_hook`, extension loading and `tree.sync()` all run
-for real.
-
-## Why do my async tests need no decorator?
-
-The `pytest` extra installs `pytest-asyncio`. With `asyncio_mode = "auto"` set in your
-`pyproject.toml`, `async def test_...` functions run automatically. See
-[Fixtures & configuration](guides/fixtures.md#async-test-setup).
-
-## Do I need `asyncio.sleep` to wait for the bot to reply?
-
-No, and you shouldn't. Every [actor](concepts.md#actors-act-as-a-real-user) verb waits for
-the bot to finish reacting before returning, so your assertions never race. SimCord joins
-the spawned handler tasks — even executor-backed ones — until they finish or provably park. If you need to advance *time*
-(for cooldowns or view timeouts), use [`env.advance_time`](guides/time-control.md), not a
-real sleep.
-
-## My test fails saying a command "was never synced". Why?
-
-Because SimCord enforces sync, just like Discord: a command in your tree that you never
-`tree.sync()`'d **can't be invoked**. This catches a very common real bug. Make sure your
-`setup_hook` syncs, or pass
-[`strict_sync=False`](guides/fixtures.md#configuration-options) for isolated unit tests.
-
-## A test passes but I expected the bot to error?
-
-By default, errors your bot raised but never inspected are
-[re-raised at teardown](guides/diagnostics.md#captured-errors-enverrors). If you *expect*
-errors, read `env.errors` (which marks them inspected) and assert on them; if you want to
-assert the bot ran clean, call `env.raise_errors()`.
-
-## What happens if my bot hits something SimCord doesn't support yet?
-
-It raises `RouteNotImplemented` naming the exact route, never a silent fake success. Check
-the [parity matrix](parity-matrix.md) for what's implemented, and
-[open a parity-gap issue](https://github.com/SilentHacks/simcord/issues/new?template=parity-gap.md)
+The bot gets `RouteNotImplemented` or `UnsupportedField` naming what's missing, never a
+fake success. The [coverage page](parity-matrix.md) lists what is simulated.
+[Open a parity gap issue](https://github.com/SilentHacks/simcord/issues/new?template=parity-gap.md)
 for what you need.
 
-## Does SimCord simulate sharding or rate limits?
+## Does it simulate sharding and rate limits?
 
-Sharding is supported for discord.py's single-process `AutoShardedClient` and
-`AutoShardedBot`, including partial `shard_ids`, readiness, routing, chunking, presence,
-latency and shard controls. See [Testing sharded bots](guides/fixtures.md#testing-sharded-bots).
-Multi-process/IPC clusters are not simulated.
+Sharding, yes, for `AutoShardedClient` and `AutoShardedBot` in one process; see
+[sharded bots](guides/fixtures.md#sharded-bots). Rate limits aren't simulated. An
+[injected error](guides/diagnostics.md#make-discord-fail) with `status=429` reaches the bot
+as an `HTTPException` with status 429, without discord.py's waiting and retrying.
 
-Rate limits are deliberately out of scope so tests stay fast; use `inject_error` to exercise
-`429` handling. See the [parity matrix](parity-matrix.md).
+## Can AI coding agents use it?
 
-## Which Python and discord.py versions are supported?
+Yes; see [AI coding agents](guides/ai-coding-agents.md).
 
-Python **>=3.11** (tested on **3.11–3.14**) and discord.py
-**>=2.7.1,<3** are supported. The locked CI matrix tests discord.py 2.7.1,
-and a separate weekly workflow runs against upstream `master`; other released
-2.x versions in the declared range are not each continuously tested. See
-[Installation](installation.md).
+## Which versions are supported?
 
-## Still stuck?
-
-- Browse the [guides](guides/messages.md) and [recipes](cookbook.md).
-- Check the [API reference](api.md).
-- [Open an issue](https://github.com/SilentHacks/simcord/issues) on GitHub.
+See [supported versions](stability.md#supported-discordpy-versions).
