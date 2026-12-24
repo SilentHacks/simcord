@@ -99,7 +99,8 @@ expect the error:
 - Leaving a guild removes its webhooks, invites, stages, voice states, guild commands and
   command permissions. Deleting a role removes it from overwrites, emoji role lists,
   AutoMod `exempt_roles` and command permissions. Deleting a command, or dropping it in a
-  sync, removes its permission overrides; renaming it keeps them.
+  sync, removes its permission overrides. Renaming it with `AppCommand.edit()` keeps
+  them, but syncing it under a new name creates a new command without them.
 
 A closed DM is no longer gone: sending to that user again uses the same channel and its
 history. Tests that expected a new channel ID or `NotFound` need updating.
