@@ -4,6 +4,13 @@ This changelog is generated with [towncrier](https://towncrier.readthedocs.io/).
 
 <!-- towncrier release notes start -->
 
+## 5.0.1 (2026-12-24)
+
+### Documentation
+
+- Rewrite the README and documentation home page to lead with Preview and explain which bugs SimCord catches, answer common discord.py testing questions in the guides and FAQ (including how SimCord compares with dpytest), and redirect the old dpytest migration page to that answer.
+
+
 ## 5.0.0 (2026-12-24)
 
 ### Features
