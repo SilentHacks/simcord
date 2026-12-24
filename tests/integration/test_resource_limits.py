@@ -199,6 +199,9 @@ async def test_repeats_need_no_room(w):
             dispatch(b, request[0], request[1])
     b.get_message(w.text, w.message)
     dispatch(b, "PUT", f"/channels/{w.text}/messages/{w.message}/reactions/{chr(0x1F600)}/@me")
+    # A reaction nobody has any more leaves room for another.
+    b.remove_reaction(w.text, w.message, chr(0x1F601), w.user)
+    dispatch(b, "PUT", f"/channels/{w.text}/messages/{w.message}/reactions/🎂/@me")
 
     _fill_overwrites(w, 1000)
     dispatch(b, "PUT", f"/channels/{w.text}/permissions/1", json={**OVERWRITE, "type": 1})
