@@ -13,28 +13,22 @@
 
 [Documentation](https://simcord.readthedocs.io/en/latest/) | [Quickstart](https://simcord.readthedocs.io/en/latest/quickstart/) | [Discord coverage](https://simcord.readthedocs.io/en/latest/parity-matrix/) | [Upgrading](https://simcord.readthedocs.io/en/latest/upgrading/) | [Contributing](https://github.com/SilentHacks/simcord/blob/master/CONTRIBUTING.md)
 
-</div>
-
----
-
-SimCord is a testing library for [discord.py](https://github.com/Rapptz/discord.py) bots. It
-runs your real, unchanged bot against an in-memory Discord inside your test process. Your
-tests play the users: they type commands, run slash commands, click buttons and fill in
-modals, then check what the bot did. You can also open the bot's messages in a local
-browser page and click through them:
-
-<div align="center">
-
 <a href="https://simcord.readthedocs.io/en/latest/guides/preview/"><img src="https://raw.githubusercontent.com/SilentHacks/simcord/master/docs/assets/simcord-showcase-poll-refresh.gif" width="600" alt="SimCord Preview in a browser: a bot's trip-planner message with images and buttons. A user picks a destination from a select menu, fills in a modal, gets a booking confirmation and votes in a poll."></a>
 
 <sub>Preview runs the bot's real button, select and modal callbacks, offline. [How it works](https://simcord.readthedocs.io/en/latest/guides/preview/).</sub>
 
 </div>
 
+SimCord is a testing framework for [discord.py](https://github.com/Rapptz/discord.py) bots. It
+runs your real, unchanged bot against an in-memory Discord inside your test process. Your
+tests play the users: they type commands, run slash commands, click buttons and fill in
+modals, then check what the bot did. With Preview, shown above, you can also
+open the bot's messages in a local browser page and click through them yourself.
+
 ## Why SimCord?
 
-Unit tests with mocks check your own logic, but most bot bugs are in the Discord layer: a
-permission the bot doesn't have, a slash command that was never synced, an interaction
+Unit tests with mocks check your own logic, but the bugs that break bots are often in the
+Discord layer: a permission the bot doesn't have, a slash command that was never synced, an interaction
 answered twice, an embed over Discord's limits, a missing `message_content` intent. A mock
 returns whatever you told it to, so it can't catch these. Testing by hand in a server
 catches them, but it's slow, needs a token, and isn't repeatable.

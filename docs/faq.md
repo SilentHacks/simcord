@@ -38,7 +38,8 @@ interaction rules and Discord's limits are worked out, not scripted. See
 discord.py bots. A dpytest test sends a message with `dpytest.message("!ping")` and checks
 the reply with `dpytest.verify()`, so it suits prefix commands, reactions and roles. Its
 latest release, 0.7.0 from June 2023, describes itself as alpha and has no API for slash
-commands, buttons, selects or modals.
+commands, buttons, selects or modals. Its repository is still being worked on, so check
+there for anything newer.
 
 SimCord tests those too, along with permissions, intents, time and Discord's error codes,
 and it needs Python 3.11 and discord.py 2.7.1 or later. Moving a dpytest suite means

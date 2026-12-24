@@ -28,8 +28,8 @@ tests never need `asyncio.sleep`.
 
 ## Why SimCord?
 
-Mocked unit tests check your own logic. Most bot bugs are in the Discord layer instead: a
-permission the bot doesn't have, a command that was never synced, an interaction answered
+Mocked unit tests check your own logic. The bugs that break bots are often in the Discord
+layer instead: a permission the bot doesn't have, a command that was never synced, an interaction answered
 twice. A mock answers however you programmed it, so it can't catch those, and checking by
 hand in a test server is slow and needs a token.
 
