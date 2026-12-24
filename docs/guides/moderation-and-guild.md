@@ -1,332 +1,234 @@
 ---
-title: "Audit logs, polls, events, voice & more"
-description: "Test the extended Discord surface with SimCord — audit logs, polls, scheduled events, voice state, invites, emojis/stickers and auto-moderation — all in-process with real discord.py code paths."
+title: "Moderation and guild features"
+description: "Test discord.py moderation and guild features with SimCord: bans, timeouts, audit logs, AutoMod, invites, webhooks, scheduled events, voice state, guild settings and guild outages."
 ---
 
-# Audit logs, polls, events, voice & more
+# Moderation and guild features
 
-SimCord covers the extended guild surface most real bots reach for. Every feature is
-driven through real discord.py code paths and is permission-checked exactly as on Discord.
+This guide covers moderation (bans, timeouts, audit logs, AutoMod) and the rest of the
+guild: invites, webhooks, scheduled events, voice, guild settings and outages. Each feature
+runs through discord.py's own code and is permission-checked as on Discord. The examples
+use this bot:
 
-## Audit logs
+??? example "The bot"
 
-Privileged actions the bot performs over the API — bans, kicks, and changes to roles, members,
-channels, overwrites, threads, invites, webhooks, emojis, stickers, stages, scheduled events and
-auto-moderation rules — are recorded in the guild audit log and announced via
-`on_audit_log_entry_create`. A request that changes nothing writes no entry. (Omnipotent test setup through builders is *not* logged, just as
-Discord only logs real API actions.) The reason a bot passes is captured too:
+    ```python
+    --8<-- "examples/docs/test_moderation.py:bot"
+    ```
+
+## Bans, kicks and timeouts
+
+`guild.get_ban(user)` returns the ban record or `None`:
 
 ```python
-guild = env.bot.get_guild(env.guild.id)
-await guild.get_member(target.id).ban(reason="spam")
-
-entries = [e async for e in guild.audit_logs(action=discord.AuditLogAction.ban)]
-assert entries[0].target.id == target.id
-assert entries[0].reason == "spam"
+--8<-- "examples/docs/test_moderation.py:audit"
 ```
 
-`guild.audit_logs()` supports `user=`, `action=`, `before`/`after` and `limit` filtering.
-For assertions you can also read `env.guild.audit_log()` directly.
+discord.py's `ban()` deletes the member's messages from the last day unless told
+otherwise, and SimCord does delete them, in every channel and thread. Pass
+`delete_message_seconds=0` if the test reads them afterwards. `bulk_ban` takes up to 200
+users and reports unknown ones as failed. If it can ban nobody, it raises `HTTPException`
+with code 500000.
 
-## Polls
-
-A bot sends a poll like any message; a user votes with `actor.vote`:
+A timed-out member can only view channels and read history until the timeout ends on
+SimCord's clock:
 
 ```python
-poll = discord.Poll(question="Lunch?", duration=datetime.timedelta(hours=1))
-poll.add_answer(text="Pizza"); poll.add_answer(text="Sushi")
-message = await env.bot.get_channel(channel.id).send(poll=poll)
-
-await alice.vote(message, answer=1)        # fires MESSAGE_POLL_VOTE_ADD
-await alice.remove_vote(message, answer=1)
+--8<-- "examples/docs/test_moderation.py:timeout"
 ```
 
-Polls finalize when their deadline passes — either explicitly (`await message.end_poll()`) or
-by fast-forwarding the virtual clock with `env.advance_time(...)`.
+Kicking, banning or removing a member disconnects them from voice first. The bot gets
+`VOICE_STATE_UPDATE`, then `GUILD_MEMBER_REMOVE`.
 
-## Scheduled events
+## Audit log
+
+Every audited change the bot makes through the API writes an entry with its reason and
+the fields that changed. The bot gets `on_audit_log_entry_create`. Read entries with
+discord.py's `guild.audit_logs(user=..., action=..., before=..., after=..., limit=...)`, as in
+the example above, or with `guild.audit_log()` on the guild handle.
+
+- Builders and simulated users write no entries, because they aren't the bot.
+- A request that changes nothing writes no entry.
+- Role changes on a member are in `entry.before.roles` and `entry.after.roles`.
+- Member moves, disconnects and prunes have no target.
+- Discord merges some repeated actions, such as moves, into one entry. SimCord writes one
+  entry each time.
+
+discord.py 2.7.1 doesn't know action 16 (channel positions) or 33 (role positions).
+`entry.action` is `AuditLogAction.unknown_16` or `unknown_33`, and reading `entry.target`
+raises `TypeError` inside discord.py. A bot that reorders channels or roles and then
+reads the log must skip those entries:
 
 ```python
-event = await guild.create_scheduled_event(
-    name="Community Meetup", start_time=start, end_time=end,
-    entity_type=discord.EntityType.external, location="Online",
+--8<-- "examples/docs/test_moderation.py:unknown-actions"
+```
+
+## AutoMod
+
+Keyword and mention-spam rules run when a member sends or edits a message, never on the
+bot's own messages. A blocked message appears nowhere:
+
+```python
+--8<-- "examples/docs/test_moderation.py:automod"
+```
+
+- Keywords follow Discord's wildcards: `word` matches the whole word, `*word*` anywhere,
+  `word*` and `*word` as a prefix or suffix.
+- `regex_patterns` and `allow_list` work. A pattern that Python's `re` can't run the way
+  Discord's engine does raises `UnsupportedField`.
+- Exempt roles and channels are respected. A blocked edit leaves the message as it was.
+- A timeout action times the member out. A send-alert action posts an
+  `auto_moderation_action` message in the alert channel, and the bot can read its embed
+  only with the `message_content` intent.
+- Discord's rule limits apply, such as six keyword rules per guild.
+- Preset, spam and member-profile rules raise `UnsupportedField`, because Discord doesn't
+  publish what they match.
+
+## Invites
+
+Invites with a `max_age` expire on SimCord's clock. `max_age=0` never expires:
+
+```python
+--8<-- "examples/docs/test_moderation.py:invite"
+```
+
+`guild.invites()` lists a guild's invites for assertions. `fetch_invite(...,
+with_counts=True)` includes member counts. The online count is always 0, because SimCord
+doesn't simulate presence. `guild.set_vanity_url(code)` gives the guild a vanity invite.
+
+## Webhooks and who sent a message
+
+Moderation bots often treat people, other bots and webhooks differently. A test can produce
+each one:
+
+```python
+--8<-- "examples/docs/test_moderation.py:sources"
+```
+
+- A user created with `bot=True` sends messages with `author.bot` set and no `webhook_id`.
+  `create_user` also takes `system=True`, `global_name`, `discriminator` and
+  `public_flags` (for badges such as `verified_bot`).
+- `guild.create_webhook(channel, name)` makes a webhook that belongs to another service.
+  Its messages have `author.bot` and `webhook_id` set, and `send(username=...)` overrides
+  the name. It ignores components unless the request sets `with_components`, and then
+  accepts only non-interactive ones. Its `.url` works with `discord.Webhook.from_url`.
+- A webhook the bot creates belongs to the bot's application and accepts any component,
+  including buttons the bot handles.
+
+A webhook posts to a thread when given `thread=`. A forum webhook needs `thread=` or
+`thread_name=`, and `thread_name=` starts a new post.
+
+Following an announcement channel installs a `channel_follower` webhook and posts the
+"has added … to this channel" notice. Publishing a message then copies it to every
+follower. Buttons on a copy raise `NotImplementedError`.
+
+## Scheduled events and stages
+
+```python
+event = await bot_guild.create_scheduled_event(
+    name="Community meetup",
+    start_time=start,
+    end_time=end,
+    entity_type=discord.EntityType.external,
+    location="Online",
 )
-await alice.subscribe_event(event.id)      # fires GUILD_SCHEDULED_EVENT_USER_ADD
+await alice.subscribe_event(event)  # fires on_scheduled_event_user_add
 ```
 
-Voice/stage events take a `channel=`; external events require `location` and `end_time`.
+`guild.create_scheduled_event(...)` creates one during setup. External events need
+`location` and `end_time`; voice and stage events need `channel=`. An event goes from
+scheduled to active or cancelled, and from active to completed. Editing a finished event
+fails with 180000. Subscribing twice doesn't fire a second event.
 
-## Voice state (state only — never audio)
+On a stage, the bot raises its hand with `guild.me.request_to_speak()` and invites a
+member to speak with `member.edit(suppress=False)`. Fetching a stage that isn't live fails
+with 10067.
 
-SimCord models who is connected where, plus mute/deaf — it never touches audio.
+## Voice
+
+SimCord tracks who is connected where and whether they are muted or deafened. It never
+handles audio:
 
 ```python
-voice = env.guild.create_voice_channel("General Voice")
-await alice.join_voice(voice, self_mute=True)   # fires VOICE_STATE_UPDATE
-await guild.get_member(alice.id).edit(mute=True) # server mute
-await guild.get_member(alice.id).move_to(other)  # move (audit-logged)
+voice = guild.create_voice_channel("Voice chat", user_limit=10)
+await alice.join_voice(voice, self_mute=True)  # fires on_voice_state_update
+await alice.set_voice(self_deaf=True)
 await alice.leave_voice()
 ```
 
-## Invites, emojis & stickers
+The bot can server-mute (`member.edit(mute=True)`) and move members
+(`member.move_to(channel)`). Joining a full channel raises `SetupError`.
+`guild.voice_states()` shows the current state for assertions. Deleting a voice channel
+disconnects everyone in it.
 
-```python
-invite = await env.bot.get_channel(channel.id).create_invite(max_uses=5)
-emoji  = await guild.create_custom_emoji(name="party", image=png_bytes)
-sticker = env.guild.create_sticker("wave", tags="wave")  # builder setup
-```
+## Emojis, stickers and cleanup
 
-Create/list/fetch/delete all work and fire the matching gateway events
-(`INVITE_CREATE`/`INVITE_DELETE`, `GUILD_EMOJIS_UPDATE`, `GUILD_STICKERS_UPDATE`).
+- `guild.create_emoji(name)` and `guild.create_sticker(name, tags=...)` add them during
+  setup. The bot's own `create_custom_emoji` and `create_sticker` work too. Emoji images
+  aren't stored.
+- `channel.purge()` and `delete_messages()` remove 2 to 100 messages with one bulk event.
+  Messages older than two weeks, duplicates and DMs are refused, as on Discord. Join,
+  rename and thread starter notices are left behind because nobody can delete them.
+- `message.clear_reactions()` and `clear_reaction(emoji)` send the matching events.
 
-## Auto-moderation
+## Guild settings
 
-Rules are checked when a member sends or edits a message, never on the bot's own. A `block_message` action drops the message and
-fires `AUTO_MODERATION_ACTION_EXECUTION`:
-
-```python
-await guild.create_automod_rule(
-    name="No badwords",
-    event_type=discord.AutoModRuleEventType.message_send,
-    trigger=discord.AutoModTrigger(
-        type=discord.AutoModRuleTriggerType.keyword, keyword_filter=["badword"]
-    ),
-    actions=[discord.AutoModRuleAction(custom_message="blocked")],
-    enabled=True,
-)
-
-await alice.send(channel, "contains a badword")  # blocked — appears nowhere
-assert channel.history() == []
-```
-
-Keywords follow Discord's wildcard rules: a bare `badword` matches only as a whole word,
-while `*badword*` matches it as a substring anywhere (and `badword*` / `*badword` match as
-a prefix / suffix). `regex_patterns` run too, and `allow_list` excuses the words it covers.
-Mention-spam rules (`AutoModRuleTriggerType.mention_spam` with a
-`mention_limit`) block a message whose user/role mention count exceeds the limit. Exempt
-roles and channels are honored; rules in a guild without auto-mod have zero effect. A
-send-alert action posts the member's text to the alert channel as a `Message` of type
-`auto_moderation_action`; the bot sees its embed only with the `message_content` intent.
-A timeout action times the member out. Preset and spam rules raise
-`UnsupportedField`, because Discord does not publish what they match; so do member-profile rules,
-because SimCord does not check profiles.
-
-## Bulk message deletion
-
-`TextChannel.purge()` and `delete_messages()` remove up to 100 messages with one
-`MESSAGE_DELETE_BULK` event and a bulk-delete audit entry:
-
-```python
-channel = env.bot.get_channel(general.id)
-await channel.delete_messages(recent_messages)   # 2–100 at once
-```
-
-## Reaction clearing
-
-```python
-message = await channel.fetch_message(mid)
-await message.clear_reactions()        # MESSAGE_REACTION_REMOVE_ALL
-await message.clear_reaction("👍")     # MESSAGE_REACTION_REMOVE_EMOJI
-```
-
-## Guilds & channels at runtime
-
-The bot can create and edit guilds and channels mid-test, not just the omnipotent
-builder — both go through the same backend, so `CHANNEL_CREATE` / `GUILD_UPDATE` reach
-the cache:
-
-```python
-guild = env.bot.get_guild(env.guild.id)
-await guild.create_text_channel("runtime")       # POST /guilds/{id}/channels
-await guild.edit(name="Renamed")                  # GUILD_UPDATE, audit-logged
-members = [m async for m in guild.fetch_members(limit=None)]
-```
-
-Builders still create the channel kinds your test needs up front:
-
-```python
-env.guild.create_voice_channel("General Voice", user_limit=10)
-env.guild.create_stage_channel("Town Hall")
-env.guild.create_category("Community")
-env.guild.create_forum_channel("help")
-```
-
-## Guild outages
-
-Use the gateway lifecycle to test a bot that pauses notifications on
-`on_guild_unavailable` and resumes on `on_guild_available`. Assert **attempted**
-writes, not just delivered messages: a bot that keeps sending but catches the
-error has not paused.
-An unhandled exception can stop a `discord.ext.tasks` loop without appearing
-in `env.errors`, so assert on `env.http_requests`.
-
-```python
-async def test_delivery_pauses_during_outage(simcord_env):
-    env = simcord_env
-    down = env.create_guild("First", shard_id=0)
-    healthy = env.create_guild("Second", shard_id=0)
-    first = down.create_text_channel("alerts")
-    second = healthy.create_text_channel("alerts")
-    # Register first.id and second.id as destinations in your bot's test setup.
-
-    def posts_since(start):
-        return [r.path for r in env.http_requests[start:] if r.method == "POST"]
-
-    start = len(env.http_requests)
-    await down.set_unavailable(allow_requests=True)
-    await env.bot.deliver_notifications()  # Run one delivery cycle in your bot.
-    assert posts_since(start) == [f"/channels/{second.id}/messages"]
-
-    start = len(env.http_requests)
-    await down.set_available()
-    await env.bot.deliver_notifications()
-    assert posts_since(start) == [
-        f"/channels/{first.id}/messages",
-        f"/channels/{second.id}/messages",
-    ]
-```
-
-The transition methods settle bot work, including any member chunking on
-recovery. Repeating the current state emits no new event. Calling
-`set_unavailable()` again while the guild is down updates `allow_requests`;
-`set_available()` clears it. Unavailability does not remove the guild from
-the bot's cache. Use `await guild.remove_bot()` for a test-driven removal,
-including during an outage.
-
-For an outage at startup, create the guild with `unavailable=True` before
-`await env.start()` on a manually created `simcord.Env`. The bot receives a
-stub instead of the full guild until recovery. Add `allow_requests=True` to
-`create_guild()` for a gateway-only outage at startup. Both the outage and
-its request setting survive `env.restart_bot()` and shard reconnects.
-To seed a stored webhook subscription before startup, create it with
-`down.create_webhook(channel)` and store the returned handle's `.url` for
-`discord.Webhook.from_url()`, even if the guild starts unavailable.
-
-### What the simulation models
-
-- **Gateway:** SimCord follows Discord's documented outage and recovery events.
-  At startup it sends `READY` with guild stubs, then a `GUILD_DELETE` with
-  `unavailable: true` for each already-down guild instead of an available
-  `GUILD_CREATE`. This models a fresh session, not a resume or suspended membership.
-- **Activity during an outage:** ordinary events for the guild show up as
-  `DROPPED` in `env.transcript()` and are not replayed. Simulated user actions
-  and fixture webhook sends raise `SetupError`; Preview uses its access-denied
-  view. DMs and other guilds still work.
-- **REST:** Discord does not document a per-guild outage response. By default,
-  guild-owned REST calls, including webhook and in-flight interaction requests,
-  raise `simcord.UnavailableGuildRequest` rather than a Discord HTTP exception.
-  Use `allow_requests=True` to let them route normally during a gateway-only
-  outage, as in the example above. This is a choice made by the test, not
-  documented Discord behavior. For requests that span multiple guilds, every
-  unavailable guild involved must allow requests.
-- **Faults:** Matching `env.inject_error` rules take precedence with or without
-  `allow_requests=True`. Combine the flag with a fault on a write route to
-  model read-only access, or use
-  `env.inject_error("POST", "/webhooks/*", guild=down, status=503, times=None)`
-  to fail webhook delivery throughout the outage without blocking other requests.
-  Faults do not clear on recovery. Call `env.clear_injected_errors(guild=down)`
-  before `await down.set_available()` so recovery handlers can send again.
-  Gateway member requests still raise `UnavailableGuildRequest`, even when
-  HTTP requests are allowed.
-- **Reconciliation:** Fixture builders and allowed bot requests can still
-  change state. Recovery sends the current guild payload. discord.py merges it
-  into the warm cache, so removed members, channels, or threads can remain
-  cached. Re-fetch authoritative state if your bot needs to detect removals.
-
-## Forum posts
-
-A forum post is a thread with a mandatory starter message:
-
-```python
-forum = env.bot.get_channel(help_forum.id)
-await forum.edit(available_tags=[discord.ForumTag(name="bug")])
-thread, message = await forum.create_thread(name="It crashes", content="stack trace…")
-```
-
-## Webhooks
-
-Beyond create + execute, webhooks can be fetched, edited and deleted (by id or token),
-and listed per guild:
-
-```python
-hook = await channel.create_webhook(name="Announcer")
-await hook.edit(name="News")
-await hook.delete()
-hooks = await guild.webhooks()
-```
-
-## Bot, system & webhook message sources
-
-A moderation bot usually branches on *who* sent a message — delete a human's
-message, but leave a bot's, an integration's webhook post, or a system notice
-alone. SimCord lets a test produce each source faithfully.
-
-A **bot/application account** is just a user created with `bot=True`; messages it
-posts arrive with `message.author.bot` set (and no `webhook_id`):
-
-```python
-app = env.guild.add_member(env.create_user("ReactionRoles", bot=True))
-msg = await app.send(channel, "pick a role")
-assert msg.author.bot and msg.webhook_id is None
-```
-
-`create_user` seeds the rest of the account surface too — `system=True` for an
-official Discord account, `global_name` for a display name distinct from the
-username, `discriminator` for legacy tags, and `public_flags` for badges:
-
-```python
-verified = env.create_user(
-    "GoodBot", bot=True, public_flags=discord.PublicUserFlags(verified_bot=True)
-)
-```
-
-A **webhook** is a different source: its messages have `author.bot` True *and*
-`message.webhook_id` set. Create one on a channel and post through it as another
-service would. It belongs to the guild owner, not to your bot's application:
-
-```python
-hook = env.guild.create_webhook(channel, "CI")
-msg = await hook.send(embed=discord.Embed(title="Build passed"), username="CI Bot")
-assert msg.webhook_id == hook.id and msg.author.bot
-assert msg.author.name == "CI Bot"   # per-message username override
-```
-
-So a "delete everything except bots and webhooks" rule can be tested against all
-three rows at once:
-
-```python
-human = await env.guild.add_member(env.create_user("spammer")).send(channel, "spam")
-botmsg = await app.send(channel, "ok")
-hookmsg = await hook.send("ok")
-# human.author.bot is False; botmsg/hookmsg.author.bot is True; only hookmsg has a webhook_id
-```
-
-## Guild settings up front
-
-`create_guild` seeds the settings a bot reads off `discord.Guild`, so you don't
-have to drive an edit just to arrange state:
+`env.create_guild` takes the settings a bot reads, so a test doesn't need an edit to set
+them up:
 
 ```python
 guild = env.create_guild(
-    "My Server",
-    owner=env.create_user("Boss", created_at=env.now() - timedelta(days=90)),
-    created_at=env.now() - timedelta(days=60),
-    description="a community",
+    "Book club",
+    owner=env.create_user("owner"),
+    created_at=env.now() - datetime.timedelta(days=60),
+    description="Monthly reading",
     verification_level=discord.VerificationLevel.high,
-    notifications=discord.NotificationLevel.only_mentions,
-    content_filter=discord.ContentFilter.all_members,
     preferred_locale="en-GB",
-    afk_timeout=900,
 )
 ```
 
-Pass `created_at=` (a timezone-aware `datetime`) or `id=` (mutually exclusive) to
-`create_user()` or `create_guild()` to control `user.created_at` / `guild.created_at`
-for account-age and server-age checks without shifting `env.now()`.
+`created_at=` (or a fixed `id=`) on `create_user` and `create_guild` controls account and
+server age for age checks, without moving the clock. The bot can create channels and edit
+the guild at runtime. `Guild.edit()` refuses a system, rules, updates or AFK channel from
+another guild (50035). Bots can't create or delete guilds on Discord, so
+`Client.create_guild()` and `Guild.delete()` raise `RouteNotImplemented`. Use
+`env.create_guild()`.
 
-## Stage request-to-speak
+## Guild outages
+
+To test a bot that pauses work while a guild is unavailable, mark the guild unavailable and
+check which requests the bot tried to make:
+
+??? example "The bot"
+
+    ```python
+    --8<-- "examples/docs/test_outages.py:bot"
+    ```
 
 ```python
-await guild.get_member(alice.id).edit(suppress=False)  # invite alice to speak
-await guild.me.request_to_speak()                       # the bot raises its hand
+--8<-- "examples/docs/test_outages.py:outage"
 ```
+
+Check `env.http_requests` rather than delivered messages. A bot that keeps sending and
+catches the error hasn't paused, and an exception can stop a `tasks.loop` without
+appearing in `env.errors`.
+
+- `set_unavailable()` sends `on_guild_unavailable`, and `set_available()` sends
+  `on_guild_available`. Both wait for the bot to finish. The guild stays in the bot's
+  cache. Repeating the current state does nothing.
+- During an outage, events for the guild are dropped (shown as `DROPPED` in the
+  transcript) and not replayed. Simulated users and fixture webhooks raise `SetupError`.
+  DMs and other guilds carry on.
+- The bot's requests to that guild raise `simcord.UnavailableGuildRequest` by default,
+  because Discord doesn't document what it returns. `allow_requests=True` lets them through,
+  for a gateway-only outage. That choice belongs to the test (SimCord policy).
+  Member-list requests over the gateway always fail.
+- [`env.inject_error`](diagnostics.md#make-discord-fail) rules still apply and survive
+  recovery. Clear them with `env.clear_injected_errors(guild=...)` before
+  `set_available()`.
+- On recovery the bot gets the current guild. discord.py merges it into its cache, so
+  members or channels removed during the outage can stay cached. Re-fetch if that matters.
+- To start with a guild already down, create it with `unavailable=True` (and optionally
+  `allow_requests=True`) on an `Env` you build yourself, before `await env.start()`. The
+  outage survives `env.restart_bot()`.
+- `await guild.remove_bot()` removes the bot from a guild, even during an outage.
