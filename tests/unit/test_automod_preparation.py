@@ -145,7 +145,8 @@ def test_event_delivery_failure_does_not_roll_back_committed_rule(edit):
     [
         (["later", "earlier"], "earlier then later", "later"),
         (["spam"], "spammer", None),
-        (["spam"], "éSPAMé", "spam"),
+        (["spam"], "éSPAMé", None),
+        (["spam"], "(SPAM)", "spam"),
         (["spam"], "1spam", None),
         (["spam"], "spam1", None),
         (["spam*"], "spammer", "spam*"),

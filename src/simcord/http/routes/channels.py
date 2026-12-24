@@ -343,13 +343,15 @@ def _require_channel_management(ctx: RequestContext, *, editing: bool = False) -
     if editing:
         ctx.require_channel_permissions(channel.id, "send_messages_in_threads", denied_code=50001)
         meta = channel.thread_metadata
-        if meta and meta.locked and body.get("archived") is False:
-            assert channel.guild_id is not None
-            permissions = backend.compute_permissions(channel.guild_id, backend.bot_user.id, channel.id)
-            if not permissions & flag("manage_threads"):
-                raise errors.BackendError(
-                    403, 160005, "A locked thread can only be unarchived by a moderator"
-                )
+        assert channel.guild_id is not None
+        permissions = backend.compute_permissions(channel.guild_id, backend.bot_user.id, channel.id)
+        moderator = bool(permissions & flag("manage_threads"))
+        if meta and meta.locked and body.get("archived") is False and not moderator:
+            raise errors.BackendError(403, 160005, "A locked thread can only be unarchived by a moderator")
+        # The creator may do the rest, except in a locked thread. Discord documents
+        # locking as moderators' alone too, but was recorded letting the creator do it.
+        if not moderator and ((meta and meta.locked) or "rate_limit_per_user" in body):
+            raise errors.missing_access()
     # Unarchiving an unlocked thread is available to members who can send.
     unarchiving = editing and set(body) <= {"archived"} and body.get("archived") is False
     if channel.owner_id != backend.bot_user.id and not unarchiving:
@@ -416,7 +418,10 @@ def edit_channel(ctx: RequestContext) -> Any:
         changes.pop("name")
     require_category(ctx, channel.guild_id, channel.type, changes.get("parent_id"), moving=channel)
     if "applied_tags" in changes:
-        backend.require_known_tags(backend.get_channel(channel.parent_id or 0), changes["applied_tags"])
+        forum = backend.get_channel(channel.parent_id or 0)
+        backend.require_known_tags(forum, changes["applied_tags"])
+        if backend.moderated_tags(forum) & (set(changes["applied_tags"]) ^ set(channel.applied_tags)):
+            ctx.require_channel_permissions(channel.id, "manage_threads", denied_code=50001)
     thread_metadata = (
         {
             key: changes.pop(key)
@@ -712,6 +717,8 @@ def _create_forum_post(ctx: RequestContext, forum_id: int, body: dict[str, Any])
 
     The response carries the thread fields with the starter ``message`` embedded.
     """
+    if ctx.backend.moderated_tags(ctx.backend.get_channel(forum_id)) & set(body.get("applied_tags", ())):
+        ctx.require_channel_permissions(forum_id, "manage_threads", denied_code=50001)
     prepared = prepare_bot_message(ctx, forum_id, body=body["message"])
     message = commit_forum_post(
         ctx,

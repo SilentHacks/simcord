@@ -107,8 +107,9 @@ Mention-spam rules (`AutoModRuleTriggerType.mention_spam` with a
 roles and channels are honored; rules in a guild without auto-mod have zero effect. A
 send-alert action posts the member's text to the alert channel as a `Message` of type
 `auto_moderation_action`; the bot sees its embed only with the `message_content` intent.
-A timeout action times the member out. Preset, spam and member-profile rules raise
-`UnsupportedField`, because Discord does not publish what they match.
+A timeout action times the member out. Preset and spam rules raise
+`UnsupportedField`, because Discord does not publish what they match; so do member-profile rules,
+because SimCord does not check profiles.
 
 ## Bulk message deletion
 

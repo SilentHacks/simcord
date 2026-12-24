@@ -1,1 +1,1 @@
-`Guild.edit()` now refuses (`50035`) a system, rules, updates or AFK channel that is not in that server, and an AFK channel that is not a voice channel. Tests must use a channel of the server being edited.
+`Guild.edit()` now refuses (`50035`) a system, rules, updates or AFK channel that is not in that server, and an AFK channel that is not a voice channel. Creating a media channel raises `UnsupportedField`; before, it made a channel that behaved like no other. Tests must use a channel of the server being edited.

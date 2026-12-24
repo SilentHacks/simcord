@@ -233,10 +233,11 @@ async def test_members_cannot_act_in_an_archived_thread(env, room, channel, alic
         alice.vote(poll, answer=1),
         alice.remove_vote(poll, answer=1),
         alice.set_poll_votes(poll, answers=[1]),
-        alice.click(panel, label="Report"),
         alice.context_menu(handle, "Quote", own),
     ):
         await _refused(act)
+    with pytest.raises(NotImplementedError, match="archived thread"):
+        await alice.click(panel, label="Report")
     assert alice.available_commands(handle) == ()
     with pytest.raises(simcord.SetupError, match="archived-thread"):
         await alice.slash(handle, "hello")

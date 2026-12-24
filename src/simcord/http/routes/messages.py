@@ -106,7 +106,7 @@ def edit_message(ctx: RequestContext) -> Any:
     backend = ctx.backend
     channel_id = ctx.int_arg("channel_id")
     require_text_access(ctx, channel_id)
-    backend.require_thread_mutable(channel_id, backend.bot_user.id)
+    backend.require_thread_mutable(channel_id, backend.bot_user.id, editing=True)
     message = ctx.require_message(channel_id, ctx.int_arg("message_id"))
     if message.author_id == backend.bot_user.id:
         return message_response(ctx, edit_bot_message(ctx, message))
@@ -183,9 +183,7 @@ def delete_message(ctx: RequestContext) -> Any:
     require_text_access(ctx, channel_id)
     backend.require_thread_mutable(channel_id, backend.bot_user.id)
     message = ctx.require_message(channel_id, ctx.int_arg("message_id"))
-    channel = backend.get_channel(channel_id)
-    if message.author_id != backend.bot_user.id and channel.guild_id is not None:
-        ctx.require_channel_permissions(channel_id, "manage_messages")
+    backend.require_deletable(message, backend.bot_user.id)
     backend.delete_message(channel_id, message.id)
 
 

@@ -9,8 +9,10 @@ async def test_bots_cannot_create_or_delete_guilds(env):
     # Even a guild a builder gave to the bot.
     env.backend.get_guild(guild.id).owner_id = env.bot.user.id
     for attempt in (lambda: env.bot.create_guild(name="Sandbox"), guild.delete):
-        with pytest.deprecated_call(), pytest.raises(simcord.RouteNotImplemented):
+        with pytest.deprecated_call(), pytest.raises(simcord.RouteNotImplemented) as refused:
             await attempt()
+        assert "Discord no longer lets bots" in str(refused.value)
+        assert "env.create_guild()" in refused.value.__notes__[0]
     assert list(env.backend.guilds) == [guild.id]
 
 

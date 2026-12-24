@@ -1,5 +1,8 @@
 import discord
 import pytest
+from discord.http import Route
+
+from simcord.http.router import UnsupportedField
 
 
 async def test_bot_creates_text_channel_at_runtime(env):
@@ -532,3 +535,15 @@ async def test_forum_settings_are_checked(env, bad):
         assert caught.value.code == 50035
     assert vars(env.backend.get_channel(forum.id)) == before
     assert len(env.backend.get_guild(env.guild.id).channel_ids) == 1
+
+
+async def test_channels_simcord_does_not_model_are_refused(env):
+    guild = env.bot.get_guild(env.guild.id)
+    with pytest.raises(UnsupportedField, match="type"):
+        await guild.create_forum("gallery", media=True)
+    route = Route("POST", "/guilds/{guild_id}/channels", guild_id=guild.id)
+    for kind in (1, 10, 11, 99):
+        with pytest.raises(discord.HTTPException) as caught:
+            await env.bot.http.request(route, json={"name": "odd", "type": kind})
+        assert caught.value.code == 50035
+    assert env.backend.get_guild(guild.id).channel_ids == []

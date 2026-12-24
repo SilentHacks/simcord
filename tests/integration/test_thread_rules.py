@@ -5,6 +5,8 @@ import pytest
 from discord.ext import commands
 from discord.http import Route
 
+import simcord
+
 PUBLIC = discord.ChannelType.public_thread
 PRIVATE = discord.ChannelType.private_thread
 
@@ -108,8 +110,7 @@ async def test_the_message_a_thread_starts_from_is_not_counted(env, room):
     source = await room.send("news")
     thread = await source.create_thread(name="topic")
     starter = await anext(thread.history())
-    assert (await env.bot.fetch_channel(thread.id)).message_count == 0
-    await starter.delete()
+    assert starter.type is discord.MessageType.thread_starter_message
     assert (await env.bot.fetch_channel(thread.id)).message_count == 0
 
 
@@ -242,3 +243,105 @@ async def test_a_private_threads_creator_can_remove_people(env, room, alice, cha
         route = Route("DELETE", f"/channels/{thread_id}/thread-members/{alice.id}")
         await _refused(env.bot.http.request(route), 403, 50013)
         assert alice.id in env.backend.get_channel(thread_id).thread_members
+
+
+# ------------------------------------------------------- what needs a moderator
+
+
+async def test_a_locked_thread_is_only_edited_by_moderators(env, room, channel, alice):
+    # threads.mdx, Locked Threads. Locking its own thread was recorded as allowed.
+    _limit_bot(env, manage_threads=True)
+    thread = await room.create_thread(name="topic", type=PUBLIC)
+    mine = await thread.send("mine")
+    hers = await alice.send(channel.threads[0], "hers")
+    await thread.edit(locked=True)
+    await _refused(mine.edit(content="changed"), 403, 50001)
+    await _refused(thread.edit(name="renamed"), 403, 50001)
+    await _refused(thread.edit(archived=False), 403, 160005)
+    with pytest.raises(simcord.BackendError) as caught:
+        await alice.edit(hers, "changed")
+    assert caught.value.code == 50001
+    assert [m.content for m in channel.threads[0].history()] == ["mine", "hers"]
+    # Reacting and deleting stay open to everyone while the thread is active.
+    await mine.add_reaction("👍")
+    await alice.delete(hers)
+    await mine.delete()
+
+
+async def test_a_moderator_edits_a_locked_thread(env, room):
+    thread = await room.create_thread(name="topic", type=PUBLIC)
+    message = await thread.send("mine")
+    await thread.edit(locked=True)
+    await message.edit(content="changed")
+    assert (await thread.edit(name="renamed")).name == "renamed"
+
+
+async def test_only_a_moderator_sets_a_threads_slowmode(env, room):
+    thread = await room.create_thread(name="topic", type=PUBLIC)
+    await thread.edit(slowmode_delay=5)
+    _limit_bot(env, manage_threads=True)
+    await _refused(thread.edit(slowmode_delay=10), 403, 50001)
+    await thread.edit(name="renamed")
+
+
+async def test_only_a_moderator_changes_moderated_tags(env):
+    handle = env.guild.create_forum_channel("help")
+    forum = env.bot.get_channel(handle.id)
+    await forum.edit(
+        available_tags=[discord.ForumTag(name="solved", moderated=True), discord.ForumTag(name="other")]
+    )
+    solved, other = (await env.bot.fetch_channel(handle.id)).available_tags
+    tagged = (await forum.create_thread(name="first", content="How?", applied_tags=[solved])).thread
+    _limit_bot(env, manage_threads=True)
+    await _refused(forum.create_thread(name="second", content="How?", applied_tags=[solved]), 403, 50001)
+    assert len(handle.threads) == 1
+    await _refused(tagged.edit(applied_tags=[other]), 403, 50001)
+    # Keeping it is no change.
+    assert (await tagged.edit(applied_tags=[solved, other])).applied_tags == [solved, other]
+
+
+# ------------------------------------------------------------- deleting notices
+
+
+async def test_some_notices_cannot_be_deleted(env, room, channel, alice):
+    # message.mdx, Message Types: the Deletable column.
+    source = await room.send("news")
+    thread = await source.create_thread(name="topic")
+    await thread.add_user(discord.Object(alice.id))
+    await thread.edit(name="renamed")
+    notices = [m async for m in thread.history()]
+    assert {m.type for m in notices} == {
+        discord.MessageType.thread_starter_message,
+        discord.MessageType.recipient_add,
+        discord.MessageType.channel_name_change,
+    }
+    everyone = env.backend.get_guild(env.guild.id).everyone_role
+    everyone.permissions |= discord.Permissions(manage_messages=True).value
+    for notice in notices:
+        assert not notice.type.is_deletable()
+        await _refused(notice.delete(), 403, 50021)
+        with pytest.raises(simcord.BackendError) as caught:
+            await alice.delete(notice)
+        assert caught.value.code == 50021
+    assert await thread.purge() == []
+    assert len(channel.threads[0].history()) == 3
+
+
+async def test_other_notices_can_be_deleted(env, room, channel):
+    message = await room.send("news")
+    await message.pin()
+    notice = await anext(room.history(limit=1))
+    assert notice.type is discord.MessageType.pins_add
+    await notice.delete()
+    assert [m.id for m in channel.history()] == [message.id]
+
+
+async def test_only_a_moderator_deletes_an_automod_alert(env, channel, alice):
+    alert = env.backend.create_system_message(
+        channel.id, discord.MessageType.auto_moderation_action.value, alice.id
+    )
+    with pytest.raises(simcord.BackendError) as caught:
+        await alice.delete(channel.last_message)
+    assert caught.value.code == 50013
+    await (await env.bot.get_channel(channel.id).fetch_message(alert.id)).delete()
+    assert channel.history() == []

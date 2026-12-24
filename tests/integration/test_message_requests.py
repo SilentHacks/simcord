@@ -224,7 +224,7 @@ async def test_text_that_is_not_an_emoji_cannot_be_a_reaction(env, channel, room
 
 
 @pytest.mark.parametrize(
-    "emoji", ["👍🏽", "❤️", "❤", "1️⃣", "🇫🇷", "👩‍💻", "🏴󠁧󠁢󠁳󠁣󠁴󠁿", "\u2139\ufe0f", "party:123456789012345678"]
+    "emoji", ["👍🏽", "❤️", "❤", "1️⃣", "🇫🇷", "🇦", "👩‍💻", "🏴󠁧󠁢󠁳󠁣󠁴󠁿", "\u2139\ufe0f", "party:123456789012345678"]
 )
 async def test_every_shape_of_emoji_can_be_a_reaction(room, emoji):
     message = await room.send("hello")

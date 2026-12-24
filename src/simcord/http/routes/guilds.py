@@ -24,7 +24,7 @@ from .._inputs import (
 )
 from .._limits import require_room
 from .._paging import page
-from ..router import RequestContext, route
+from ..router import RequestContext, UnsupportedField, route
 from .channels import (
     CHANNEL_VALIDATORS,
     forum_tags,
@@ -41,6 +41,16 @@ def get_guild(ctx: RequestContext) -> Any:
     guild = ctx.backend.get_guild(ctx.int_arg("guild_id"))
     with_counts = ctx.query.get("with_counts", False)
     return dict(serializers.guild_payload(ctx.backend, guild, with_counts=with_counts))
+
+
+_GUILD_CHANNEL_TYPES = (
+    ChannelType.TEXT,
+    ChannelType.VOICE,
+    ChannelType.CATEGORY,
+    ChannelType.NEWS,
+    ChannelType.STAGE_VOICE,
+    ChannelType.FORUM,
+)
 
 
 def _guild_name(value: Any, name: str) -> str:
@@ -109,6 +119,12 @@ def create_guild_channel(ctx: RequestContext) -> Any:
     if normalized_body.get("nsfw") is False:
         normalized_body.pop("nsfw")
     channel_type = integer(normalized_body.get("type", ChannelType.TEXT), "type")
+    if channel_type in (14, 16):
+        raise UnsupportedField(
+            ctx.method, ctx.path, ["type"], note="Directory and media channels are not supported."
+        )
+    if channel_type not in _GUILD_CHANNEL_TYPES:
+        raise errors.invalid_form_body("type must be a kind of server channel")
     # Scalar fields are mapped 1:1 onto the Channel model; the rest need parsing first.
     body = ctx.fields(
         {**CHANNEL_VALIDATORS, **type_settings(channel_type)},

@@ -159,16 +159,14 @@ class MemberActor:
             raise SetupError("Users can only edit their own messages")
         if stored.poll is not None:
             raise errors.cannot_edit_poll()
+        self._env.backend.require_thread_mutable(stored.channel_id, self.id, editing=True)
         self._env.backend.edit_message(stored.channel_id, stored.id, {"content": content})
         self._env._mark_mutation()
         await self._env._settle_internal(dispatch="MEMBER.edit")
 
     async def delete(self, message: MessageLike) -> None:
         stored = self._message(message)
-        if stored.author_id != self.id:
-            self._env.backend.require_permissions(
-                self.guild.id, self.id, stored.channel_id, "manage_messages"
-            )
+        self._env.backend.require_deletable(stored, self.id)
         self._env.backend.delete_message(stored.channel_id, stored.id)
         self._env._mark_mutation()
         await self._env._settle_internal(dispatch="MEMBER.delete")
@@ -828,6 +826,12 @@ async def _component_interaction(actor: Any, stored: Any, data: dict[str, Any]) 
             "Discord does not document what the bot receives."
         )
     channel = ChannelHandle(actor._env, getattr(actor, "guild", None), backend.get_channel(stored.channel_id))
+    meta = channel._channel.thread_metadata
+    if meta is not None and meta.archived:
+        raise NotImplementedError(
+            "SimCord does not model using a component in an archived thread: "
+            "Discord does not document what happens. Unarchive the thread first."
+        )
     return await _dispatch_actor_interaction(
         actor,
         InteractionType.MESSAGE_COMPONENT,

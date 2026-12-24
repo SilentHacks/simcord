@@ -72,7 +72,7 @@ routes are local presentation endpoints and are intentionally not part of the Di
 | Stage instances | ✅ | `StageChannel.create_instance`/`fetch_instance`, `StageInstance.edit`/`delete`, gateway events |
 | Invites | ✅ | Create/list/fetch/delete, gateway events; expire on virtual clock (`max_age`; joining through an invite is not simulated, so `max_uses` never runs out), and drop on channel/guild delete |
 | Emojis & stickers | ✅ | Guild expression CRUD, update events; application-owned emojis (`Client.create_application_emoji`, `fetch_application_emojis`) |
-| Auto-moderation | ✅ | Rule CRUD (`enabled=False` default; timeout requires `moderate_members`; Discord's limits) + keyword, regex, allow-list and mention-spam checks on members' sends and edits, with block, alert and timeout actions (`message_content` gates execution text and the alert's embed). Preset, spam and member-profile rules, blocking a member's interactions, and Rust-only regex syntax raise `UnsupportedField`; mention-raid detection is stored but not simulated. SimCord policy: a blocked edit leaves the message as it was, regex patterns are case-sensitive unless they say `(?i)`, an allowed word ending in `*` covers the rest of that word, and owners and administrators are not timed out. Discord documents the alert's message type but not its content, so its author (the member) and its embed are SimCord policy |
+| Auto-moderation | ✅ | Rule CRUD (`enabled=False` default; timeout requires `moderate_members`; Discord's limits) + keyword, regex, allow-list and mention-spam checks on members' sends and edits, with block, alert and timeout actions (`message_content` gates execution text and the alert's embed). Preset, spam and member-profile rules, blocking a member's interactions, and Rust-only regex syntax raise `UnsupportedField`; mention-raid detection is stored but not simulated. SimCord policy: a blocked edit leaves the message as it was, regex patterns are case-sensitive unless they say `(?i)`, an allowed word ending in `*` covers the rest of that word, a whole word may also touch punctuation (Discord documents whitespace), and owners and administrators are not timed out. Discord documents the alert's message type but not its content, so its author (the member) and its embed are SimCord policy |
 | Time control (`advance_time`) | ✅ | Shared UTC/monotonic clock, chronological resource deadlines and bot timers, SDK expiry/sleep/calendar loops in selected contexts; allocation does not advance time; one live Env per loop |
 | Rate limit simulation | ❌ | Deliberate: tests stay fast; use `inject_error` for 429 paths |
 | Sharding simulation | ✅ | `AutoShardedClient`/`AutoShardedBot`; full and partial shard sets, Discord guild routing, per-shard READY/chunking/presence/latency/controls; no multi-process IPC |
@@ -104,10 +104,15 @@ a service notice), being unarchived, or a change to that setting, or after a pos
 Discord documents the activity that counts, not the precise moment. The bot gets `THREAD_UPDATE`;
 nothing is logged, because nobody asked for it. Removing the pin of an archived post is part of the
 same update. Editing an archived thread without unarchiving it fails with `400` / `50083`, except
-for a request that only repeats `archived=true`. Deleting messages and voting in an archived thread
-are refused as well: Discord's guide says deleting is allowed, but the recording was refused. Joining,
-leaving, adding and removing members stay allowed. A modal opened before its thread was archived can
+for a request that only repeats `archived=true`. Deleting messages in an archived thread
+is refused as well: Discord's guide says it is allowed, but the recording was refused. Voting there is
+refused by policy, and using a button or menu there raises `NotImplementedError`, because Discord
+documents neither. Joining, leaving, adding and removing members stay allowed. A modal opened before its thread was archived can
 still be submitted. Deleting an archived thread sends `THREAD_DELETE` if the bot could see it.
+In a locked thread, editing a message or the thread without Manage Threads fails with `403` / `50001`,
+the code recorded for sending; so do setting a thread's slowmode and changing a moderated tag.
+Discord documents locking a thread as moderators' alone, but its creator was recorded doing it. Notices
+Discord marks undeletable fail with `403` / `50021`; a bulk delete still removes them, by policy.
 In a private thread with `invitable=false`, only someone with Manage Threads can add a member who
 lacks it, and that includes the thread's creator. Starting a thread in a channel that cannot hold
 that kind fails with `400` / `50024`; a parent that is not a category, an unknown tag and an
@@ -145,7 +150,8 @@ refusing to create, edit, or delete webhooks there, are SimCord policy; only ser
 Manage Webhooks reads were recorded. A guild setting that names a channel outside the guild, or an
 AFK channel that is not a voice channel, is refused with `400` / `50035`. The approximate online
 count is always 0, because nobody has a presence here. A thread or post created without an archive
-time or slowmode takes its channel's defaults, for bots and webhooks alike.
+time or slowmode takes its channel's defaults, for bots and webhooks alike; for the archive time this is
+policy, since Discord's docs disagree on whether the API or the client applies it.
 Requests by the bot are held to Discord's maximums, with the codes Discord documents: 250 pins per
 channel (`30003`), 250 roles (`30005`, counting `@everyone` by policy), 15 webhooks per channel
 (`30007`) and 1000 per guild (`30058`), 2000 application emojis (`30008`), 20 different reactions

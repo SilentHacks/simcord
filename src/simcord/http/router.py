@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import fnmatch
 import json as _json
+import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -22,6 +23,9 @@ from ..backend.models import Channel, Message
 from ..enums import CallbackType
 from ..types import HttpLogEntry
 from ._inputs import NO_EFFECT, QUERY, QUERY_REFUSED, Validator, snowflake
+
+#: Creating and deleting a guild, which Discord took away from bots.
+_RETIRED = re.compile(r"POST /guilds|DELETE /guilds/\d+")
 
 
 class RouteNotImplemented(BackendError):
@@ -36,13 +40,20 @@ class RouteNotImplemented(BackendError):
     """
 
     def __init__(self, method: str, path: str) -> None:
-        super().__init__(501, 0, f"simcord does not implement '{method} {path}' yet.")
+        retired = _RETIRED.fullmatch(f"{method} {path}")
+        if retired:
+            message = f"Discord no longer lets bots use '{method} {path}'."
+            note = "Set up servers with env.create_guild(). A bot can still leave one with Guild.leave()."
+        else:
+            message = f"simcord does not implement '{method} {path}' yet."
+            note = (
+                "See the parity matrix in the docs; please open an issue if your bot needs this route: "
+                "https://github.com/SilentHacks/simcord/issues"
+            )
+        super().__init__(501, 0, message)
         self.method = method
         self.path = path
-        self.add_note(
-            "See the parity matrix in the docs; please open an issue if your bot needs this route: "
-            "https://github.com/SilentHacks/simcord/issues"
-        )
+        self.add_note(note)
 
 
 class UnsupportedField(BackendError):

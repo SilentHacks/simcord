@@ -14,10 +14,10 @@ _PICTOGRAPH = (
     "\u2934\u2935\u2b05-\u2b55\u3030\u303d\u3297\u3299\U0001f000-\U0001f1e5\U0001f200-\U0001faff]"
     "[\ufe0f\U0001f3fb-\U0001f3ff]?[\U000e0020-\U000e007f]*"
 )
-#: The shape of an emoji: a custom ``name:id``, a keycap, a flag, or pictographs that
+#: The shape of an emoji: a custom ``name:id``, a keycap, a letter or flag, or pictographs that
 #: may be joined. Whether Discord knows a well-formed one is not checked.
 _EMOJI = re.compile(
-    rf"(?:a:)?\w{{1,32}}:\d+|[0-9#*]\ufe0f?\u20e3|[\U0001f1e6-\U0001f1ff]{{2}}"
+    rf"(?:a:)?\w{{1,32}}:\d+|[0-9#*]\ufe0f?\u20e3|[\U0001f1e6-\U0001f1ff]{{1,2}}"
     rf"|{_PICTOGRAPH}(?:\u200d{_PICTOGRAPH})*"
 )
 

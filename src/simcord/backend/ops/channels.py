@@ -314,15 +314,21 @@ class ChannelMixin(BackendBase):
             raise errors.cannot_execute_on_channel_type()
         return channel
 
-    def require_thread_mutable(self, channel_id: int, actor_id: int, *, sending: bool = False) -> None:
-        """Validate thread state without mutating it or affecting ordinary channels."""
+    def require_thread_mutable(
+        self, channel_id: int, actor_id: int, *, sending: bool = False, editing: bool = False
+    ) -> None:
+        """Validate thread state without mutating it or affecting ordinary channels.
+
+        An archived thread only takes new messages. A locked one takes new messages
+        and edits from moderators alone, but anyone may still react and delete.
+        """
         channel = self.get_channel(channel_id)
         meta = channel.thread_metadata
         if not channel.is_thread or meta is None:
             return
         if not sending and meta.archived:
             raise errors.BackendError(400, 50083, "Thread is archived")
-        if sending and meta.locked:
+        if (sending or editing) and meta.locked:
             self.require_permissions(
                 channel.guild_id, actor_id, channel.id, "manage_threads", denied_code=50001
             )
@@ -577,6 +583,11 @@ class ChannelMixin(BackendBase):
         available = {int(tag["id"]) for tag in forum.available_tags if tag.get("id") is not None}
         if len(tags) > 5 or any(tag not in available for tag in tags):
             raise errors.invalid_form_body("applied_tags: Unknown or excessive tags")
+
+    @staticmethod
+    def moderated_tags(forum: Channel) -> set[int]:
+        """The tags only a moderator may add to or remove from a post."""
+        return {int(tag["id"]) for tag in forum.available_tags if tag.get("moderated")}
 
     def announce_thread_create(self, thread: Channel) -> None:
         payload = cast("dict[str, Any]", serializers.channel_payload(self, thread))

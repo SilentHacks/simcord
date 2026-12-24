@@ -49,10 +49,20 @@ _WRITTEN_TYPES = (
     MessageType.CONTEXT_MENU_COMMAND,
 )
 
+#: Notices nobody can delete, whatever their permissions.
+_UNDELETABLE_TYPES = (
+    MessageType.RECIPIENT_ADD,
+    MessageType.RECIPIENT_REMOVE,
+    MessageType.CALL,
+    MessageType.CHANNEL_NAME_CHANGE,
+    MessageType.CHANNEL_ICON_CHANGE,
+    MessageType.THREAD_STARTER_MESSAGE,
+)
+
 _USER_MENTION = re.compile(r"<@!?(\d+)>")
 _ROLE_MENTION = re.compile(r"<@&(\d+)>")
 #: The edges of a whole word in an auto-mod keyword.
-_WORD_START, _WORD_END = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
+_WORD_START, _WORD_END = r"(?<!\w)", r"(?!\w)"
 
 _SYSTEM_CONTENT = {
     MessageType.RECIPIENT_ADD: "added a member to the group.",
@@ -756,6 +766,16 @@ class MessageMixin(BackendBase):
                 author_name=webhook.name,
             )
         )
+
+    def require_deletable(self, message: Message, user_id: int) -> None:
+        """Refuse a deletion Discord does not allow ``user_id``."""
+        channel = self.get_channel(message.channel_id)
+        if channel.guild_id is not None and (
+            message.author_id != user_id or message.type == MessageType.AUTO_MODERATION_ACTION
+        ):
+            self.require_permissions(channel.guild_id, user_id, channel.id, "manage_messages")
+        if message.type in _UNDELETABLE_TYPES:
+            raise errors.system_message()
 
     def delete_message(self, channel_id: int, message_id: int) -> None:
         message = self.get_message(channel_id, message_id)
