@@ -42,7 +42,7 @@ dev = [
     "towncrier>=24",
     "pre-commit>=3",
 ]
-docs = ["mkdocs-material>=9", "mkdocstrings[python]>=0.26", "mkdocs-redirects>=1.2.1,<1.2.3", "certifi>=2026.10.19"]
+docs = ["mkdocs-material>=9", "mkdocstrings[python]>=0.26", "mkdocs-redirects>=1.2.1,<1.2.4", "certifi>=2026.10.19"]
 # Just the performance suite, for the dedicated CI benchmark job (no lint/type
 # tooling). pytest-asyncio is included so the shared `asyncio_mode` ini option is
 # recognised (it is unused by the sync benchmarks, but its absence would warn
